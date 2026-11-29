@@ -159,7 +159,7 @@ jobs:
         run: ./gradlew :app:assembleRelease --console=plain -Pabi=arm64-v8a
 
       - name: clean up keystore
-        run: rm keystore.properties "$RUNNER_TEMP/release.jks"
+        run: rm -f keystore.properties "$RUNNER_TEMP/release.jks"
 
       - name: apksigner verify
         if: steps.keystore.outputs.signed == 'true'
