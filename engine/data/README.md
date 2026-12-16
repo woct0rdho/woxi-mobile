@@ -10,7 +10,7 @@ The engine reads only the `name` and `rank` columns: the rank is Woxi's own orde
 cargo run --profile fast --example gen_option_symbols -- data/option_symbols.txt
 ```
 
-`value_symbols.txt` is also generated from the interpreter. It lists built-in symbols that are values rather than calls: named colors (`Red` -> `RGBColor[1, 0, 0]`), shorthand style directives (`Dashed`, `Thick`, ...) and similar protected symbols Woxi evaluates to a non-call value without taking arguments. Every built-in with no declared call arity, not side-effecting, that evaluates to something other than itself is included. Symbols that stay symbolic (`True`, `Automatic`, `Large`, ...) are the client's explicit value list instead. The completion metadata labels these `value: true` so accepting one inserts the bare name rather than `Red[]`. Regenerate with:
+`value_symbols.txt` is also generated from the interpreter. It lists built-in symbols that are values rather than calls: named colors (`Red` -> `RGBColor[1, 0, 0]`), shorthand style directives (`Dashed`, `Thick`, ...) and similar protected symbols Woxi evaluates to a non-call value without taking arguments. Every built-in with no declared call arity, not side-effecting, that evaluates to something other than itself is included. `constant_symbols.txt` is the hand-curated complement: symbolic constants and style tokens that evaluate to themselves (`True`, `Automatic`, `Large`, `Pi`, `TraditionalForm`, ...). The engine merges both lists and labels every name `value: true` in the completion metadata, so accepting one inserts the bare name rather than `Red[]` or `Pi[]`. Regenerate `value_symbols.txt` with:
 
 ```sh
 cargo run --profile fast --example gen_value_symbols -- data/value_symbols.txt

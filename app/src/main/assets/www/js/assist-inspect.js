@@ -121,12 +121,8 @@ function showOptions(head, extra) {
     this.renderOptions(head, this.mergedOptions(head), extra);
     return;
   }
-  // The previous row may have been a candidates list. It does not describe this
-  // options state. The Matches sheet would otherwise keep showing it until the
-  // inspect answer arrives.
-  this.candidates = null;
-  // Curated options are usable at once for heads Woxi declares nothing for. Tshe
-  // inspect answer still arrives to add any declared ones.
+  // Curated options are usable at once for heads Woxi declares nothing for.
+  // The inspect answer still arrives to add any declared ones.
   if (curatedOptions(head).length) {
     this.renderOptions(head, this.mergedOptions(head, []), extra);
   }
@@ -163,9 +159,6 @@ function renderOptions(head, options, extra) {
     this.renderIdle(extra);
     return;
   }
-  // The options row is not a completion list. The sheet's Matches tab would otherwise
-  // show the list from the name that was being typed before the caret got here.
-  this.candidates = null;
   const keys = [EVAL_KEY];
   for (let k = 0; k < shown.length; k += 1) {
     keys.push({
@@ -179,10 +172,9 @@ function renderOptions(head, options, extra) {
   }
   keys.push({
     ...CALL_KEY,
-    label: "opts",
     tooltip: "Options of " + head,
   });
-  this.setKeys(keys.concat(extra || [], [BACK_KEY]));
+  this.renderRow(keys.concat(extra || [], [BACK_KEY]));
 }
 
 export function installInspect(Assist) {

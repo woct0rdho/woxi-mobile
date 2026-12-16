@@ -333,24 +333,19 @@ function callRows() {
   }
   const rows = ['<div class="woxi-assist-about">'];
   if (active) {
-    const position =
-      ctx.argIndex < active.length
-        ? Math.min(ctx.argIndex + 1, active.length) + " of " + active.length
-        : "options";
     rows.push(
       '<div class="woxi-assist-call-head">' +
         '<span class="woxi-assist-about-name">' +
         escapeHtml(head) +
-        "</span>" +
-        '<span class="woxi-assist-call-pos">' +
-        escapeHtml(position) +
         "</span>" +
         "</div>"
     );
     for (let i = 0; i < active.length; i += 1) {
       const slot = active[i];
       const on = i === ctx.argIndex;
-      rows.push('<div class="woxi-assist-slotgroup">');
+      rows.push(
+        '<div class="woxi-assist-slotgroup' + (on ? " woxi-assist-slotgroup-on" : "") + '">'
+      );
       rows.push(
         '<div class="woxi-assist-slot' +
           (on ? " woxi-assist-slot-on" : "") +

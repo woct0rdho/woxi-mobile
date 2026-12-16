@@ -50,7 +50,7 @@ def adb(*args, data=None):
     if SERIAL:
         cmd += ["-s", SERIAL]
     cmd += list(args)
-    return subprocess.run(cmd, input=data, capture_output=True)
+    return subprocess.run(cmd, check=False, input=data, capture_output=True)
 
 
 def quote(path):
@@ -67,9 +67,7 @@ def push_file(rel, data):
     script = f"mkdir -p {quote(directory)} && cat > {quote(rel_remote)}"
     result = adb("shell", f"run-as {PKG} sh -c {remote_script(script)}", data=data)
     if result.returncode != 0 or result.stderr.strip():
-        raise SystemExit(
-            f"push failed for {rel}: {result.stderr.decode('utf-8', 'replace').strip()}"
-        )
+        raise SystemExit(f"push failed for {rel}: {result.stderr.decode('utf-8', 'replace').strip()}")
 
 
 def resolve_argument(arg):
@@ -126,9 +124,7 @@ def main(argv):
 def request_reload():
     result = adb(
         "shell",
-        "am start -n "
-        + PKG
-        + "/.MainActivity --es woxi_action " + quote("reload"),
+        "am start -n " + PKG + "/.MainActivity --es woxi_action " + quote("reload"),
     )
     if result.returncode != 0:
         print(result.stderr.decode("utf-8", "replace"))

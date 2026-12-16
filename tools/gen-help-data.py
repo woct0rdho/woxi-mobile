@@ -50,14 +50,50 @@ MAX_SLOT_EXAMPLES = 3
 MAX_EXAMPLES_PER_FUNCTION = 6
 
 BOUND_WORDS = {
-    "max", "min", "step", "imax", "imin", "xmin", "xmax", "tmin", "tmax",
-    "umin", "umax", "vmin", "vmax", "ymin", "ymax", "zmin", "zmax",
-    "n", "m", "k", "x0", "y0", "z0", "t0", "inf", "infinity",
+    "max",
+    "min",
+    "step",
+    "imax",
+    "imin",
+    "xmin",
+    "xmax",
+    "tmin",
+    "tmax",
+    "umin",
+    "umax",
+    "vmin",
+    "vmax",
+    "ymin",
+    "ymax",
+    "zmin",
+    "zmax",
+    "n",
+    "m",
+    "k",
+    "x0",
+    "y0",
+    "z0",
+    "t0",
+    "inf",
+    "infinity",
 }
 
 KNOWN_CONSTANTS = {
-    "Pi", "E", "I", "Infinity", "ComplexInfinity", "Indeterminate", "Degree",
-    "GoldenRatio", "EulerGamma", "Catalan", "Glaisher", "Khinchin", "True", "False", "Null",
+    "Pi",
+    "E",
+    "I",
+    "Infinity",
+    "ComplexInfinity",
+    "Indeterminate",
+    "Degree",
+    "GoldenRatio",
+    "EulerGamma",
+    "Catalan",
+    "Glaisher",
+    "Khinchin",
+    "True",
+    "False",
+    "Null",
 }
 
 
@@ -68,21 +104,32 @@ def ensure_docs(docs_arg: str | None) -> Path:
         root = Path(tempfile.gettempdir()) / f"woxi-docs-{WOXI_TAG}"
         if not (root / "tests" / "cli").is_dir():
             if root.exists():
-                subprocess.run(["git", "-C", str(root), "fetch", "--depth", "1", "origin", WOXI_TAG],
-                               check=False)
+                subprocess.run(["git", "-C", str(root), "fetch", "--depth", "1", "origin", WOXI_TAG], check=False)
             else:
-                subprocess.run([
-                    "git", "clone", "--depth", "1", "--branch", WOXI_TAG,
-                    "--filter=blob:none", "--sparse", WOXI_REPO, str(root),
-                ], check=True)
+                subprocess.run(
+                    [
+                        "git",
+                        "clone",
+                        "--depth",
+                        "1",
+                        "--branch",
+                        WOXI_TAG,
+                        "--filter=blob:none",
+                        "--sparse",
+                        WOXI_REPO,
+                        str(root),
+                    ],
+                    check=True,
+                )
             subprocess.run(["git", "-C", str(root), "sparse-checkout", "set", "tests/cli"], check=True)
     ci = root / "tests" / "cli"
     if not ci.is_dir():
         raise SystemExit(f"docs directory not found: {ci}")
     git_dir = root / ".git"
     if git_dir.exists():
-        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
-                              capture_output=True, text=True, check=True).stdout.strip()
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
         if head != WOXI_COMMIT:
             raise SystemExit(
                 f"docs checkout is at {head}, expected pinned commit {WOXI_COMMIT} ({WOXI_TAG}). "
@@ -146,10 +193,7 @@ def split_top_level(text: str) -> list[str]:
                 continue
             depth += 1
             current.append(ch)
-        elif ch in "}])":
-            depth -= 1
-            current.append(ch)
-        elif ch == ">" and i > 0 and text[i - 1] == "|":
+        elif ch in "}])" or ch == ">" and i > 0 and text[i - 1] == "|":
             depth -= 1
             current.append(ch)
         elif ch == "," and depth == 0:
@@ -219,7 +263,7 @@ def parse_doc_page(text: str):
     by the card), and scrut blocks become non-clickable example blocks with their
     documented output. The page title is shown by the card itself.
     """
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
     lines = text.splitlines()
     blocks = []
     paragraph = []
@@ -279,7 +323,7 @@ def parse_doc_page(text: str):
                 blocks.append({"kind": "heading", "level": level, "text": title})
             i += 1
             continue
-        if stripped.startswith("- ") or stripped.startswith("* "):
+        if stripped.startswith(("- ", "* ")):
             flush_paragraph()
             if list_items is None:
                 list_items = []
@@ -323,24 +367,26 @@ def scan_docs(ci: Path):
             for argv, expected in parse_blocks(text):
                 if len(argv) >= 2 and argv[0] == "wo":
                     code = argv[1]
-                    examples.append({
-                        "path": rel,
-                        "head": head,
-                        "code": code,
-                        "expected": expected,
-                    })
+                    examples.append(
+                        {
+                            "path": rel,
+                            "head": head,
+                            "code": code,
+                            "expected": expected,
+                        }
+                    )
             if head:
                 # Only the page's own `### \`Name[...]\`` headings.
                 for hm in re.finditer(r"(?m)^### `([A-Za-z][A-Za-z0-9]*)\[(.*)\]\`\s*$", text):
                     if hm.group(1) == head:
-                        headings.append({
-                            "path": rel,
-                            "head": head,
-                            "args": hm.group(2),
-                        })
-    docs = OrderedDict(
-        (head, doc_sources[head][1]) for head in sorted(doc_sources)
-    )
+                        headings.append(
+                            {
+                                "path": rel,
+                                "head": head,
+                                "args": hm.group(2),
+                            }
+                        )
+    docs = OrderedDict((head, doc_sources[head][1]) for head in sorted(doc_sources))
     return pages, examples, headings, docs
 
 
@@ -353,10 +399,18 @@ def run_probe(analyze, evaluate, heads=None):
             request["heads"] = heads
         inp.write_text(json.dumps(request), encoding="utf-8")
         cmd = [
-            "cargo", "run", "--quiet", "--profile", "fast",
-            "--example", "docs_probe", "--", str(inp), str(out),
+            "cargo",
+            "run",
+            "--quiet",
+            "--profile",
+            "fast",
+            "--example",
+            "docs_probe",
+            "--",
+            str(inp),
+            str(out),
         ]
-        result = subprocess.run(cmd, cwd=str(ENGINE_DIR), capture_output=True, text=True)
+        result = subprocess.run(cmd, check=False, cwd=str(ENGINE_DIR), capture_output=True, text=True)
         if result.returncode != 0:
             sys.stderr.write(result.stderr)
             raise SystemExit(f"docs_probe failed ({result.returncode})")
@@ -376,7 +430,7 @@ def output_matches(expected: str, output: str, ok: bool, error: str | None) -> b
     out = normalize_output(output).strip()
     if exp.endswith(" (regex)"):
         try:
-            return re.fullmatch(exp[: -len(" (regex)")], out, re.S) is not None
+            return re.fullmatch(exp[: -len(" (regex)")], out, re.DOTALL) is not None
         except re.error:
             return False
     if exp == "Null" and out == "":
@@ -414,9 +468,12 @@ def list_is_iterator(arg: dict, other_identifiers: set[str], heading: bool) -> b
     item_kinds = arg.get("item_kinds") or []
     # A list of bare identifiers is a variable list (`Solve[..., {x, y}]`), not
     # an iterator, unless its remaining names are bound-like placeholders.
-    if len(item_kinds) >= 2 and all(kind == "symbol" for kind in item_kinds[1:]):
-        if not any(name in BOUND_WORDS for name in others):
-            return False
+    if (
+        len(item_kinds) >= 2
+        and all(kind == "symbol" for kind in item_kinds[1:])
+        and not any(name in BOUND_WORDS for name in others)
+    ):
+        return False
     if first in other_identifiers:
         return True
     if heading:
@@ -500,8 +557,7 @@ def build_example_form(shape, witness, iter_vars):
             infos = witness["slot_infos"][i]
             kinds = {info.get("kind") for info in infos}
             symbol_like = all(
-                info.get("kind") == "symbol"
-                or (info.get("kind") == "list" and info.get("all_symbols"))
+                info.get("kind") == "symbol" or (info.get("kind") == "list" and info.get("all_symbols"))
                 for info in infos
             )
             if kinds == {"list"} and all(info.get("all_numbers") for info in infos):
@@ -514,9 +570,7 @@ def build_example_form(shape, witness, iter_vars):
                 base, role = "n", "number"
             else:
                 role = "expression"
-                mentions_iterator = any(
-                    set(info.get("identifiers") or []) & iter_vars for info in infos
-                )
+                mentions_iterator = any(set(info.get("identifiers") or []) & iter_vars for info in infos)
                 base = "f" if mentions_iterator and i == 0 else "expr"
             name = unique_name(base, used_names)
         slots.append({"text": name, "role": role, "examples": examples})
@@ -559,11 +613,13 @@ def main():
             analyze.append({"id": f"e{i}", "head": ex["head"], "code": ex["code"]})
         evaluate.append({"id": f"e{i}", "code": ex["code"]})
     for i, hd in enumerate(raw_headings):
-        analyze.append({
-            "id": f"h{i}",
-            "head": hd["head"],
-            "code": f"{hd['head']}[{hd['args']}]",
-        })
+        analyze.append(
+            {
+                "id": f"h{i}",
+                "head": hd["head"],
+                "code": f"{hd['head']}[{hd['args']}]",
+            }
+        )
 
     probe = run_probe(analyze, evaluate, sorted(pages.keys()))
     head_meta = {item["name"]: item for item in probe.get("heads", [])}
@@ -572,9 +628,7 @@ def main():
     valid_example = {}
     for i, ex in enumerate(examples):
         res = eval_results.get(f"e{i}", {})
-        valid_example[i] = output_matches(
-            ex["expected"], res.get("output", ""), res.get("ok", False), res.get("error")
-        )
+        valid_example[i] = output_matches(ex["expected"], res.get("output", ""), res.get("ok", False), res.get("error"))
     print(f"validated examples: {sum(valid_example.values())} / {len(examples)}")
 
     option_symbols = load_option_symbols()
@@ -605,11 +659,13 @@ def main():
             slot_infos_for_call = [slot["arg"] for slot in slots]
             slot_texts_for_call = [slot["arg"].get("text", "") for slot in slots]
             if code and all(existing.get("code") != code for existing in witness["calls"]):
-                witness["calls"].append({
-                    "code": code,
-                    "infos": slot_infos_for_call,
-                    "texts": slot_texts_for_call,
-                })
+                witness["calls"].append(
+                    {
+                        "code": code,
+                        "infos": slot_infos_for_call,
+                        "texts": slot_texts_for_call,
+                    }
+                )
             for index, slot in enumerate(slots):
                 text = slot["arg"].get("text", "")
                 if text and text not in witness["slot_examples"][index]:
@@ -649,11 +705,13 @@ def main():
         raw_parts = split_top_level(hd["args"])
         if len(raw_parts) != len(slots):
             raw_parts = [slot["arg"].get("text", "") for slot in slots]
-        heading_forms[hd["head"]].append({
-            "shape": shape,
-            "slots": slots,
-            "raw_parts": raw_parts,
-        })
+        heading_forms[hd["head"]].append(
+            {
+                "shape": shape,
+                "slots": slots,
+                "raw_parts": raw_parts,
+            }
+        )
 
     print(f"heading parse failures: {heading_parse_errors}")
     print(f"heads with symbolic headings: {sorted(heading_forms)}")
@@ -661,7 +719,6 @@ def main():
     # Build forms per head.
     heads = OrderedDict()
     skipped_headings = 0
-    heading_only_heads = []
     for head in sorted(ex_forms.keys() | heading_forms.keys()):
         forms = []
         seen_shapes = set()
@@ -688,9 +745,14 @@ def main():
                 slots = []
                 roles = []
                 for index, info in enumerate(heading["slots"]):
-                    raw = heading["raw_parts"][index] if index < len(heading["raw_parts"]) else info["arg"].get("text", "")
+                    raw = (
+                        heading["raw_parts"][index]
+                        if index < len(heading["raw_parts"])
+                        else info["arg"].get("text", "")
+                    )
                     roles.append(heading_slot_role(raw, info))
-                def compatible(call):
+
+                def compatible(call, roles=roles):
                     infos = call.get("infos", [])
                     if len(infos) != len(roles):
                         return False
@@ -700,17 +762,21 @@ def main():
                         if role == "list" and arg.get("kind") != "list":
                             return False
                         if role == "symbol" and not (
-                            arg.get("kind") == "symbol"
-                            or (arg.get("kind") == "list" and arg.get("all_symbols"))
+                            arg.get("kind") == "symbol" or (arg.get("kind") == "list" and arg.get("all_symbols"))
                         ):
                             return False
                     return True
+
                 calls = [call for call in witness.get("calls", []) if compatible(call)]
                 if not calls:
                     skipped_headings += 1
                     continue
                 for index, info in enumerate(heading["slots"]):
-                    raw = heading["raw_parts"][index] if index < len(heading["raw_parts"]) else info["arg"].get("text", "")
+                    raw = (
+                        heading["raw_parts"][index]
+                        if index < len(heading["raw_parts"])
+                        else info["arg"].get("text", "")
+                    )
                     role = roles[index]
                     name = raw.strip()
                     if not name:
@@ -749,11 +815,7 @@ def main():
             # No examples are invented for the synthesized slots.
             meta = head_meta.get(head, {})
             arity = meta.get("arity")
-            if (
-                not meta.get("takes_options", False)
-                and isinstance(arity, list)
-                and arity[1] is None
-            ):
+            if not meta.get("takes_options", False) and isinstance(arity, list) and arity[1] is None:
                 for form in forms:
                     slots = form["slots"]
                     if (
@@ -803,10 +865,13 @@ def main():
         witness_shapes = list(ex_forms.get(head, {}).keys())
         for shape in witness_shapes:
             for code in ex_form_witness_calls.get(head, {}).get(shape, []):
-                if code in call_eval and normalize_output(call_eval[code]).strip() not in ("", "Null"):
-                    if code not in ordered:
-                        ordered.append(code)
-                        break
+                if (
+                    code in call_eval
+                    and normalize_output(call_eval[code]).strip() not in ("", "Null")
+                    and code not in ordered
+                ):
+                    ordered.append(code)
+                    break
         for code in call_order.get(head, []):
             if len(ordered) >= MAX_EXAMPLES_PER_FUNCTION:
                 break
@@ -818,17 +883,22 @@ def main():
         if ordered:
             examples_out[head] = ordered[:MAX_EXAMPLES_PER_FUNCTION]
 
-    out = OrderedDict([
-        ("source", {
-            "repo": WOXI_REPO,
-            "tag": WOXI_TAG,
-            "commit": WOXI_COMMIT,
-            "license": WOXI_LICENSE,
-        }),
-        ("heads", heads),
-        ("examples", examples_out),
-        ("docs", docs),
-    ])
+    out = OrderedDict(
+        [
+            (
+                "source",
+                {
+                    "repo": WOXI_REPO,
+                    "tag": WOXI_TAG,
+                    "commit": WOXI_COMMIT,
+                    "license": WOXI_LICENSE,
+                },
+            ),
+            ("heads", heads),
+            ("examples", examples_out),
+            ("docs", docs),
+        ]
+    )
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

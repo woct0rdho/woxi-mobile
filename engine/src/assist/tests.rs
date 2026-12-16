@@ -542,8 +542,9 @@ fn catalog_reports_the_interpreter_version() {
 fn value_symbols_are_marked_for_the_client() {
     reset_used();
     // `Red` evaluates to a color and `Dashed` to a dashing directive: accepting one must
-    // insert the bare name, not `Red[]`.
-    for name in ["Red", "Dashed", "Thick"] {
+    // insert the bare name, not `Red[]`. Symbolic constants (`Pi`, `Full`) and the
+    // style token `TraditionalForm` carry the same flag.
+    for name in ["Red", "Dashed", "Thick", "Pi", "Full", "TraditionalForm"] {
         let reply = completion(name, name.len());
         assert!(reply.contains("\"value\":true"), "{name}: {reply}");
     }

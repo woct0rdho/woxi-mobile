@@ -261,8 +261,7 @@ function optionRuleAt(code, open, caret, ctx) {
 
 // Where the argument the caret is in ends: the next top-level comma or closing
 // bracket of the innermost open group. The caret can be inside a string or comment. The
-// walker resumes from that state before looking for the delimiter. `nextSlot` uses the
-// call-level `callArgumentRange` instead, so a nested list does not trap the caret.
+// walker resumes from that state before looking for the delimiter.
 function argumentEnd(code, caret, ctx) {
   ctx = ctx || scanContext(code, caret);
   const level = ctx.stack.length;

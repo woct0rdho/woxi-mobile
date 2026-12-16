@@ -27,8 +27,6 @@ const SHIFT_DOUBLE_TAP = 450; // ms, two taps within this window lock shift
 const LONG_PRESS_MS = 380; // ms before a held key fires its second action
 const LONG_PRESS_SLOP = 10; // px of movement that turns a hold into a swipe
 const SLIDE_FALLBACK_MS = 80; // extra time after the CSS transition before forcing the end
-const SHIFT_GLYPH = "\u21E7"; // hollow arrow: arms one capital
-const SHIFT_GLYPH_LOCKED = "\u2B06"; // filled arrow: caps lock
 const SHIFT_OFF = 0;
 const SHIFT_ONESHOT = 1; // affects the next key only
 const SHIFT_LOCKED = 2; // stays on, like caps lock
@@ -53,6 +51,41 @@ function parseInsert(spec) {
   const tail = marker < 0 ? "" : spec.slice(marker + 1);
   const after = tail.replace(/\\\|/g, "|");
   return { text: head.replace(/\\\|/g, "|") + after, caret: after.length };
+}
+
+// The keys that show an icon rather than text. Their label stays what it always was
+// (the key's name for the test hooks, and the inserted text for Enter/Space). All icons
+// share one 24x24 grid, stroke width and cap/join style, so the symbol keys match each
+// other instead of depending on the device's fallback font for arrows and boxes.
+const KEY_ICONS = {
+  back: { path: "M19 12H5M11 6l-6 6 6 6" },
+  right: { path: "M5 12H19M13 6l6 6-6 6" },
+  shift: { path: "M12 4 4 13h4v7h8v-7h4z", fillWhenLocked: true },
+  enter: { path: "M18 5v9H6M10 10l-4 4 4 4" },
+  space: { path: "M5 9v6h14V9" },
+};
+
+function iconOf(key) {
+  if (key.icon) return key.icon;
+  if (key.action === "back" || key.action === "right" || key.action === "shift") {
+    return key.action;
+  }
+  return "";
+}
+
+function iconMarkup(name, locked) {
+  const icon = KEY_ICONS[name];
+  if (!icon) return "";
+  const fill = icon.fillWhenLocked && locked ? "currentColor" : "none";
+  return (
+    '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="' +
+    icon.path +
+    '" fill="' +
+    fill +
+    '" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  );
 }
 
 // Shift changes what a key shows and inserts: on the letters page letters become
@@ -431,9 +464,9 @@ Keyboard.prototype.keyClasses = function (key) {
         .join(" ");
   }
   if (key.span) classes += " woxi-key-span-" + key.span;
-  // Back's arrow is an SVG icon (see makeKey). The class belongs to the key state so a
-  // `refreshKeyStates` rewrite does not drop it.
-  if (key.action === "back") classes += " woxi-key-iconbtn";
+  // Symbol keys draw their icon as an SVG (see makeKey). The class belongs to the key
+  // state so a `refreshKeyStates` rewrite does not drop it.
+  if (iconOf(key)) classes += " woxi-key-iconbtn";
   const state = this.handlers.keyState ? this.handlers.keyState(key) : "";
   if (state) {
     classes +=
@@ -467,21 +500,18 @@ Keyboard.prototype.makeKey = function (key) {
   const classes = this.keyClasses(key);
   const btn = el("button", classes);
   // The context bar renders rich labels (the signature highlights the argument the
-  // caret is in). Every other key is plain text, except Back: its arrow glyph sits on
-  // the baseline of the fallback font and looked low in the button, so it is drawn as a
-  // small centered SVG icon instead. A shift key shows its mode. Chips and the signature
-  // wrap their content in `.woxi-key-fit`, which `fitBar` measures and shrinks.
+  // caret is in). Every other key is plain text, except the symbol keys (Back, right
+  // arrow, Shift, Enter, Space): drawing them as SVGs from one 24x24 grid keeps stroke,
+  // size and centering identical across fonts and devices. A shift key shows its hollow
+  // or filled arrow by the current mode. Chips and the signature wrap their content in
+  // `.woxi-key-fit`, which `fitBar` measures and shrinks.
+  const icon = iconOf(key);
   const keyClasses = (key.classes || "").split(" ");
   const fit = keyClasses.indexOf("chip") >= 0 || keyClasses.indexOf("sig") >= 0;
   if (key.html !== undefined) {
     btn.innerHTML = fit ? '<span class="woxi-key-fit">' + key.html + "</span>" : key.html;
-  } else if (key.action === "shift") {
-    btn.textContent = this.shift === SHIFT_LOCKED ? SHIFT_GLYPH_LOCKED : SHIFT_GLYPH;
-  } else if (key.action === "back") {
-    btn.innerHTML =
-      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" ' +
-      'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  } else if (icon) {
+    btn.innerHTML = iconMarkup(icon, this.shift === SHIFT_LOCKED);
   } else {
     const label = labelFor(key, this.shiftApplies());
     if (fit) {

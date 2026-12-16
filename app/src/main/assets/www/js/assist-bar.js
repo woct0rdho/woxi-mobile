@@ -1,7 +1,7 @@
 // The bar above the keys: idle keys, signature progress, iterator chips, candidate
 // chips and warnings, plus the refresh loop that chooses which of those rows to show.
 
-import { CALL_KEY, MAX_CHIPS } from "./assist-shared.js";
+import { MAX_CHIPS } from "./assist-shared.js";
 import { escapeHtml } from "./html.js";
 import { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY } from "./keyboard-pages.js";
 import { STATUS_LABEL } from "./prototypes.js";
@@ -67,6 +67,15 @@ function setKeys(keys) {
   this.keyboard.setBarKeys(keys);
 }
 
+// Every non-candidate row (idle, signature, value, iterator, options) replaces a
+// completion list. Clearing the candidate snapshot here keeps the Matches sheet from
+// showing a list the bar has already left. Candidate paths set `this.candidates`
+// themselves and call `setKeys` directly.
+function renderRow(keys) {
+  this.candidates = null;
+  this.setKeys(keys);
+}
+
 // The warning chip is the only thing that turns amber, and it is offered only when
 // the engine found something in finished input.
 function issueKeys() {
@@ -84,8 +93,7 @@ function issueKeys() {
 }
 
 function renderIdle(extra) {
-  this.candidates = null;
-  this.setKeys(this.idleKeys(extra));
+  this.renderRow(this.idleKeys(extra));
 }
 
 // Completion applies here but has nothing to offer: the bar shows the default action
@@ -117,9 +125,6 @@ function shortSlot(text) {
 }
 
 function renderSignature(variant, active, extra) {
-  // No name is being completed here: the sheet's Matches tab must not show the list
-  // from the last prefix.
-  this.candidates = null;
   let html = "";
   const plain = [];
   for (let i = 0; i < variant.length; i += 1) {
@@ -134,12 +139,12 @@ function renderSignature(variant, active, extra) {
       "</span>";
     plain.push(full);
   }
-  const number = Math.min(active + 1, variant.length);
   const extraKeys = extra || [];
-  // A six-column row: Eval, every warning key, the progress/call key and Back each
-  // keep 1/6 of the bar. The function signature spans the remaining columns (3/6
-  // normally, 2/6 beside a warning). Signature text is semantic, not another chip.
-  const signatureSpan = Math.max(1, 6 - 3 - extraKeys.length);
+  // A six-column row: Eval and Back each keep 1/6 of the bar, any warning chip keeps
+  // 1/6, and the function signature spans the rest (4/6 normally, 3/6 beside a warning).
+  // Tapping the signature opens or closes the Call card. There is no separate progress
+  // key, because the highlighted slot already shows where the caret is in the form.
+  const signatureSpan = Math.max(1, 6 - 2 - extraKeys.length);
   /**
    * @type {import('./types.js').KeySpec[]}
    */
@@ -149,27 +154,21 @@ function renderSignature(variant, active, extra) {
       label: "signature",
       html: html,
       action: "assist",
-      detail: { kind: "next" },
+      detail: { kind: "call" },
       classes: "sig",
       span: signatureSpan,
-      tooltip: "Tap to move to the next argument: " + plain.join(", "),
+      tooltip: "Open or close the Call card: " + plain.join(", "),
     },
     ...extraKeys,
-    {
-      ...CALL_KEY,
-      label: number + "/" + variant.length,
-      tooltip: "Argument " + number + " of " + variant.length + ": the call card",
-    },
     BACK_KEY,
   ];
-  this.setKeys(keys);
+  this.renderRow(keys);
 }
 
 // Value chips for a rule value position (`Frame -> |`). The option's declared default
 // and safe curated values are offered. A tap inserts the value in place of the name
 // being typed.
 function showValues(head, option, extra) {
-  this.candidates = null;
   if (this.optionsOf(head) === null && this.ensureCallMeta) this.ensureCallMeta(head);
   const values = this.optionValuesFor(head, option);
   const keys = [EVAL_KEY];
@@ -187,11 +186,10 @@ function showValues(head, option, extra) {
     this.renderIdle(extra || []);
     return;
   }
-  this.setKeys(keys.concat(extra || [], [BACK_KEY]));
+  this.renderRow(keys.concat(extra || [], [BACK_KEY]));
 }
 
 function showIterator(slot, extra) {
-  this.candidates = null;
   const keys = [EVAL_KEY];
   // The examples carry the docs examples extracted for the slot's form. Asking
   // the slot is what lets a concrete example such as Table's `{i, 5}` reach the bar.
@@ -212,7 +210,7 @@ function showIterator(slot, extra) {
       tooltip: "Fill the iterator with " + text,
     });
   }
-  this.setKeys(keys.concat(extra || [], [BACK_KEY]));
+  this.renderRow(keys.concat(extra || [], [BACK_KEY]));
 }
 
 function chipKeys(names, details, total) {
@@ -284,6 +282,9 @@ function refresh() {
 // The states other than candidates share one dispatcher. `refresh` and `refreshBar`
 // differ only in how they obtain the data, not in which row they show.
 function renderContext(info, extra) {
+  // None of these rows is a completion list. Clearing here also covers states whose
+  // row arrives later (`showOptions` while its inspect answer is on its way).
+  this.candidates = null;
   if (info.state === "options") this.showOptions(info.ctx.head, extra);
   else if (info.state === "value") this.showValues(info.ctx.head, info.ruleOption, extra);
   else if (info.state === "iterator") this.showIterator(info.iterator, extra);
@@ -325,6 +326,7 @@ export function installBar(Assist) {
   Object.assign(Assist.prototype, {
     idleKeys,
     setKeys,
+    renderRow,
     issueKeys,
     renderIdle,
     renderNoMatches,

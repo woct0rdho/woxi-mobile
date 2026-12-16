@@ -22,6 +22,7 @@ import { installCompletion } from "./assist-completion.js";
 import { installContext } from "./assist-context.js";
 import { installDefinitions } from "./assist-definitions.js";
 import { installDiagnostics } from "./assist-diagnostics.js";
+import { installForms } from "./assist-forms.js";
 import { installInspect } from "./assist-inspect.js";
 import { PROTOCOL } from "./assist-shared.js";
 import { installSheet } from "./assist-sheet.js";
@@ -95,7 +96,6 @@ Assist.prototype.action = function (data) {
   if (data.kind === "accept") this.apply(data.name, data.type, data);
   else if (data.kind === "value") this.apply(data.name, undefined, data);
   else if (data.kind === "option") this.apply(data.name, undefined, { callOption: true });
-  else if (data.kind === "next") this.nextSlot();
   else if (data.kind === "call") this.toggleSheet("call");
   else if (data.kind === "issues") this.toggleSheet("issues");
   else if (data.kind === "more") this.toggleSheet("matches");
@@ -135,6 +135,7 @@ Assist.prototype.invalidate = function () {
   this.inspectionLoads = new Map();
 };
 
+installForms(Assist);
 installContext(Assist);
 installBar(Assist);
 installCompletion(Assist);

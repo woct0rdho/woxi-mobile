@@ -1,6 +1,6 @@
-// App-policy tables in prototypes.js: the value-vs-call classification and the
-// renderer-safe option/value chips. Argument forms and doc examples are generated from
-// the pinned Woxi docs and tested through the engine and assist-context tests.
+// App-policy tables in prototypes.js: the renderer-safe option/value chips and the
+// value-vs-call rule. Argument forms, documentation examples and the value metadata
+// for constants and evaluated values come from the engine / pinned Woxi docs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -17,14 +17,26 @@ test("a table-less implemented function is still a call", () => {
   }
 });
 
-test("known value symbols stay bare", () => {
-  for (const name of ["Full", "Center", "Top", "TraditionalForm", "Pi", "True"]) {
-    assert.equal(isCallName(name, "function"), false, name);
-  }
-  // Engine `value` metadata keeps named colors and style directives bare too.
-  for (const name of ["Red", "Dashed", "Thick", "Large"]) {
+test("engine value metadata keeps constants, colors and directives bare", () => {
+  // Symbolic constants (`constant_symbols.txt`) and evaluated values
+  // (`value_symbols.txt`) both arrive as `value: true` from the engine.
+  for (const name of [
+    "Full",
+    "Center",
+    "Top",
+    "TraditionalForm",
+    "Pi",
+    "True",
+    "Red",
+    "Dashed",
+    "Thick",
+    "Large",
+  ]) {
     assert.equal(isCallName(name, "function", true), false, name);
   }
+  // Session variables and system variables stay bare without value metadata.
+  assert.equal(isCallName("x", "variable"), false);
+  assert.equal(isCallName("$Name", "function"), false);
 });
 
 test("curated options and values are limited to known tables", () => {

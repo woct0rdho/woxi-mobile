@@ -193,6 +193,7 @@
  *   label: string,
  *   insert?: string,
  *   call?: boolean,
+ *   icon?: string,
  *   shiftLabel?: string,
  *   shiftInsert?: string,
  *   action?: string,

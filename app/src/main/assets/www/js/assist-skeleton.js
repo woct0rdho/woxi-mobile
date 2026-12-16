@@ -1,14 +1,7 @@
 // The hold gesture's writes: a call with every slot named, wrapping a selection or the
-// operand at the caret, and moving the caret to the next argument.
+// operand at the caret, and replacing the call a skeleton is inserted over.
 
-import {
-  callArgumentRange,
-  identifierEnd,
-  matchForward,
-  operandAt,
-  prefixSpan,
-  scanContext,
-} from "./assist-scan.js";
+import { identifierEnd, matchForward, operandAt, prefixSpan, scanContext } from "./assist-scan.js";
 import { isIdentifier } from "./assist-shared.js";
 import { isCallName } from "./prototypes.js";
 
@@ -25,23 +18,18 @@ const SEPARATOR = ", ";
 function applySkeleton(head, options) {
   options = options || {};
   const chip = options.chip === true;
-  let arity = options.arity;
   const read = this.sink.read();
   if (!read) return false;
   if (!isIdentifier(head)) return false;
-  const info = this.infoOf(head);
-  const isOption =
-    options.option === true ||
-    options.callOption === true ||
-    !!(info && (info.option || info.callOption));
-  const isValue = options.value === true || !!(info && info.value);
+  const shape = this.shapeOf(head, options);
+  const isOption = shape.option || shape.callOption;
+  const isValue = shape.value;
   // Only a function can be wrapped: a constant, an option, a value symbol or a session
   // variable keeps its tap meaning. A user-defined function wraps like a builtin.
-  if (isOption || isValue || !isCallName(head)) return false;
-  const type = options.type !== undefined ? options.type : info ? info.type : undefined;
-  if (type === "variable" && !this.isDefinedFunction(head)) return false;
-  if (arity === undefined && info) arity = info.arity;
-  if (arity && arity[1] === 0) {
+  let type = shape.type;
+  if (type === "variable" && this.isDefinedFunction(head)) type = "function";
+  if (isOption || isValue || !isCallName(head, type, isValue)) return false;
+  if (shape.arity && shape.arity[1] === 0) {
     this.apply(head, "function");
     return true;
   }
@@ -166,73 +154,11 @@ function skeletonFor(head, inner) {
   return { text: head + "[" + parts.join(SEPARATOR) + "]", select: select };
 }
 
-function nextSlot() {
-  const read = this.sink.read();
-  if (!read) return;
-  const code = read.code;
-  const ctx = scanContext(code, read.caret);
-  if (!ctx.call) return;
-  const open = ctx.call.open;
-  const close = matchForward(code, open);
-  const variant = ctx.head
-    ? this.variantFor(ctx.head, this.positionalArgumentCount(code, ctx), null, code, ctx)
-    : null;
-  // Walk the call's own arguments, not the innermost group's, so a filled iterator or
-  // nested list does not trap the caret at its closing brace. `callArgumentRange`
-  // already ignores commas inside nested brackets, strings and comments.
-  for (let index = 0; index <= ctx.call.args; index += 1) {
-    const range = callArgumentRange(code, open, index);
-    if (range.missing) break;
-    if (read.caret < range.start || read.caret > range.end) continue;
-    const next = callArgumentRange(code, open, index + 1);
-    if (!next.missing) {
-      let at = next.start;
-      while (at < code.length && /\s/.test(code.charAt(at))) at += 1;
-      this.sink.setCaret(at);
-      return;
-    }
-    // The call may still have slots of the chosen form to fill. Insert the comma that
-    // starts the next argument inside the brackets instead of leaving the call. Only
-    // move past the closing bracket after the variant's last slot.
-    const slots = variant ? variant.length : index + 1;
-    const moreSlots = index + 1 < slots;
-    if (moreSlots) {
-      const inside = close >= 0 ? code.slice(open + 1, close).trim() : code.slice(open + 1).trim();
-      if (inside === "") return;
-      if (close >= 0) {
-        const before = code.slice(0, close).trimEnd();
-        const text = /,$/.test(before) ? " " : ", ";
-        this.sink.replace(close, close, text, text.length);
-        return;
-      }
-      const before = code.slice(0, read.caret);
-      const argument = code.slice(range.start, read.caret);
-      if (argument.trim() !== "" && /[^,\s]$/.test(before)) {
-        this.sink.replace(read.caret, read.caret, ", ", 2);
-      }
-      return;
-    }
-    if (close >= 0) {
-      this.sink.setCaret(close + 1);
-      return;
-    }
-    // The call is not closed yet: start the next argument with a comma, which is the
-    // edit the user would have made by hand.
-    const before = code.slice(0, read.caret);
-    const argument = code.slice(range.start, read.caret);
-    if (argument.trim() !== "" && /[^,\s]$/.test(before)) {
-      this.sink.replace(read.caret, read.caret, ", ", 2);
-    }
-    return;
-  }
-}
-
 export function installSkeleton(Assist) {
   Object.assign(Assist.prototype, {
     applySkeleton,
     applySkeletonAtCall,
     wrap,
     skeletonFor,
-    nextSlot,
   });
 }

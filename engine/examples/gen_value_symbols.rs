@@ -6,8 +6,8 @@
 //! heads, and the evaluator knows which protected symbols evaluate to a non-call value.
 //! A candidate is a built-in with no declared call arity that is not side-effecting and
 //! who evaluates to something other than itself. Symbolic constants that evaluate to
-//! themselves (`True`, `Automatic`, `Large`, ...) stay in the client's explicit value
-//! list. Evaluated values live here.
+//! themselves (`True`, `Automatic`, `Large`, ...) and style tokens are listed by hand in
+//! `data/constant_symbols.txt`. The engine merges both files into its `value` metadata.
 //!
 //! Run from `engine/`:
 //!

@@ -1,9 +1,9 @@
-// App-policy tables for typing help: option/value shortcuts and the value-vs-call
-// classification. Argument forms and documentation examples no longer live here: they
-// are generated from the pinned Woxi docs into `engine/data/help.json` (see
-// `docs/doc_extraction.md`) and served by the engine. The tables below are choices the
-// app makes (which options keep the interactive renderer live, which option values are
-// safe one-tap chips, which symbols stand for values), not documentation.
+// App-policy tables for typing help: which options keep the interactive renderer live
+// and which option values are safe one-tap chips. Argument forms and documentation
+// examples do not live here: they are generated from the pinned Woxi docs into
+// `engine/data/help.json` (see `docs/doc_extraction.md`) and served by the engine.
+// Value-vs-call classification comes from the engine metadata too. The tables below are
+// choices the app makes, not documentation.
 const STATUS_LABEL = {
   implemented: "implemented",
   partial: "partially implemented",
@@ -15,58 +15,6 @@ const STATUS_LABEL = {
 // The text an option chip inserts after its name. One spelling for the bar, the call
 // card and the completion metadata.
 const OPTION_ARROW = " -> ";
-
-// Symbols that stand for a value rather than a call. Accepting one inserts just the
-// name: `Pi[` or `False[` would be nonsense. System variables (`$Name`) are values too.
-const CONSTANTS = [
-  "Above",
-  "After",
-  "Algebraics",
-  "All",
-  "Automatic",
-  "Axis",
-  "Before",
-  "Below",
-  "Booleans",
-  "Bottom",
-  "Catalan",
-  "Center",
-  "Complexes",
-  "ComplexInfinity",
-  "Degree",
-  "E",
-  "EulerGamma",
-  "False",
-  "Full",
-  "Glaisher",
-  "GoldenRatio",
-  "I",
-  "Indeterminate",
-  "Infinity",
-  "Integers",
-  "Khinchin",
-  "Left",
-  "MachinePrecision",
-  "None",
-  "Nothing",
-  "Null",
-  "Pi",
-  "Primes",
-  "Rationals",
-  "Reals",
-  "Right",
-  "Top",
-  "TraditionalForm",
-  "True",
-  "Large",
-  "Medium",
-  "Small",
-  "Tiny",
-  "Bold",
-  "Italic",
-  "Underlined",
-  "Plain",
-];
 
 // Option names for heads Woxi does not declare `Options[...]` for (Plot3D, ContourPlot and
 // the other plot heads). Only options the interactive scene path accepts are listed, so
@@ -257,14 +205,14 @@ function curatedOptionValues(option) {
 }
 
 // Whether accepting `name` should open a call (`Sin[`) or insert the name alone
-// (`Pi`, a session variable, `$Failed`). `value` comes from the engine metadata for
-// symbols that evaluate to values (named colors, shorthand directives).
+// (`Pi`, a session variable, `$Failed`). `value` comes from the engine metadata: built-in
+// symbols Woxi evaluates to a value (named colors, shorthand directives) and the
+// symbolic constants in `constant_symbols.txt`, which arrive as `value: true`.
 function isCallName(name, type, value) {
   if (!name) return false;
   if (value === true) return false;
   if (type === "variable") return false;
-  if (name.charAt(0) === "$") return false;
-  return CONSTANTS.indexOf(name) < 0;
+  return name.charAt(0) !== "$";
 }
 
 function roleLabel(role) {

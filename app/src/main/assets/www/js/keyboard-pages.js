@@ -76,7 +76,7 @@ const PAGES = {
       { label: "0" },
       { label: "." },
       { label: "+" },
-      { label: "[ ]", insert: "[|]", tooltip: "Brackets" },
+      { label: "\u2192", action: "right", tooltip: "Move the caret right by one character" },
     ],
   },
   script: {
@@ -106,7 +106,7 @@ const PAGES = {
       { label: "&", tooltip: "Pure function" },
       { label: "|", insert: "\\|", tooltip: "Alternatives" },
       { label: "@", tooltip: "Prefix application" },
-      { label: "]", tooltip: "Close bracket" },
+      { label: "[ ]", insert: "[|]", tooltip: "Brackets" },
     ],
   },
   letters: {
@@ -132,7 +132,7 @@ const PAGES = {
       { label: "j" },
       { label: "k" },
       { label: "l" },
-      { label: "\u23CE", insert: "\n", tooltip: "New line" },
+      { label: "\u23CE", insert: "\n", icon: "enter", tooltip: "New line" },
       { label: "z" },
       { label: "x" },
       { label: "c" },
@@ -155,7 +155,7 @@ const PAGES = {
       },
       { label: "`", shiftLabel: "~", tooltip: "Precision or context mark (Infix ~ with shift)" },
       { label: "%", shiftLabel: "->", tooltip: "Previous result (Rule -> with shift)" },
-      { label: "\u2423", insert: " ", classes: "dim xs", span: 4, tooltip: "Space" },
+      { label: "\u2423", insert: " ", icon: "space", span: 4, tooltip: "Space" },
       { label: ";", shiftLabel: ":=", tooltip: "CompoundExpression (SetDelayed := with shift)" },
       {
         label: "{ }",

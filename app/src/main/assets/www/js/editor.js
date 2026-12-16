@@ -23,7 +23,7 @@ import { persist } from "./notebook-store.js";
 import * as WoxiPlot from "./plot-interact.js";
 import { nativeCall, runtime, state, toast } from "./runtime.js";
 import { closeSheet } from "./sheets.js";
-import { replaceInEntry, selectRange } from "./typing.js";
+import { replaceInEntry, selectRange, setCaret } from "./typing.js";
 
 const EMPTY_PAIRS = ["()", "[]", "{}", '""'];
 
@@ -92,6 +92,23 @@ function backspace() {
   // deletion of the same word, like typing does.
   if (start === end) return;
   replaceInEntry(entry, start, end, "", 0, end - start > 1 ? "edit" : "delete");
+}
+
+// The `→` key on the math page: one character to the right (a selection collapses to
+// its end), clamped at the end of the text. No skip-over, no bracket awareness.
+function moveCaretRight() {
+  const entry = activeEntry();
+  if (!entry || !entry.dom) return;
+  const value = entry.dom.input.value;
+  const selection = selectionOf(entry);
+  let at = selection.selEnd;
+  if (selection.selStart === selection.selEnd && at < value.length) {
+    const first = value.charCodeAt(at);
+    const second = value.charCodeAt(at + 1);
+    const surrogate = first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff;
+    at += surrogate ? 2 : 1;
+  }
+  setCaret(at);
 }
 
 function handleKeyLongPress(key) {
@@ -332,6 +349,7 @@ function handleKeyAction(action, data) {
   else if (action === "redo") redoEntry();
   else if (action === "enter") void submitActive();
   else if (action === "back") backspace();
+  else if (action === "right") moveCaretRight();
   else if (action === "new") newEntryBelow();
   else if (action === "delete") deleteActive();
   else if (action === "cut" || action === "copy" || action === "paste") clipboardOp(action);

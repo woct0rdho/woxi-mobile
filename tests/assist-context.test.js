@@ -141,27 +141,6 @@ test("a prototype name that exists on Object.prototype does not crash", () => {
   assert.equal(stateAt("constructor[", 12), "idle");
 });
 
-test("nextSlot leaves a filled call and a nested list", () => {
-  function nextSlotAt(code, caret) {
-    let at = null;
-    const assist = newAssist({
-      read() {
-        return { code: code, caret: caret, selStart: caret, selEnd: caret };
-      },
-      replace() {},
-      setCaret(value) {
-        at = value;
-      },
-    });
-    assist.nextSlot();
-    return at;
-  }
-
-  const code = "Plot[Sin[x], {x, 0, 1}]";
-  assert.equal(nextSlotAt(code, 20), code.length);
-  assert.equal(nextSlotAt(code, 9), code.indexOf("]") + 1);
-});
-
 test("a chip replaces a whole identifier when the caret is inside it", () => {
   const assist = assistWith("Sin[x]", 2);
   assist.assist.candidates = {
@@ -247,8 +226,10 @@ test("the Call card lists every form and marks the active one", () => {
   assert.ok(html.includes("Examples (2)"), html);
   assert.ok(!html.includes("from Woxi docs"), html);
   assert.ok(html.includes("woxi-assist-call-head"), html);
-  assert.ok(html.includes("woxi-assist-call-pos"), html);
+  assert.ok(!html.includes("woxi-assist-call-pos"), html);
   assert.ok(html.includes("woxi-assist-slotgroup"), html);
+  assert.ok(html.includes("woxi-assist-slotgroup-on"), html);
+  assert.ok(html.includes("woxi-assist-slot-on"), html);
   assert.ok(html.includes("woxi-assist-section"), html);
   assert.ok(html.includes("Table[expr, n]"), html);
   assert.ok(html.includes("Table[expr, {i, max}]"), html);
@@ -292,44 +273,6 @@ test("an inspection that arrives after a prefix asks for matches again", async (
     setTimeout(resolve, 0);
   });
   assert.equal(requested, 1);
-});
-
-test("nextSlot fills a missing slot before a closed call's bracket", () => {
-  const calls = [];
-  const assist = newAssist({
-    read() {
-      return { code: "Plot[Sin[x]]", caret: 11, selStart: 11, selEnd: 11 };
-    },
-    replace(start, end, text, caret) {
-      calls.push({ start: start, end: end, text: text, caret: caret });
-    },
-    setCaret() {
-      calls.push({ setCaret: true });
-    },
-  });
-  assist.nextSlot();
-  assert.deepEqual(calls, [{ start: 11, end: 11, text: ", ", caret: 2 }]);
-});
-
-test("nextSlot leaves a call whose form is complete", () => {
-  let at = null;
-  const code = "Plot[Sin[x], {x, 0, 1}]";
-  const assist = newAssist({
-    read() {
-      return {
-        code: code,
-        caret: code.length - 1,
-        selStart: code.length - 1,
-        selEnd: code.length - 1,
-      };
-    },
-    replace() {},
-    setCaret(value) {
-      at = value;
-    },
-  });
-  assist.nextSlot();
-  assert.equal(at, code.length);
 });
 
 test("a rule value position shows values instead of idle", () => {
@@ -490,23 +433,26 @@ test("the signature spans the columns the fixed keys leave", () => {
   assist.renderSignature([{ text: "f" }, { text: "{x, xmin, xmax}" }], 0, []);
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "signature", "1/2", "←"]
+    ["Eval", "signature", "←"]
   );
   assert.deepEqual(
     keys.map((key) => key.span || 1),
-    [1, 3, 1, 1]
+    [1, 4, 1]
   );
+  // The signature itself opens and closes the Call card. There is no separate
+  // argument-progress key.
+  assert.deepEqual(keys[1].detail, { kind: "call" });
   assist.keysSignature = "";
   assist.renderSignature([{ text: "f" }, { text: "{x, xmin, xmax}" }], 0, [
     { label: "⚠ 1", action: "assist", detail: { kind: "issues" } },
   ]);
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "signature", "⚠ 1", "1/2", "←"]
+    ["Eval", "signature", "⚠ 1", "←"]
   );
   assert.deepEqual(
     keys.map((key) => key.span || 1),
-    [1, 2, 1, 1, 1]
+    [1, 3, 1, 1]
   );
 });
 
@@ -967,7 +913,7 @@ test("issue rows show engine messages with inline code and no location word", ()
   assert.ok(html.includes("woxi-assist-issue-error"), html);
 });
 
-test("the call key has no arrow and is the same whether the card is open or closed", () => {
+test("the signature and the options key open the Call card, without an arrow", () => {
   const keys = [];
   const assist = newAssist({
     read() {
@@ -977,21 +923,31 @@ test("the call key has no arrow and is the same whether the card is open or clos
   assist.setKeys = function (next) {
     keys.splice(0, keys.length, ...next);
   };
-  const callKey = function () {
-    return keys.find(function (key) {
+  const callKeys = function () {
+    return keys.filter(function (key) {
       return key.detail && key.detail.kind === "call";
     });
   };
   assist.renderSignature([{ text: "f" }, { text: "{x, xmin, xmax}" }], 0, []);
-  assert.equal(callKey().label, "1/2");
+  // The signature is the only call-opening key on its row. No separate `1/2` key.
+  assert.equal(callKeys().length, 1);
+  assert.equal(callKeys()[0].label, "signature");
+  assert.ok(
+    !keys.some(function (key) {
+      return /^\d+\/\d+$/.test(key.label);
+    }),
+    "no separate progress key"
+  );
   assist.sheetOpen = true;
   assist.renderSignature([{ text: "f" }, { text: "{x, xmin, xmax}" }], 0, []);
-  assert.equal(callKey().label, "1/2");
+  assert.equal(callKeys().length, 1);
+  assert.equal(callKeys()[0].label, "signature");
   assist.renderOptions("Plot", [{ name: "Frame", value: "False" }], []);
-  assert.equal(callKey().label, "opts");
+  assert.equal(callKeys().length, 1);
+  assert.equal(callKeys()[0].label, "opts");
   assist.sheetOpen = false;
   assist.renderOptions("Plot", [{ name: "Frame", value: "False" }], []);
-  assert.equal(callKey().label, "opts");
+  assert.equal(callKeys()[0].label, "opts");
 });
 
 test("every card-opening key opens its page, switches to it, or closes when already there", () => {

@@ -160,10 +160,13 @@ pub(crate) fn is_option_symbol(name: &str) -> bool {
 
 /// Built-in symbols that are values rather than calls: named colors, shorthand style
 /// directives and other symbols Woxi evaluates to a value (`engine/data/value_symbols.txt`,
-/// generated from the interpreter itself). Accepting one inserts the bare name.
+/// generated from the interpreter itself), plus symbolic constants and style tokens
+/// that evaluate to themselves (`engine/data/constant_symbols.txt`, the app's curated
+/// list). Accepting one inserts the bare name, never `Name[]`.
 pub(crate) static VALUE_SYMBOLS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     include_str!("../../data/value_symbols.txt")
         .lines()
+        .chain(include_str!("../../data/constant_symbols.txt").lines())
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect()

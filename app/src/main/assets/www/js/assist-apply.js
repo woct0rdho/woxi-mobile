@@ -88,10 +88,9 @@ function apply(name, type, detail) {
       if (close >= 0) end = close + 1;
     }
   }
-  const info = this.infoOf(name);
-  if (type === undefined) type = info ? info.type : undefined;
+  const flags = this.shapeOf(name, detail);
+  if (type === undefined) type = flags.type;
   if (type === "variable" && this.isDefinedFunction(name)) type = "function";
-  const flags = detail || info || {};
   let callOption = flags.callOption === true;
   // In an options position a name the call declares is the left side of a rule, even
   // when it arrived without a candidate detail (a pad key or the test hook). The
@@ -150,6 +149,22 @@ function infoOf(name) {
   return details[at];
 }
 
+// What the engine metadata says about a name, with any explicit detail overriding it.
+// One shape feeds both accepting a chip (`apply`) and holding it (`applySkeleton`), so
+// the two cannot disagree about whether a name is a call, an option, a value or how many
+// arguments it takes.
+function shapeOf(name, detail) {
+  const info = this.infoOf(name) || {};
+  detail = detail || {};
+  return {
+    type: detail.type !== undefined ? detail.type : info.type,
+    arity: detail.arity !== undefined ? detail.arity : info.arity,
+    option: detail.option === true || info.option === true,
+    callOption: detail.callOption === true || info.callOption === true,
+    value: detail.value === true || info.value === true,
+  };
+}
+
 export function installApply(Assist) {
   Object.assign(Assist.prototype, {
     symbolAtCaret,
@@ -157,5 +172,6 @@ export function installApply(Assist) {
     applyOption,
     apply,
     infoOf,
+    shapeOf,
   });
 }

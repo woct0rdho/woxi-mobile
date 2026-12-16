@@ -16,15 +16,15 @@ export const MAX_CHIPS = 3;
 
 // The action keys shared by every row. A row adds its own keys between Eval and Back.
 // Every bar button has the same width (the page's key count divides the row equally).
-// Each row supplies the call key's label: the signature row uses the argument
-// progress (`1/2`), the options row uses `opts`. Every card-opening key opens the
-// sheet on its page, or closes the sheet when that page is already shown.
+// The options row's call key is labelled `opts`. The function signature itself opens the
+// same Call card. Every card-opening key opens the sheet on its page, or closes the
+// sheet when that page is already shown.
 export const CALL_KEY = {
-  label: "call",
+  label: "opts",
   action: "assist",
   detail: { kind: "call" },
   classes: "fn",
-  tooltip: "The call card",
+  tooltip: "The Call card",
 };
 
 // The text left in the current argument after the name being typed. An options slot is

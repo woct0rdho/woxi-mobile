@@ -39,12 +39,13 @@ test("a callable name without an arity still opens a call", () => {
   }
 });
 
-test("an explicit value symbol stays bare even without an arity", () => {
-  for (const name of ["Full", "Center", "TraditionalForm"]) {
+test("a value symbol stays bare even without an arity", () => {
+  for (const name of ["Full", "Center", "TraditionalForm", "Red", "Dashed", "Thick", "Large"]) {
     const call = applyWith(name, {
       type: "function",
       status: "implemented",
       arity: null,
+      value: true,
     });
     assert.equal(call.text, name, name);
     assert.equal(call.caret, name.length, name);
@@ -59,17 +60,4 @@ test("a zero-argument call leaves the caret after its brackets", () => {
   });
   assert.equal(call.text, "NotebookDirectory[]");
   assert.equal(call.caret, call.text.length);
-});
-
-test("a value symbol stays bare even without a declared arity", () => {
-  for (const name of ["Red", "Dashed", "Thick", "Large"]) {
-    const call = applyWith(name, {
-      type: "function",
-      status: "implemented",
-      arity: null,
-      value: true,
-    });
-    assert.equal(call.text, name, name);
-    assert.equal(call.caret, name.length, name);
-  }
 });

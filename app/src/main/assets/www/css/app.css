@@ -500,12 +500,13 @@ html, body {
 /*
  * Shift has three looks so the modes cannot be confused: plain when off, the dim accent
  * while it is armed for one key, and - strongest - the full accent with a filled arrow
- * (U+2B06 instead of U+21E7) while it is locked.
+ * while it is locked (the SVG icon's outline is hollow for one-shot shift).
  */
 .woxi-key.woxi-key-on { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); }
 .woxi-key.woxi-key-locked { background: var(--woxi-accent); color: var(--woxi-on-accent-strong); }
-/* The Back key draws its arrow as an SVG (the U+2190 glyph sat low in the fallback
-   font). Flex centering keeps the icon geometrically centered in the button. */
+/* Symbol keys (Back, right arrow, Shift, Enter, Space) draw their icons as SVGs from one
+   24x24 grid (the text glyphs sat low and varied with the fallback font). Flex centering
+   keeps the icon geometrically centered in the button. */
 .woxi-key.woxi-key-iconbtn { display: inline-flex; align-items: center; justify-content: center; }
 .woxi-key.woxi-key-iconbtn svg { display: block; width: 18px; height: 18px; }
 
@@ -775,17 +776,6 @@ html, body {
 .woxi-assist-doc-code { background: var(--woxi-surface-2); border-radius: 6px; font-family: monospace; font-size: 12px; line-height: 1.4; margin: 4px 0; overflow-wrap: anywhere; padding: 6px 6px; white-space: pre-wrap; }
 .woxi-assist-call-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .woxi-assist-call-head .woxi-assist-about-name { margin-bottom: 0; font-size: 19px; line-height: 1.25; }
-.woxi-assist-call-pos {
-  flex: 0 0 auto;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--woxi-surface-2);
-  color: var(--woxi-text-dim);
-  font-family: var(--woxi-prose);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-}
 /* Section titles sit on a divider and share the rows' text indent. */
 .woxi-assist-section {
   margin: 8px 0 2px;
@@ -824,8 +814,14 @@ html, body {
   padding: 8px 6px;
   border-radius: 8px;
 }
-.woxi-assist-slot-on { background: var(--woxi-surface-2); }
+/* The current argument group (its name row and value chips) gets the focused-input
+   frame in accent blue; the name itself matches the highlighted slot in the bar.
+   Inactive groups keep a transparent border of the same width so switching slots does
+   not shift the card. */
+.woxi-assist-slotgroup { border: 1px solid transparent; border-radius: 8px; }
+.woxi-assist-slotgroup-on { border-color: var(--woxi-accent); }
 .woxi-assist-slot-name { font-family: monospace; font-size: 14px; line-height: 1.2; }
+.woxi-assist-slot-on .woxi-assist-slot-name { color: var(--woxi-accent); font-weight: 600; }
 .woxi-assist-slot-role {
   flex: 0 0 auto;
   padding: 4px 8px;
