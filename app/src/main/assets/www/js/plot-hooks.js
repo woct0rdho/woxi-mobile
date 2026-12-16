@@ -326,7 +326,7 @@ export function plotAction(name, argument, context) {
     case "plot3dorbit": {
       // A one-finger drag at display-frame rate over `frames` frames, through the same
       // pointer events a finger produces, so a screen recording sees every frame the
-      // controller draws. `plot3dorbit dx,dy,frames` (dx/dy in CSS px), centred on the card.
+      // controller draws. `plot3dorbit dx,dy,frames` (dx/dy in CSS px), centered on the card.
       const plot = document.querySelector(".woxi-plot3d");
       if (!plot) {
         log("plot3dorbit: no 3D plot");
@@ -336,9 +336,9 @@ export function plotAction(name, argument, context) {
       const dx = Number(parts[0]) || 0;
       const dy = Number(parts[1]) || 0;
       const frames = parseInt(parts[2], 10) || 30;
-      const centre = plotCenter(plot);
-      const startX = centre.x - dx / 2;
-      const startY = centre.y - dy / 2;
+      const center = plotCenter(plot);
+      const startX = center.x - dx / 2;
+      const startY = center.y - dy / 2;
       streamPointers(
         plot,
         frames,
@@ -362,15 +362,15 @@ export function plotAction(name, argument, context) {
       const shiftX = Number(parts[1]) || 0;
       const shiftY = Number(parts[2]) || 0;
       const frames = parseInt(parts[3], 10) || 30;
-      const centre = plotCenter(plot);
-      const startGap = Math.min(centre.box.width, centre.box.height) * 0.15;
+      const center = plotCenter(plot);
+      const startGap = Math.min(center.box.width, center.box.height) * 0.15;
       streamPointers(
         plot,
         frames,
         (t) => {
           const gap = startGap * (1 + (factor - 1) * t);
-          const x = centre.x + shiftX * t;
-          const y = centre.y + shiftY * t;
+          const x = center.x + shiftX * t;
+          const y = center.y + shiftY * t;
           return [
             [1, x - gap, y],
             [2, x + gap, y],

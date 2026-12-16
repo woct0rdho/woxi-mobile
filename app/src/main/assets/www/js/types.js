@@ -205,8 +205,8 @@
  *     arity?: [number, number | null] | null,
  *     option?: boolean,
  *     callOption?: boolean,
+ *     value?: boolean,
  *   },
- *   grow?: number,
  *   span?: number,
  *   tooltip?: string,
  * }} KeySpec

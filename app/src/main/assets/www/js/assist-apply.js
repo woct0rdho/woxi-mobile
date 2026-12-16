@@ -71,7 +71,11 @@ function apply(name, type, detail) {
   const selected =
     read.selStart !== undefined && read.selEnd !== undefined && read.selStart !== read.selEnd;
   let start = prefixSpan(code, read.caret).start;
-  let end = selected ? read.selEnd : identifierEnd(code, read.caret);
+  let end = identifierEnd(code, read.caret);
+  // A selection that ends inside the name being replaced (`Sin[x]` with `i` selected)
+  // still replaces the whole identifier: `identifierEnd` walks forward from the
+  // selection's start, and a longer selection takes its own end.
+  if (selected && read.selEnd > end) end = read.selEnd;
   const context = this.contextFor(read);
   // A chip that is a whole value (`{x, -5, 5}`) fills the empty argument it is offered
   // for: with the caret between the braces of `{}`, inserting it there would leave
@@ -119,11 +123,12 @@ function apply(name, type, detail) {
     after = insert.length;
   } else {
     const option = flags.option === true;
-    // Values are an explicit list, not "any name Woxi has no arity for": Woxi also
-    // leaves the arity unknown for callable heads such as `Print`, `Show`, `Directive`
-    // and `Manipulate`.
-    const call = isIdentifier(name) && !option && isCallName(name, type);
-    const existingCall = !selected && code.charAt(end) === "[";
+    // Values are an explicit list and the engine's `value` metadata (`Red`, `Dashed`),
+    // not "any name Woxi has no arity for": Woxi also leaves the arity unknown for
+    // callable heads such as `Print`, `Show`, `Directive` and `Manipulate`.
+    const call =
+      isIdentifier(name) && !option && !flags.value && isCallName(name, type, flags.value);
+    const existingCall = code.charAt(end) === "[";
     const zeroArgs = call && Array.isArray(flags.arity) && flags.arity[1] === 0;
     // A name that already heads a call keeps that call's brackets: completing `Sin`
     // inside `Sin[x]` must not turn it into `Sin[][x]`.

@@ -4,10 +4,10 @@ use super::*;
 fn a_boxed_crossing_becomes_one_clean_x() {
     let out = repair_groups(&boxed_crossing());
     assert_eq!(out.len(), 2);
-    let centre = (1.8, 0.0);
+    let center = (1.8, 0.0);
     assert!(
         out.iter()
-            .all(|chain| chain.points.iter().any(|&p| distance(p, centre) < 0.02)),
+            .all(|chain| chain.points.iter().any(|&p| distance(p, center) < 0.02)),
         "both rebuilt contours should pass through the junction: {out:?}"
     );
     assert!(

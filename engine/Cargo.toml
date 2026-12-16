@@ -13,6 +13,8 @@ crate-type = ["cdylib"]
 [dependencies]
 base64 = "0.23"
 jni = "0.22"
+# Request decoding: already in the lockfile through woxi's own dependencies.
+serde_json = "1"
 # The interpreter core. `default-features = false` drops the CLI (tokio, zeromq,
 # rustyline, jupyter) which an embedded engine does not need.
 woxi = { version = "0.5.0", default-features = false }

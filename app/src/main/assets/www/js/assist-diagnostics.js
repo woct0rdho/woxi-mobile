@@ -25,7 +25,9 @@ function scheduleDiagnostics(code) {
     self.diagnosticsTimer = null;
     const read = self.sink.read();
     if (!read || read.code !== code) return;
-    const content = { code: code };
+    // The caret lets the engine keep an under-filled call that still contains the
+    // caret quiet (`Sin[]` right after a function key, `Plot[Sin[x]]` mid-typing).
+    const content = { code: code, cursor_pos: read.caret };
     self.query("diagnostics_request", content).then(
       function (reply) {
         if (!reply || reply.status !== "ok" || !reply.content) return;
@@ -54,7 +56,6 @@ function setIssues(code, items) {
   const changed = before !== code || JSON.stringify(this.issues.items) !== JSON.stringify(items);
   this.issues = { code: code, items: items };
   if (!changed) return;
-  this.keysSignature = ""; // force a repaint, the warning chip is part of the bar
   this.refreshBar();
   if (this.sheetOpen && this.sheetTab === "issues") this.renderSheet();
 }

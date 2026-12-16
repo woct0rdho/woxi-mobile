@@ -1,7 +1,7 @@
 // The bar above the keys: idle keys, signature progress, iterator chips, candidate
 // chips and warnings, plus the refresh loop that chooses which of those rows to show.
 
-import { CALL_KEY, GROW, MAX_CHIPS } from "./assist-shared.js";
+import { CALL_KEY, MAX_CHIPS } from "./assist-shared.js";
 import { escapeHtml } from "./html.js";
 import { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY } from "./keyboard-pages.js";
 import { STATUS_LABEL } from "./prototypes.js";
@@ -14,7 +14,30 @@ function emptyCandidates(prefix, key) {
 
 function idleKeys(extra) {
   const base = BARS[CONTEXT_PAGE];
-  return base.slice(0, -1).concat(extra || [], [base[base.length - 1]]);
+  // The idle bar keeps its four equal keys. Notebook-defined functions are the names
+  // the user is most likely to type next, so they take the middle slots in turn. The
+  // remaining middle slot keeps the fixed default (Plot).
+  const defs = this.definitions || [];
+  const seen = Object.create(null);
+  const recent = [];
+  for (let i = defs.length - 1; i >= 0 && recent.length < 2; i -= 1) {
+    const def = defs[i];
+    if (def.kind !== "function" || !def.name || seen[def.name]) continue;
+    if (def.name === "Plot" || def.name === "Solve") continue;
+    seen[def.name] = true;
+    recent.push({
+      label: def.name,
+      action: "assist",
+      detail: { kind: "accept", name: def.name, type: "function" },
+      classes: "fn chip",
+      tooltip: "Defined in entry " + (def.entry + 1),
+    });
+  }
+  const defaults = base.slice(1, -1).filter(function (key) {
+    return !seen[key.label];
+  });
+  const middle = recent.concat(defaults).slice(0, 2);
+  return base.slice(0, 1).concat(middle, extra || [], [base[base.length - 1]]);
 }
 
 /**
@@ -34,7 +57,7 @@ function setKeys(keys) {
         key.classes || "",
         key.insert || "",
         key.tooltip || "",
-        key.grow === undefined ? "" : key.grow,
+        key.span === undefined ? "" : key.span,
         key.detail ? JSON.stringify(key.detail) : "",
       ].join("|");
     })
@@ -55,7 +78,6 @@ function issueKeys() {
       action: "assist",
       detail: { kind: "issues" },
       classes: "fn warn",
-      grow: 0.9,
       tooltip: issues.length === 1 ? "1 problem" : issues.length + " problems",
     },
   ];
@@ -75,21 +97,49 @@ function renderNoMatches(prefix, key) {
   if (this.sheetOpen) this.renderSheet();
 }
 
+// A signature slot can be long (`{x, xmin, xmax}`). The active slot is shown in full.
+// The others are shortened to their first element so the row stays readable in the
+// equal-width bar.
+function shortSlot(text) {
+  if (!text || text.length <= 5) return text;
+  if (text.charAt(0) === "{") {
+    const inner = text.slice(1, -1);
+    const parts = inner.split(",");
+    const first = parts[0].trim();
+    if (parts.length > 2 || (parts.length === 2 && parts[1].trim() === "...")) {
+      return "{" + first + "}";
+    }
+    return text;
+  }
+  const comma = text.indexOf(", ");
+  if (comma >= 0) return text.slice(0, comma);
+  return text;
+}
+
 function renderSignature(variant, active, extra) {
   // No name is being completed here: the sheet's Matches tab must not show the list
   // from the last prefix.
   this.candidates = null;
   let html = "";
+  const plain = [];
   for (let i = 0; i < variant.length; i += 1) {
+    const full = variant[i].text;
+    const text = i === active ? full : shortSlot(full);
     if (i > 0) html += '<span class="woxi-sig-sep">, </span>';
     html +=
       '<span class="woxi-sig' +
       (i === active ? " woxi-sig-on" : "") +
       '">' +
-      escapeHtml(variant[i].text) +
+      escapeHtml(text) +
       "</span>";
+    plain.push(full);
   }
   const number = Math.min(active + 1, variant.length);
+  const extraKeys = extra || [];
+  // A six-column row: Eval, every warning key, the progress/call key and Back each
+  // keep 1/6 of the bar. The function signature spans the remaining columns (3/6
+  // normally, 2/6 beside a warning). Signature text is semantic, not another chip.
+  const signatureSpan = Math.max(1, 6 - 3 - extraKeys.length);
   /**
    * @type {import('./types.js').KeySpec[]}
    */
@@ -101,14 +151,13 @@ function renderSignature(variant, active, extra) {
       action: "assist",
       detail: { kind: "next" },
       classes: "sig",
-      grow: GROW.signature,
-      tooltip: "Tap to move to the next argument",
+      span: signatureSpan,
+      tooltip: "Tap to move to the next argument: " + plain.join(", "),
     },
-    ...(extra || []),
+    ...extraKeys,
     {
       ...CALL_KEY,
-      label: number + "/" + variant.length + " \u25BE",
-      grow: 0.9,
+      label: number + "/" + variant.length,
       tooltip: "Argument " + number + " of " + variant.length + ": the call card",
     },
     BACK_KEY,
@@ -116,11 +165,36 @@ function renderSignature(variant, active, extra) {
   this.setKeys(keys);
 }
 
+// Value chips for a rule value position (`Frame -> |`). The option's declared default
+// and safe curated values are offered. A tap inserts the value in place of the name
+// being typed.
+function showValues(head, option, extra) {
+  this.candidates = null;
+  if (this.optionsOf(head) === null && this.ensureCallMeta) this.ensureCallMeta(head);
+  const values = this.optionValuesFor(head, option);
+  const keys = [EVAL_KEY];
+  for (let i = 0; i < values.length && i < MAX_CHIPS; i += 1) {
+    const text = values[i];
+    keys.push({
+      label: text,
+      action: "assist",
+      detail: { kind: "value", name: text, value: true },
+      classes: "fn chip",
+      tooltip: option + " \u2192 " + text + " (of " + head + ")",
+    });
+  }
+  if (keys.length === 1) {
+    this.renderIdle(extra || []);
+    return;
+  }
+  this.setKeys(keys.concat(extra || [], [BACK_KEY]));
+}
+
 function showIterator(slot, extra) {
   this.candidates = null;
   const keys = [EVAL_KEY];
-  // The examples carry the gallery's concrete values and the curated fallback. Asking
-  // the slot is what lets a learned example such as Table's `{i, 10}` reach the bar.
+  // The examples carry the docs examples extracted for the slot's form. Asking
+  // the slot is what lets a concrete example such as Table's `{i, 5}` reach the bar.
   const examples = [];
   const source = slot.examples || [];
   for (let i = 0; i < source.length && examples.length < MAX_ITERATOR_CHIPS; i += 1) {
@@ -135,7 +209,6 @@ function showIterator(slot, extra) {
       action: "assist",
       detail: { kind: "accept", name: text },
       classes: "fn chip",
-      grow: GROW.chip,
       tooltip: "Fill the iterator with " + text,
     });
   }
@@ -143,8 +216,14 @@ function showIterator(slot, extra) {
 }
 
 function chipKeys(names, details, total) {
+  const warningKeys = this.issueKeys();
+  // The completion row has 4, 5 or 6 equal buttons: Eval, 1-3 chips, a sheet button
+  // (`+N` when some matches are hidden, `⋯` when every match is already shown) and
+  // Back. A warning chip costs one chip slot so a six-button row never becomes seven.
+  const budget = MAX_CHIPS - warningKeys.length;
+  const shown = Math.min(names.length, budget);
   const keys = [EVAL_KEY];
-  for (let i = 0; i < names.length && i < MAX_CHIPS; i += 1) {
+  for (let i = 0; i < shown; i += 1) {
     const detail = details[i] || {};
     const dimmed = detail.status === "not_implemented" || detail.status === "not_planned";
     keys.push({
@@ -157,28 +236,24 @@ function chipKeys(names, details, total) {
         arity: detail.arity,
         option: detail.option === true,
         callOption: detail.callOption === true,
+        value: detail.value === true,
       },
       classes: dimmed ? "fn chip dim" : "fn chip",
-      grow: GROW.chip,
       tooltip:
         (detail.description || names[i]) +
         (detail.callOption ? " (option of this call: inserts -> )" : "") +
         (dimmed ? " (" + STATUS_LABEL[detail.status] + ")" : ""),
     });
   }
-  const shown = Math.min(names.length, MAX_CHIPS);
-  if (total > shown) {
-    const hidden = total - shown;
-    keys.push({
-      label: "+" + hidden,
-      action: "assist",
-      detail: { kind: "more" },
-      classes: "fn",
-      grow: GROW.more,
-      tooltip: hidden + " more matches",
-    });
-  }
-  return keys.concat(this.issueKeys(), [BACK_KEY]);
+  const hidden = total - shown;
+  keys.push({
+    label: hidden > 0 ? "+" + hidden : "\u22EF",
+    action: "assist",
+    detail: { kind: "more" },
+    classes: "fn",
+    tooltip: hidden > 0 ? hidden + " more matches" : "All matches",
+  });
+  return keys.concat(warningKeys, [BACK_KEY]);
 }
 
 function refresh() {
@@ -193,9 +268,10 @@ function refresh() {
   this.scheduleDiagnostics(read.code);
   const extra = this.issueKeys();
   const info = this.contextFor(read);
-  // A head without curated slots may still declare options. Its arity and defaults are
-  // one inspect request. Once they arrive, contextFor can recognize the options slot.
-  if (!info.variant && info.ctx.head && info.ctx.call && info.ctx.argIndex >= 1) {
+  // A head without generated forms (an undocumented builtin, or a docs page with only
+  // no-argument examples) gets its arity fallback, options and examples from one
+  // inspect request.
+  if (info.ctx.head && info.ctx.call && !this.variantsOf(info.ctx.head)) {
     this.ensureCallMeta(info.ctx.head);
   }
   if (info.state === "candidates") {
@@ -209,6 +285,7 @@ function refresh() {
 // differ only in how they obtain the data, not in which row they show.
 function renderContext(info, extra) {
   if (info.state === "options") this.showOptions(info.ctx.head, extra);
+  else if (info.state === "value") this.showValues(info.ctx.head, info.ruleOption, extra);
   else if (info.state === "iterator") this.showIterator(info.iterator, extra);
   else if (info.state === "signature") {
     this.renderSignature(info.variant, Math.min(info.ctx.argIndex, info.variant.length - 1), extra);
@@ -253,6 +330,7 @@ export function installBar(Assist) {
     renderNoMatches,
     renderSignature,
     showIterator,
+    showValues,
     chipKeys,
     refresh,
     renderContext,

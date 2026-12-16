@@ -1,86 +1,9 @@
-// Curated argument shapes for the typing bar and the sheet.
-//
-// Woxi's registry has a description and sometimes an arity, but no parameter names, so
-// the slot names below are presentation only: the caret is placed by counting commas,
-// nothing is validated. Slot roles (iterator, option, data, ...) come from the shape of
-// the slot text, and `prototypes_request` adds the concrete examples it learns from the
-// shipped gallery.
-import { optionRuleName } from "./assist-scan.js";
-
-const PROTOTYPES = {
-  Plot: ["f, {x, xmin, xmax}", "{f1, f2, ...}, {x, xmin, xmax}"],
-  Plot3D: [
-    "f, {x, xmin, xmax}, {y, ymin, ymax}",
-    "{f1, f2, ...}, {x, xmin, xmax}, {y, ymin, ymax}",
-  ],
-  ContourPlot: ["f, {x, xmin, xmax}, {y, ymin, ymax}", "{eqns, vars}"],
-  DensityPlot: "f, {x, xmin, xmax}, {y, ymin, ymax}",
-  RegionPlot: "cond, {x, xmin, xmax}, {y, ymin, ymax}",
-  VectorPlot: "{vx, vy}, {x, xmin, xmax}, {y, ymin, ymax}",
-  StreamPlot: "{vx, vy}, {x, xmin, xmax}, {y, ymin, ymax}",
-  PolarPlot: "r, {t, tmin, tmax}",
-  ParametricPlot: "{xexpr, yexpr}, {t, tmin, tmax}",
-  ParametricPlot3D: "{xexpr, yexpr, zexpr}, {t, tmin, tmax}",
-  SphericalPlot3D: "r, {u, umin, umax}, {v, vmin, vmax}",
-  RevolutionPlot3D: "f, {x, xmin, xmax}",
-  ComplexPlot: "f, {z, zmin, zmax}",
-  ComplexPlot3D: "f, {z, zmin, zmax}",
-  DiscretePlot3D: "f, {x, xmin, xmax}, {y, ymin, ymax}",
-  ListPlot: "data",
-  ListLinePlot: "data",
-  ListPlot3D: "data",
-  ArrayPlot: "array",
-  Histogram: "data",
-  BoxWhiskerChart: "data",
-  Table: "expr, {i, imax}",
-  Sum: "expr, {i, imax}",
-  Product: "expr, {i, imax}",
-  NSum: "expr, {i, imax}",
-  Integrate: "f, x",
-  NIntegrate: "f, {x, xmin, xmax}",
-  DSolve: "eqns, y, x",
-  RSolve: "eqns, y, n",
-  D: "f, x",
-  Solve: ["eqns, vars", "eqns, vars, domain"],
-  NSolve: "eqns, vars",
-  NDSolve: "eqns, y, {x, xmin, xmax}",
-  FindRoot: "eqns, {x, x0}",
-  Minimize: "f, vars",
-  Maximize: "f, vars",
-  Limit: "f, x -> x0",
-  Series: "f, {x, x0, n}",
-  Fit: "data, basis, vars",
-  Manipulate: "expr, {u, umin, umax}",
-  Animate: "expr, {u, umin, umax}",
-  Show: "graphics",
-  Graphics: "primitives",
-  Piecewise: "pairs, x",
-  Simplify: "expr",
-  FullSimplify: "expr",
-  Expand: "expr",
-  Factor: "expr",
-  Length: "expr",
-  Total: "list",
-  Map: "f, list",
-  Select: "list, test",
-  Cases: "list, pattern",
-  NestList: "f, x0, n",
-  Range: "n",
-  RandomReal: "n",
-  Print: "expr",
-  If: "cond, then, else",
-};
-
-// Example values per slot shape. The engine adds the concrete values it learns from
-// the gallery, which is why these are only a starting point.
-const ROLE_EXAMPLES = {
-  expression: ["Sin[x]", "x^2", "1/(1 + x)"],
-  number: ["10", "0.5"],
-  data: ["{1, 4, 9, 16}", "{{1, 2}, {2, 5}, {3, 7}}"],
-  list: ["{1, 2, 3}", "{Sin[x], Cos[x]}"],
-  symbol: ["x"],
-};
-
+// App-policy tables for typing help: option/value shortcuts and the value-vs-call
+// classification. Argument forms and documentation examples no longer live here: they
+// are generated from the pinned Woxi docs into `engine/data/help.json` (see
+// `docs/doc_extraction.md`) and served by the engine. The tables below are choices the
+// app makes (which options keep the interactive renderer live, which option values are
+// safe one-tap chips, which symbols stand for values), not documentation.
 const STATUS_LABEL = {
   implemented: "implemented",
   partial: "partially implemented",
@@ -135,103 +58,213 @@ const CONSTANTS = [
   "Top",
   "TraditionalForm",
   "True",
+  "Large",
+  "Medium",
+  "Small",
+  "Tiny",
+  "Bold",
+  "Italic",
+  "Underlined",
+  "Plain",
 ];
 
-// Whether accepting `name` should open a call (`Sin[`) or insert the name alone
-// (`Pi`, a session variable, `$Failed`).
-function isCallName(name, type) {
-  if (!name) return false;
-  if (type === "variable") return false;
-  if (name.charAt(0) === "$") return false;
-  return CONSTANTS.indexOf(name) < 0;
-}
+// Option names for heads Woxi does not declare `Options[...]` for (Plot3D, ContourPlot and
+// the other plot heads). Only options the interactive scene path accepts are listed, so
+// offering one cannot silently turn an interactive plot into a still picture.
+const CURATED_OPTIONS = {
+  Plot3D: [
+    "PlotRange",
+    "ImageSize",
+    "Boxed",
+    "Axes",
+    "PlotStyle",
+    "ColorFunction",
+    "ColorFunctionScaling",
+    "Mesh",
+    "MeshStyle",
+    "BoundaryStyle",
+    "ViewPoint",
+    "ViewProjection",
+    "PlotPoints",
+    "MaxRecursion",
+  ],
+  ListPlot3D: [
+    "PlotRange",
+    "ImageSize",
+    "Axes",
+    "PlotStyle",
+    "ColorFunction",
+    "ColorFunctionScaling",
+    "Mesh",
+    "MeshStyle",
+    "PlotPoints",
+    "MaxRecursion",
+  ],
+  ParametricPlot3D: [
+    "PlotRange",
+    "ImageSize",
+    "Boxed",
+    "Axes",
+    "BoxRatios",
+    "PlotStyle",
+    "ColorFunction",
+    "ColorFunctionScaling",
+    "Mesh",
+    "MeshStyle",
+    "ViewPoint",
+    "ViewProjection",
+    "PlotPoints",
+  ],
+  SphericalPlot3D: [
+    "PlotRange",
+    "ImageSize",
+    "Boxed",
+    "Axes",
+    "BoxRatios",
+    "PlotStyle",
+    "ColorFunction",
+    "ColorFunctionScaling",
+    "Mesh",
+    "MeshStyle",
+    "ViewPoint",
+    "ViewProjection",
+    "PlotPoints",
+  ],
+  ContourPlot3D: [
+    "ImageSize",
+    "Boxed",
+    "Axes",
+    "Contours",
+    "ContourStyle",
+    "Mesh",
+    "MeshStyle",
+    "ViewPoint",
+    "ViewProjection",
+    "PlotPoints",
+  ],
+  RegionPlot3D: [
+    "ImageSize",
+    "Boxed",
+    "Axes",
+    "PlotStyle",
+    "Mesh",
+    "MeshStyle",
+    "ViewPoint",
+    "ViewProjection",
+    "PlotPoints",
+  ],
+  ContourPlot: [
+    "PlotRange",
+    "ImageSize",
+    "AspectRatio",
+    "Frame",
+    "FrameLabel",
+    "FrameStyle",
+    "FrameTicks",
+    "Axes",
+    "AxesLabel",
+    "AxesOrigin",
+    "Ticks",
+    "GridLines",
+    "GridLinesStyle",
+    "PlotStyle",
+    "PlotLabel",
+    "PlotTheme",
+  ],
+  RegionPlot: [
+    "PlotRange",
+    "ImageSize",
+    "AspectRatio",
+    "Frame",
+    "FrameLabel",
+    "Axes",
+    "AxesLabel",
+    "Ticks",
+    "GridLines",
+    "PlotStyle",
+    "PlotLabel",
+    "PlotTheme",
+  ],
+  DensityPlot: [
+    "PlotRange",
+    "ImageSize",
+    "AspectRatio",
+    "Frame",
+    "FrameLabel",
+    "Axes",
+    "AxesLabel",
+    "Ticks",
+    "GridLines",
+    "PlotLabel",
+  ],
+  PolarPlot: [
+    "PlotRange",
+    "ImageSize",
+    "AspectRatio",
+    "Axes",
+    "AxesLabel",
+    "Ticks",
+    "GridLines",
+    "PlotStyle",
+    "PlotLabel",
+    "PlotTheme",
+  ],
+  ParametricPlot: [
+    "PlotRange",
+    "ImageSize",
+    "AspectRatio",
+    "Axes",
+    "AxesLabel",
+    "Ticks",
+    "GridLines",
+    "PlotStyle",
+    "PlotLabel",
+    "PlotTheme",
+  ],
+};
 
-// Splits a prototype into its top-level slots (`f, {x, a, b}` -> two slots).
-function slotsOf(prototype) {
-  const slots = [];
-  let depth = 0;
-  let current = "";
-  for (let i = 0; i < prototype.length; i += 1) {
-    const ch = prototype.charAt(i);
-    if (ch === "{" || ch === "[" || ch === "(") depth += 1;
-    if (ch === "}" || ch === "]" || ch === ")") depth -= 1;
-    if (ch === "," && depth === 0) {
-      slots.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim()) slots.push(current.trim());
-  return slots;
-}
+// Values offered after `Name ->`. Only a short, safe list per option. An option's own
+// declared default from `Options[f]` is added in front when it is a plain name. Boolean
+// defaults also offer their counterpart, so `Frame ->` gives both True and False.
+const OPTION_VALUES = {
+  Frame: ["True", "False"],
+  Axes: ["True", "False"],
+  Boxed: ["True", "False"],
+  Mesh: ["None", "All", "Automatic"],
+  GridLines: ["Automatic", "None"],
+  PlotRange: ["Automatic", "All", "Full"],
+  AspectRatio: ["Automatic", "1"],
+  Filling: ["Axis", "Automatic", "None"],
+  PlotStyle: ["Red", "Blue", "Green", "Black", "Dashed", "Thick"],
+  ViewProjection: ['"Orthographic"', '"Perspective"'],
+  Exclusions: ["None", "Automatic"],
+  ClippingStyle: ["Automatic", "None"],
+  ColorFunction: ["Automatic", "None"],
+  BoundaryStyle: ["None", "Automatic"],
+  Background: ["White", "None"],
+};
 
-function roleOf(text) {
-  // A rule is an option only when its left side looks like an option name. `Limit`'s
-  // `x -> x0` is a positional rule argument, not an option, and must stay in the
-  // skeleton.
-  const option = optionRuleName(text);
-  if (option) return /^[A-Z]/.test(option) || option === "opts" ? "option" : "expression";
-  if (text.charAt(0) === "{") {
-    if (/^\{[^}]*->/.test(text)) return "options";
-    // An iterator names a variable and a bound: `{x, xmin, xmax}`, `{i, imax}`,
-    // `{x, x0, n}`. `{f1, f2, ...}`, `{vx, vy}` and `{eqns, vars}` are lists.
-    if (
-      /^\{\s*[A-Za-z][A-Za-z0-9]*\s*,\s*(?:[A-Za-z][A-Za-z0-9]*(?:min|max)|[A-Za-z][A-Za-z0-9]*0|-?[0-9.]+|Pi|Infinity)\s*[,}]/.test(
-        text
-      )
-    ) {
-      return "iterator";
-    }
-    return "list";
-  }
-  if (text === "n") return "number";
-  if (text === "vars") return "symbol";
-  if (text === "data" || text === "array") return "data";
-  if (text === "list") return "list";
-  if (text === "opts") return "options";
-  return "expression";
-}
-
-function iteratorVariable(text) {
-  const match = /^\{\s*([A-Za-z][A-Za-z0-9]*)/.exec(text);
-  return match ? match[1] : "";
-}
-
-function iteratorExamples(variable) {
-  const name = variable || "x";
-  return ["{" + name + ", -5, 5}", "{" + name + ", 0, 2 Pi}"];
-}
-
-function examplesFor(slot) {
-  if (slot.role === "iterator") {
-    return iteratorExamples(iteratorVariable(slot.text));
-  }
-  if (slot.role === "options") return [];
-  if (/->|:>/.test(slot.text)) return [slot.text];
-  return (ROLE_EXAMPLES[slot.role] || ROLE_EXAMPLES.expression).slice();
-}
-
-function curatedVariant(text) {
-  return slotsOf(text).map(function (slotText) {
-    const slot = { text: slotText, role: roleOf(slotText), examples: [] };
-    slot.examples = examplesFor(slot);
-    return slot;
+function curatedOptions(head) {
+  if (!Object.prototype.hasOwnProperty.call(CURATED_OPTIONS, head)) return [];
+  return CURATED_OPTIONS[head].map(function (name) {
+    return { name: name, value: "" };
   });
 }
 
-// The parsed table is immutable and built once. `variantsOf` used to re-split every
-// prototype on every caret query. The learned examples are merged into a copy, never
-// into these slots.
-const CURATED_VARIANTS = new Map();
-for (const head of Object.keys(PROTOTYPES)) {
-  const spec = PROTOTYPES[head];
-  const texts = typeof spec === "string" ? [spec] : spec;
-  CURATED_VARIANTS.set(head, texts.map(curatedVariant));
+function curatedOptionValues(option) {
+  if (!Object.prototype.hasOwnProperty.call(OPTION_VALUES, option)) return [];
+  return OPTION_VALUES[option].slice();
 }
 
-function curatedVariants(head) {
-  return CURATED_VARIANTS.get(head) || null;
+// Whether accepting `name` should open a call (`Sin[`) or insert the name alone
+// (`Pi`, a session variable, `$Failed`). `value` comes from the engine metadata for
+// symbols that evaluate to values (named colors, shorthand directives).
+function isCallName(name, type, value) {
+  if (!name) return false;
+  if (value === true) return false;
+  if (type === "variable") return false;
+  if (name.charAt(0) === "$") return false;
+  return CONSTANTS.indexOf(name) < 0;
 }
 
 function roleLabel(role) {
@@ -245,13 +278,4 @@ function roleLabel(role) {
   return "expression";
 }
 
-export {
-  curatedVariant,
-  curatedVariants,
-  isCallName,
-  iteratorExamples,
-  iteratorVariable,
-  OPTION_ARROW,
-  roleLabel,
-  STATUS_LABEL,
-};
+export { curatedOptions, curatedOptionValues, isCallName, OPTION_ARROW, roleLabel, STATUS_LABEL };

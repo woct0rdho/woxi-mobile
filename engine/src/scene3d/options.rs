@@ -189,7 +189,7 @@ fn parse_source_option(head: &str, option: &Expr, out: &mut SourceOptions) -> Op
         }
         "PlotPoints" | "MaxRecursion" => {}
         "MeshShading" => {
-            // Woxi keeps MeshShading colours only in the standalone SVG, not
+            // Woxi keeps MeshShading colors only in the standalone SVG, not
             // in the GraphicsComplex this scene walks. Until the extractor can
             // carry them, a custom shading must stay a static SVG instead of
             // silently becoming the default palette.
@@ -647,7 +647,7 @@ fn is_scene_head(name: &str) -> bool {
 }
 
 pub(super) fn call_of(statement: &str) -> Option<Expr> {
-    let last = crate::eval::split_semicolons(statement)
+    let last = woxi::split_into_statements(statement)
         .into_iter()
         .rev()
         .find(|part| !part.trim().is_empty())?;

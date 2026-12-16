@@ -933,7 +933,12 @@ function detach(root) {
 function release(stale, root) {
   if (!stale || !stale.length) return;
   const kept = {};
-  const plots = root && root.querySelectorAll ? root.querySelectorAll(".woxi-plot") : [];
+  // A duplicated entry shares its plot handle with the original, and the engine's
+  // handle is released only when no element on the page still addresses it. Checking
+  // the whole document (not just the caller's output root) keeps a duplicate's live
+  // plot working when the original is re-evaluated or cleared.
+  const scope = root && root.ownerDocument ? root.ownerDocument : root;
+  const plots = scope && scope.querySelectorAll ? scope.querySelectorAll(".woxi-plot") : [];
   for (let i = 0; i < plots.length; i += 1) {
     const view = viewOf(plots[i]);
     if (view) kept[view.id] = true;

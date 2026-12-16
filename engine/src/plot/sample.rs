@@ -543,7 +543,7 @@ pub(crate) fn capture_statement(statement: &str) -> Capture {
         sampling: Sampling::Unknown,
         contour: false,
     };
-    let Some(last) = crate::eval::split_semicolons(statement)
+    let Some(last) = woxi::split_into_statements(statement)
         .into_iter()
         .rev()
         .find(|part| !part.trim().is_empty())

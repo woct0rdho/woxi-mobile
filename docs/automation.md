@@ -17,11 +17,26 @@ An action is applied as soon as the page is usable, not after a fixed delay: the
 
 The hardware keyboard is driven the same way: `adb shell input text 'Sin'` types text (through the active IME, like a physical keyboard), `adb shell input keyevent KEYCODE_TAB` presses one key, and `adb shell input keycombination 113 54` presses Ctrl+Z. A test of the mix types here, taps an in-app key with `keys`, and checks the entry and the caret with `dump` and `focus`.
 
-`tools/woxi-session.ps1` wraps this (`Start-WoxiSession`, `Invoke-WoxiAction`, `Invoke-WoxiActionWait`, `Wait-WoxiLog`, `Get-WoxiLog`) and retries a session until the page answers. Dot-source it to get the functions. It finds adb through `WOXI_ADB` (a full path), then `PATH`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`/Android Studio's default SDK. `WOXI_ADB_SERIAL` picks the device, otherwise the one attached device is used, so no serial is baked in. `tools/test-device.ps1` builds on it to feed whole expressions through the hook:
+`tools/woxi-session.ps1` wraps this (`Start-WoxiSession`, `Invoke-WoxiAction`, `Invoke-WoxiActionWait`, `Wait-WoxiLog`, `Get-WoxiLog`, `Test-WoxiAlive`, `Reset-WoxiSession`) and retries a session until the page answers. It finds adb through `WOXI_ADB` (a full path), then `PATH`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`/Android Studio's default SDK. `WOXI_ADB_SERIAL` picks the device, otherwise the one attached device is used, so no serial is baked in. `tools/test-device.ps1` builds on it to feed whole expressions through the hook:
 
 ```pwsh
 .\tools\test-device.ps1 -Cases 'Integrate[x^2, x]', 'Plot[Sin[x], {x, -10, 10}]'
 ```
+
+The emulator's WebView renderer can get stuck in ActivityManager's "process is bad" state (usually after killing or reinstalling the app while the renderer service starts). When that happens `Start-WoxiSession` fails fast instead of sleeping through retries. `Reset-WoxiSession` uninstalls and installs the automation debug APK (a fresh uid) and gets a live session back in a few seconds. Reinstalling over the same uid or restarting the page does not clear that state.
+
+### Fast web iteration (no rebuild)
+
+For CSS/JS/HTML-only changes in the automation debug build, push the changed assets into the running app and reload the page instead of rebuilding and reinstalling:
+
+```pwsh
+python tools\push-web.py                              # push all of assets/www and reload
+python tools\push-web.py app/src/main/assets/www/js/assist-bar.js
+python tools\push-web.py css/app.css --no-reload
+python tools\push-web.py --clear --no-reload          # drop hot overrides (use APK assets again)
+```
+
+The app serves files from `files/hot/www/` in place of the APK assets when they exist (`BuildConfig.AUTOMATION` only, so release builds never do). All assets also carry `Cache-Control: no-store`, so a reload after an APK update cannot keep an old CSS/JS module alive. Kotlin or Rust/engine changes still need the normal rebuild, install and `Start-WoxiSession`/`Reset-WoxiSession`.
 
 A check that needs several actions in order runs them as a step script - `action|argument` pairs separated by `;` - which is how the entries below are used:
 
@@ -54,11 +69,11 @@ Get-WoxiLog 'plotperf'
 - `shift` toggles shift. `shift double` simulates two quick taps, which the adb harness is too slow to produce.
 - `swipe <left|right|up|down>` swipes the keyboard pages and logs whether the page changed and the keyboard height.
 - `barswipe <left|right>` swipes the symbol bar above the keyboard.
-- `multitouch [lost]` reproduces the reported pad case: one finger drags, a second touches the pad, the first finishes the drag. `lost` drops the first `touchend`, which used to wedge the pad.
+- `multitouch [lost]` reproduces the reported pad case: one finger drags, a second touches the pad, the first finishes the drag. `lost` drops the first pointer's capture (`lostpointercapture`), which used to wedge the pad. Uses synthetic pointer events, because adb cannot inject two fingers at once.
 - `theme <system|light|dark>` sets the theme and logs the resolved one.
 - `reload` reloads the page, which is how a WebView in a bad state is cleared without reinstalling.
 - `sheet` opens the menu. `options` opens the options sheet.
-- `assistsheet <matches|examples|call|about|issues>` opens the help sheet on that section. The default is Matches. `assistclose` closes it.
+- `assistsheet <matches|call|about|issues>` opens the help sheet on that section. The default is Matches. `assistclose` closes it.
 - `slider [fraction]` nudges the first `Manipulate` slider to that fraction of its range (default 0.75), which checks live re-rendering.
 - `scrollto <n>` scrolls entry `n` to the top.
 - `metrics` logs the input box geometry (wrapped lines must not be clipped) and the keyboard geometry (a swipe must not resize it).
@@ -74,10 +89,13 @@ Get-WoxiLog 'plotperf'
 
 ### Typing help
 
-- `assist` dumps the context state (`idle`, `signature`, `candidates`, `options`, `iterator`), the full context decision (`Plot/arg2/2 slots/past`), the candidate prefix and first matches, the caret, the entry text and the center of every bar key in device pixels, which is what a tap test needs.
+- `assist` dumps the context state (`idle`, `signature`, `candidates`, `options`, `iterator`, `value`), the full context decision (`Plot/arg2/2 slots/past`), the candidate prefix and first matches, the caret, the entry text and the center of every bar key in device pixels, which is what a tap test needs.
 - `assistaccept [name]` accepts a match (the first one by default).
-- `assistsheet <matches|examples|call|about|issues>` opens the help sheet on that section. The default is Matches. `assistclose` closes it.
+- `assistsheet <matches|call|about|issues>` opens the help sheet on that section. The default is Matches. It reports `rows` (insert/template rows), `items` (every row, slot, issue and about name) and a text preview. `assistclose` closes it.
+- `kbkeys` logs the device-pixel center of every visible bar and pad key (labels escaped with `encodeURIComponent`) and every key whose label overflows its button, for real-touch tests and clipping checks.
+- `history` logs the entry's undo/redo stack depths.
 - `diag` logs the issues the help found: their codes, which have a fix, and the text they were found in.
+- `metrics` reports the input box geometry, keyboard geometry and the current `--woxi-ime-height` in CSS px.
 
 ### Plots
 
@@ -94,7 +112,7 @@ The plot hooks below live in `js/plot-hooks.js`. The rest of the actions live in
 - `plot3dperf [reset]` logs the 3D face/line counts, frames, CPU paint median and the last `plot3dspin` wall time. `reset` clears frames, paint samples and the spin counters.
 - `plot3dspin <frames>,<radians>` orbits the newest 3D plot for that many display frames and logs the elapsed time, so the harness can check the display rate without an injected finger.
 - `plot3dpinch <factor>` uniformly zooms the newest 3D plot's data view, like a two-finger pinch (it no longer dollies the camera).
-- `plot3dorbit <dx,dy,frames>` streams a one-finger drag of `dx,dy` CSS px over `frames` display frames through the real pointer path, so a screen recording sees every frame the controller draws. `plot3dpinchmove <factor>,<shiftX>,<shiftY>[,frames]` does the same for a two-finger pinch-pan. Record them with `record-gesture.ps1` and measure every frame with `tools/check-3d-frames.py <video> --card x0,y0,x1,y1` (video pixels, = the `shotout` rect times the device scale): it reports whether the card stayed fixed, the per-frame change inside the card, frames that are still while both neighbours move (stalls), frames that change far more than the rest (jumps), a single-frame jump of the gray box/label ink (an axis edge or label changing side), and tells the emulator recorder's repeated frames apart from real ones.
+- `plot3dorbit <dx,dy,frames>` streams a one-finger drag of `dx,dy` CSS px over `frames` display frames through the real pointer path, so a screen recording sees every frame the controller draws. `plot3dpinchmove <factor>,<shiftX>,<shiftY>[,frames]` does the same for a two-finger pinch-pan. Record them with `record-gesture.ps1` and measure every frame with `tools/check-3d-frames.py <video> --card x0,y0,x1,y1` (video pixels, = the `shotout` rect times the device scale): it reports whether the card stayed fixed, the per-frame change inside the card, frames that are still while both neighbors move (stalls), frames that change far more than the rest (jumps), a single-frame jump of the gray box/label ink (an axis edge or label changing side), and tells the emulator recorder's repeated frames apart from real ones.
 - `shotout <n>` (in `test-hooks.js`) scrolls entry n's plot card to the top of the viewport above the in-app keyboard and logs the card's rectangle and the keyboard's top edge in CSS px. `tools/test-3d.ps1` wraps it with screenshots, arbitrary actions and a `-Reinstall` that starts from a fresh app.
 - `plotscene` logs the scene the canvas is drawing, with coordinates rounded to 0.01 (append `last` for the newest plot): `box`, `frame`, `rails`, `fs`, `lines` (orientation, value and kind), `ticks` (orientation, value, kind, its edge `s`, along-edge position `at`, base, tip, and a labeled tick's `dx`/`dy`/anchor/size) and `texts`. It reads the layer, so it also shows a gesture frame before its markup arrives. Use it to see which side a frame label was put on or how far inside its rail an axis was clamped.
 - `rebuild` rebuilds the notebook from the output HTML it keeps, without re-evaluating: what deleting an entry does. A plot comes back with the samples and the scene of the old element (`seedsOf`), so it stays interactive. A plot with no live controller comes back as a still picture, and the next evaluation of its entry gives it a fresh one.
@@ -108,7 +126,9 @@ Gestures are measured frame by frame rather than eyeballed:
 python tools\check-pan-frames.py $Env:TEMP\swipe.mp4 --card 90,560,1070,1200 --montage $Env:TEMP\frames.png
 ```
 
-`record-gesture.ps1` injects a real touch swipe (`adb shell input swipe`) or a real two-finger pinch (`tools/inject-pinch.ps1`, which writes the panel's multi-touch protocol and needs root), optionally interleaved with app actions. It fails a recording that contains a single frame: that is what a gesture over a static page (no interactive plot, or coordinates that missed it) produces. `record-pan.ps1` does the same for the synthetic `plotsweep`. `check-pan-frames.py` extracts every frame and measures the curve's box and the step it took (cross-correlated, `--limit` px so a periodic curve cannot match its own next period), the picture's background box inside `--card`, and how far the curve stops short of the reference box. It lists still frames, jumping frames and card changes, and `--montage` writes the worst frames side by side. `--from`/`--to` select frames, `--background r,g,b` fixes the picture's fill.
+`record-gesture.ps1` injects a real touch swipe (`adb shell input swipe`) or a real two-finger pinch (`tools/inject-pinch.ps1`, which writes the panel's multi-touch protocol and needs root), optionally interleaved with app actions. It fails a recording that contains a single frame: that is what a gesture over a static page (no interactive plot, or coordinates that missed it) produces.
+
+`record-pan.ps1` does the same for the synthetic `plotsweep`. `check-pan-frames.py` extracts every frame and measures the curve's box and the step it took (cross-correlated, `--limit` px so a periodic curve cannot match its own next period), the picture's background box inside `--card`, and how far the curve stops short of the reference box. It lists still frames, jumping frames and card changes, and `--montage` writes the worst frames side by side. `--from`/`--to` select frames, `--background r,g,b` fixes the picture's fill.
 
 For a single before/after comparison, `tools/check-ink-box.py shot1.png shot2.png ...` prints the box and pixel count of the series color in each screenshot. Two screenshots of the same view - one at rest, one with a finger down and one pixel of movement (which mounts the canvas), then back to the same range - must agree to within a pixel or two: a larger box while the finger is down is the canvas drawing the curve at a different scale than the picture, which is what a gesture reads as a zoom.
 

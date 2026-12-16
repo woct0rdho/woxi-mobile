@@ -1,5 +1,5 @@
 // The editing commands behind the keyboard, the action bar and the sheets: insert, delete,
-// undo/redo, templates, clipboard, formatting and go-to-definition. It is the largest feature
+// undo/redo, clipboard, formatting and go-to-definition. It is the largest feature
 // module because every command writes the entry the same way. The pieces it shares (the view,
 // the caret, the history) live in `entries.js`, `typing.js` and `history.js`.
 
@@ -19,7 +19,6 @@ import {
   isCurrentEvaluation,
 } from "./evaluation-generation.js";
 import { redoEntry, undoEntry } from "./history.js";
-import { EXAMPLES } from "./keyboard-pages.js";
 import { persist } from "./notebook-store.js";
 import * as WoxiPlot from "./plot-interact.js";
 import { nativeCall, runtime, state, toast } from "./runtime.js";
@@ -38,7 +37,7 @@ function insertText(text, caretOffset, key) {
   const value = input.value;
   let after = Math.max(0, caretOffset || 0);
   // A function key replaces a selection: the call is what the user wants there.
-  const call = key && key.classes && key.classes.indexOf("fn") >= 0;
+  const call = !!(key && key.call === true);
   // A key that leaves the caret before text - a delimiter pair - wraps the selection:
   // `( )` around a selected `x^2` gives `(x^2)`. Keys with nothing after the caret
   // replace the selection, the way typing does.
@@ -68,17 +67,6 @@ function runTemplate(text) {
     .finally(function () {
       if (isCurrentEvaluation(generation)) state.evaluating = false;
     });
-}
-
-function gatherTemplates() {
-  const list = [];
-  const examples = EXAMPLES || [];
-  for (let i = 0; i < examples.length; i += 1) {
-    const example = examples[i];
-    if (!example.insert) continue;
-    list.push({ label: example.label, insert: example.insert, hint: example.tooltip || "" });
-  }
-  return list;
 }
 
 function backspace() {
@@ -111,23 +99,10 @@ function handleKeyLongPress(key) {
   let wrapped = false;
   // A suggestion chip carries its name and what the engine knows about it.
   if (key.action === "assist" && key.detail && key.detail.kind === "accept") {
-    wrapped =
-      runtime.assist.wrap(
-        key.detail.name,
-        key.detail.arity,
-        key.detail.type,
-        key.detail.option === true,
-        key.detail.callOption === true
-      ) === true;
-  } else if (
-    // A symbol key whose insert has no caret marker is a complete call (`Break[]`): it
-    // has no argument to spell out or wrap.
-    !key.action &&
-    key.classes &&
-    key.classes.indexOf("fn") >= 0 &&
-    key.label &&
-    (key.insert === undefined || key.insert.indexOf("|") >= 0)
-  ) {
+    wrapped = runtime.assist.wrap(key.detail) === true;
+  } else if (!key.action && key.call === true && key.label) {
+    // Only `call` keys wrap. Zero-argument calls (`NotebookDirectory`, `Break[]`) are
+    // handled by `applySkeleton`, which falls back to the tap.
     wrapped = runtime.assist.applySkeleton(key.label) === true;
   }
   if (wrapped) return true;
@@ -274,7 +249,7 @@ async function formatEntry() {
   // The user may type while the formatter runs. Never replace a newer text with a
   // formatted copy of the older one.
   if (entry.dom.input.value !== text) {
-    toast("Entry changed; not formatted");
+    toast("Entry changed. Not formatted");
     return;
   }
   if (!codes[0] || codes[0] === text) {
@@ -310,7 +285,7 @@ async function formatNotebook() {
   const changedText = changed
     ? "Formatted " + changed + (changed === 1 ? " entry" : " entries")
     : "Already formatted";
-  toast(skipped ? changedText + "; skipped " + skipped + " changed" : changedText);
+  toast(skipped ? changedText + ". Skipped " + skipped + " changed" : changedText);
 }
 
 function jumpToDefinition(name) {
@@ -353,20 +328,18 @@ function handleKeyAction(action, data) {
     if (runtime.assist) runtime.assist.action(data);
     return;
   }
-  if (action === "undo") {
-    undoEntry();
-    return;
-  }
-  if (action === "redo") {
-    redoEntry();
-    return;
-  }
-  if (action === "enter") void submitActive();
+  if (action === "undo") undoEntry();
+  else if (action === "redo") redoEntry();
+  else if (action === "enter") void submitActive();
   else if (action === "back") backspace();
   else if (action === "new") newEntryBelow();
   else if (action === "delete") deleteActive();
   else if (action === "cut" || action === "copy" || action === "paste") clipboardOp(action);
   else if (action === "format") void formatEntry();
+  // The cell and text pages are one-shot commands. Return the bar to the context row so
+  // typing after Undo/Format/... shows the signature and completion row again (a new or
+  // deleted entry also returns it through the active-entry hook).
+  if (runtime.keyboard) runtime.keyboard.showContextPage();
 }
 
 export {
@@ -374,7 +347,6 @@ export {
   duplicateActive,
   formatEntry,
   formatNotebook,
-  gatherTemplates,
   goToDefinition,
   handleKeyAction,
   handleKeyLongPress,

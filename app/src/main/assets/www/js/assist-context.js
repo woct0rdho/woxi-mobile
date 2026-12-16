@@ -11,20 +11,18 @@ import {
   prefixSpan,
   scanContext,
 } from "./assist-scan.js";
-import { PROTOCOL, remainingArgument } from "./assist-shared.js";
-import { curatedVariants } from "./prototypes.js";
+import { remainingArgument } from "./assist-shared.js";
+import { curatedOptions } from "./prototypes.js";
 
-const MAX_VARIANTS = PROTOCOL.variants;
-const MAX_SLOT_EXAMPLES = PROTOCOL.slotExamples;
 // With an open-ended arity, Woxi only says where the required arguments end, not
 // where the options begin. Require this many arguments before an empty argument is
-// read as an option slot. Curated slots and an explicit option prefix stay precise.
+// read as an option slot. Generated forms and an explicit option prefix stay precise.
 const MIN_ARGS_BEFORE_OPTIONS = 3;
 
 // Whether an argument index is past a call's declared arguments. A finite maximum is
 // exact. An open-ended arity only says where the required arguments end, not where the
 // options begin (DSolve accepts one or more equations, then two positional arguments), so
-// be conservative there. Curated slots and an option prefix remain the precise paths.
+// be conservative there. Generated forms and an option prefix remain the precise paths.
 // A head with no declared arity must also have at least a few arguments before an empty
 // argument is read as an option slot.
 function afterDeclaredArguments(arity, argIndex) {
@@ -37,88 +35,174 @@ function afterDeclaredArguments(arity, argIndex) {
   return argIndex >= max;
 }
 
+// Request the generated help data once per session: forms for every documented
+// function, generated from the pinned Woxi docs.
 function ensurePrototypes() {
   const self = this;
-  if (this.learnedAsked || !this.query) return;
-  const examples = (this.sink.templates ? this.sink.templates() : []).map(function (template) {
-    return template.insert;
-  });
-  if (!examples.length) return;
-  this.learnedAsked = true;
-  this.query("prototypes_request", { examples: examples }).then(
+  if (this.formsAsked || !this.query) return;
+  this.formsAsked = true;
+  this.query("prototypes_request", {}).then(
     function (reply) {
       if (!reply || reply.status !== "ok" || !reply.content || !reply.content.heads) {
-        self.learnedAsked = false;
+        self.formsAsked = false;
         return;
       }
-      self.learned = Object.assign(Object.create(null), reply.content.heads || {});
+      self.forms = Object.assign(Object.create(null), reply.content.heads || {});
       self.variantCache = Object.create(null);
-      // A call drawn before the answer arrived now has more slots to show, and the
+      // A call drawn before the answer arrived now has its forms, and the
       // options-position decision may have changed for a cached prefix. `refreshBar`
-      // repaints non-candidate rows. A candidate list has to be requested again with
-      // the new context before it can be shown.
+      // repaints non-candidate rows. A candidate list is requested again.
       self.clearMatchCache();
       if (self.keyboard) self.refreshBar();
       self.requestCurrentMatches();
+      if (self.sheetOpen) self.renderSheet();
     },
     function () {
-      self.learnedAsked = false;
+      self.formsAsked = false;
     }
   );
 }
 
+// Top-level items of a brace list (`{x, 0, Pi}` -> ["x", "0", "Pi"]). Used to
+// match a concrete iterator argument and to derive a placeholder for a synthesized
+// repeated iterator slot.
+function braceItems(text) {
+  const value = String(text || "").trim();
+  if (value.charAt(0) !== "{") return [];
+  const items = [];
+  let depth = 0;
+  let start = 1;
+  let inString = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value.charAt(i);
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[" || ch === "(") {
+      depth += 1;
+      if (depth === 1) start = i + 1;
+    } else if (ch === "}" || ch === "]" || ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        items.push(value.slice(start, i).trim());
+        break;
+      }
+    } else if (ch === "," && depth === 1) {
+      items.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (depth > 0) {
+    const tail = value.slice(start).trim();
+    if (tail) items.push(tail);
+  }
+  return items;
+}
+
+// Number of top-level elements in a brace list (`{x, 0, Pi}` -> 3). Used to match a
+// concrete iterator argument to a generated form's iterator slot.
+function iteratorParts(text) {
+  const value = String(text || "").trim();
+  if (value.charAt(0) !== "{") return 0;
+  return braceItems(value).length;
+}
+
+function iteratorVariable(text) {
+  const first = braceItems(text)[0] || "";
+  return /^[A-Za-z$`][A-Za-z0-9$`]*$/.test(first) ? first : "";
+}
+
+function iteratorSlotText(variable, parts) {
+  if (!variable) return "";
+  if (parts === 1) return "{" + variable + "}";
+  if (parts === 2) return "{" + variable + ", max}";
+  if (parts === 3) return "{" + variable + ", min, max}";
+  if (parts >= 4) return "{" + variable + ", min, max, step}";
+  return "";
+}
+
+// The next unused iterator variable for a placeholder slot (`i`, `j` -> `k`).
+function nextIteratorVariable(variant) {
+  const used = Object.create(null);
+  for (let i = 0; i < variant.length; i += 1) {
+    if (variant[i].role !== "iterator") continue;
+    const name = iteratorVariable(variant[i].text);
+    if (name) used[name] = true;
+  }
+  const letters = "ijklmnopqrstuvwxyz";
+  for (let i = 0; i < letters.length; i += 1) {
+    if (!used[letters.charAt(i)]) return letters.charAt(i);
+  }
+  return "i";
+}
+
+// A slot for an iterator beyond the documented ones. The placeholder follows the
+// shape of the actual argument when it is already a brace list. An empty trailing
+// slot falls back to the shape of the repeated documented slot. No examples are reused
+// or invented for a synthesized slot.
+function repeatedIteratorSlot(base, argument, variant) {
+  if (!base || base.role !== "iterator") return null;
+  const text = String(argument || "").trim();
+  if (!text || text.charAt(0) === "{") {
+    const items = braceItems(text);
+    const baseParts = iteratorParts(base.text) || 3;
+    let parts = items.length;
+    if (!text.endsWith("}") && parts < baseParts) parts = baseParts;
+    const variable = iteratorVariable(text) || nextIteratorVariable(variant);
+    // An empty brace pair `{}` uses the documented iterator shape. A count
+    // iterator such as `{3}` has no variable and gets a neutral `{n}` placeholder.
+    if (items.length === 1 && !items[0]) {
+      const slotText = iteratorSlotText(nextIteratorVariable(variant), baseParts);
+      return slotText ? { text: slotText, role: "iterator", examples: [] } : null;
+    }
+    if (!iteratorVariable(text) && parts === 1) {
+      return { text: "{n}", role: "iterator", examples: [] };
+    }
+    const slotText = iteratorSlotText(variable, parts || baseParts);
+    return slotText ? { text: slotText, role: "iterator", examples: [] } : null;
+  }
+  if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) {
+    return { text: "n", role: "number", examples: [] };
+  }
+  return null;
+}
+
+// The forms of a head: generated docs forms loaded for the session, or the arity
+// fallback from the head's inspect answer. Each variant is an array of
+// `{text, role, examples}` slots.
 function variantsOf(head) {
   if (!head) return null;
   const cached = this.variantCache[head];
   if (cached !== undefined) return cached;
-  const base = curatedVariants(head);
-  const variants = base ? base.slice() : [];
-  const learned = this.learned[head] || [];
-  for (let i = 0; i < learned.length; i += 1) {
-    const slots = (learned[i].slots || []).map(function (slot) {
-      return {
-        text: slot.name,
-        role: slot.role,
-        examples: (slot.examples || []).slice(),
-      };
-    });
-    if (!slots.length) continue;
-    let match = -1;
-    for (let j = 0; j < variants.length; j += 1) {
-      if (variants[j].length !== slots.length) continue;
-      let same = true;
-      for (let k = 0; k < slots.length; k += 1) {
-        if (variants[j][k].role !== slots[k].role) {
-          same = false;
-          break;
-        }
-      }
-      if (same) {
-        match = j;
-        break;
-      }
-    }
-    if (match >= 0) {
-      // Keep the curated names, take the examples the examples actually use. The
-      // curated slots are shared, so merge into a copy rather than mutating them.
-      const merged = variants[match].map(function (slot) {
-        return { text: slot.text, role: slot.role, examples: slot.examples.slice() };
-      });
-      for (let s = 0; s < slots.length; s += 1) {
-        if (!slots[s].examples.length) continue;
-        const examples = slots[s].examples.concat(
-          merged[s].examples.filter(function (example) {
-            return slots[s].examples.indexOf(example) < 0;
-          })
-        );
-        merged[s].examples = examples.slice(0, MAX_SLOT_EXAMPLES);
-      }
-      variants[match] = merged;
-    } else if (variants.length < MAX_VARIANTS) {
-      variants.push(slots);
+  let source = null;
+  if (Object.prototype.hasOwnProperty.call(this.forms, head)) {
+    source = this.forms[head];
+  } else {
+    const inspected = this.inspectionOf(head);
+    if (inspected && inspected.info && Array.isArray(inspected.info.forms)) {
+      source = inspected.info.forms;
     }
   }
-  const result = variants.length ? variants : null;
+  let result = null;
+  if (Array.isArray(source) && source.length) {
+    result = source.map(function (variant) {
+      const slots = (variant.slots || []).map(function (slot) {
+        return {
+          text: slot.text,
+          role: slot.role,
+          examples: (slot.examples || []).slice(),
+        };
+      });
+      if (variant.repeat === true) slots.repeat = true;
+      return slots;
+    });
+  }
   this.variantCache[head] = result;
   return result;
 }
@@ -128,11 +212,43 @@ function variantKey(head) {
   return head + "@" + (entry === null || entry === undefined ? "?" : entry);
 }
 
-function variantFor(head, args, variants) {
+// Whether a slot expects a shape that is recognizable in a half-typed argument. Used
+// to let a trailing comma continue into a larger form (`Range[1, |]` -> `Range[min,
+// max]`) without stealing the options slot of a completed form whose next slot is a
+// free expression (`Solve[x^2 == 1, x, |]`).
+function isTypedSlotRole(role) {
+  return role === "number" || role === "iterator" || role === "data" || role === "list";
+}
+
+function slotMatchScore(slot, argument) {
+  const text = String(argument || "").trim();
+  if (!text) return 0;
+  if (slot.role === "iterator") {
+    if (text.charAt(0) !== "{") return -1;
+    return iteratorParts(text) === iteratorParts(slot.text) ? 2 : 1;
+  }
+  if (slot.role === "number") {
+    if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return 2;
+    if (text.charAt(0) === "{") return -1;
+    return 0;
+  }
+  if (slot.role === "list" || slot.role === "data") {
+    return text.charAt(0) === "{" ? 2 : 0;
+  }
+  if (slot.role === "symbol") {
+    return /^[A-Za-z$`][A-Za-z0-9$`]*$/.test(text) ? 2 : 0;
+  }
+  return 1;
+}
+
+function variantFor(head, args, variants, code, ctx) {
   variants = variants || this.variantsOf(head);
-  if (!variants) return null;
+  if (!variants || !variants.length) return null;
   const chosen = this.variantChoice[this.variantKey(head)];
-  if (chosen !== undefined && variants[chosen]) return variants[chosen];
+  if (chosen !== undefined && variants[chosen]) {
+    const picked = variants[chosen];
+    return extendRepeatedVariant.call(this, picked, args, code, ctx) || picked;
+  }
   // The variant whose slots the call has reached: the largest one that still fits,
   // else the smallest. `args` is the positional argument count. The option rules were
   // already removed by `positionalArgumentCount`, so they do not pick a variant.
@@ -143,27 +259,115 @@ function variantFor(head, args, variants) {
     if (size <= args && (!best || size > best.length)) best = variants[i];
     if (!smallest || size < smallest.length) smallest = variants[i];
   }
-  return best || smallest;
+  let pool = null;
+  if (best) {
+    pool = variants.filter(function (variant) {
+      return variant.length === best.length;
+    });
+  } else if (smallest) {
+    pool = variants.filter(function (variant) {
+      return variant.length === smallest.length;
+    });
+  }
+  if (!pool || !pool.length) return best || smallest;
+  if (best && code && ctx && ctx.call && ctx.argIndex >= best.length) {
+    const longer = variants.filter(function (variant) {
+      return (
+        variant.length > best.length &&
+        variant[best.length] &&
+        isTypedSlotRole(variant[best.length].role)
+      );
+    });
+    if (longer.length) {
+      const smallestLonger = Math.min.apply(
+        null,
+        longer.map(function (variant) {
+          return variant.length;
+        })
+      );
+      pool = longer.filter(function (variant) {
+        return variant.length === smallestLonger;
+      });
+    }
+  }
+  if (pool.length > 1 && code && ctx && ctx.call) {
+    let winner = pool[0];
+    let bestScore = -Infinity;
+    for (let index = 0; index < pool.length; index += 1) {
+      const variant = pool[index];
+      let score = 0;
+      for (let slotIndex = 0; slotIndex < variant.length; slotIndex += 1) {
+        const range = callArgumentRange(code, ctx.call.open, slotIndex);
+        if (range.missing) break;
+        const argument = code.slice(range.start, range.end).trim();
+        if (!argument) continue;
+        score += slotMatchScore(variant[slotIndex], argument);
+      }
+      if (score > bestScore) {
+        winner = variant;
+        bestScore = score;
+      }
+    }
+    return extendRepeatedVariant.call(this, winner, args, code, ctx) || winner;
+  }
+  const selected = pool[0] || best || smallest;
+  return extendRepeatedVariant.call(this, selected, args, code, ctx) || selected;
 }
 
-// The number of positional arguments in the call the caret is in, ignoring the option
-// rules and the empty argument being typed. Variant choice must not let an option turn a
-// two-argument form into a larger overload (`Solve[x^2 == 1, x, |]` is the options
-// slot, not the three-argument `domain` form).
-function positionalArgumentCount(code, ctx) {
-  if (!ctx.call) return 0;
+// Extend a form whose trailing iterator slots repeat (flagged from Woxi's open arity
+// and lack of options by the docs pipeline) when the call has more arguments than the
+// documented form. A trailing comma also gets the next placeholder slot so the
+// signature can be navigated before the new iterator is typed.
+function extendRepeatedVariant(variant, args, code, ctx) {
+  if (!variant || variant.repeat !== true || !code || !ctx || !ctx.call) return null;
+  let target = args;
+  const activeRange = callArgumentRange(code, ctx.call.open, ctx.argIndex);
+  const activeEmpty =
+    !activeRange.missing && code.slice(activeRange.start, activeRange.end).trim() === "";
+  if (activeEmpty && ctx.argIndex >= variant.length) {
+    target = Math.max(target, ctx.argIndex + 1);
+  }
+  if (target <= variant.length) return null;
+  const positional = this.positionalArguments(code, ctx);
+  const extended = variant.slice();
+  const base = variant[variant.length - 1];
+  for (let slotIndex = variant.length; slotIndex < target; slotIndex += 1) {
+    const argument = positional[slotIndex] ? positional[slotIndex].text : "";
+    const slot = repeatedIteratorSlot(base, argument, extended);
+    if (!slot) return null;
+    extended.push(slot);
+  }
+  extended.repeat = true;
+  return extended;
+}
+
+// The positional arguments of the whole call, ignoring option rules and empty
+// arguments. Counting only the arguments before the caret misread a complete
+// multi-argument call when the caret was in an earlier argument: `Table[i + j,
+// {i, 1, 2}, {j, 1, 3}]` with the caret in the body looked like a two-argument form.
+function positionalArguments(code, ctx) {
+  if (!ctx.call) return [];
   const inspected = this.inspectionOf(ctx.head);
   const names = inspected ? inspected.optionNames : null;
-  let count = 0;
-  for (let index = 0; index < ctx.call.args; index += 1) {
+  const args = [];
+  for (let index = 0; ; index += 1) {
     const range = callArgumentRange(code, ctx.call.open, index);
+    if (range.missing) break;
     const argument = code.slice(range.start, range.end).trim();
     if (!argument) continue;
     const rule = optionRuleName(argument);
     if (rule && (names ? names.has(rule) : /^[A-Z]/.test(rule))) continue;
-    count += 1;
+    args.push({ index: index, text: argument });
   }
-  return count;
+  return args;
+}
+
+// The number of positional arguments in the call the caret is in, ignoring the option
+// rules and empty arguments. Variant choice must not let an option turn a two-argument
+// form into a larger overload (`Solve[x^2 == 1, x, |]` is the options slot, not the
+// three-argument `domain` form).
+function positionalArgumentCount(code, ctx) {
+  return positionalArguments.call(this, code, ctx).length;
 }
 
 // The call whose options are being typed, when the caret's argument is only an option
@@ -195,7 +399,13 @@ function contextFor(read) {
   const caret = read.caret;
   const ctx = scanContext(code, caret);
   const span = prefixSpan(code, caret);
-  const variant = this.variantFor(ctx.head, this.positionalArgumentCount(code, ctx));
+  const variant = this.variantFor(
+    ctx.head,
+    this.positionalArgumentCount(code, ctx),
+    null,
+    code,
+    ctx
+  );
   const past = !!(ctx.head && variant && ctx.argIndex >= variant.length);
   const slot =
     ctx.head && variant && !past ? variant[Math.min(ctx.argIndex, variant.length - 1)] : null;
@@ -208,6 +418,7 @@ function contextFor(read) {
   const iterator =
     slot &&
     slot.role === "iterator" &&
+    (slot.examples || []).length > 0 &&
     close >= 0 &&
     code.slice(argStart, open).trim() === "" &&
     code.slice(open + 1, close).trim() === "" &&
@@ -221,13 +432,14 @@ function contextFor(read) {
   // or a number means the caret is editing a value, so the bar stays idle.
   const rule = ctx.call ? optionRuleAt(code, ctx.call.open, caret, ctx) : null;
   const callOptions = ctx.head ? this.optionsOf(ctx.head) : null;
-  // Curated slots are the normal source of an options position. A head without one can
+  const curatedCallOptions = ctx.head ? curatedOptions(ctx.head) : [];
+  const declaresOptions = !!((callOptions && callOptions.length) || curatedCallOptions.length);
+  // Generated forms are the normal source of an options position. A head without one can
   // still declare options. Its arity and defaults are fetched by `ensureCallMeta`.
   const metaOptions = !!(
     !variant &&
     ctx.head &&
-    callOptions &&
-    callOptions.length &&
+    declaresOptions &&
     afterDeclaredArguments(this.callArityOf(ctx.head), ctx.argIndex)
   );
   const inOptions = !!(past || (slot && slot.role === "options") || metaOptions);
@@ -248,7 +460,8 @@ function contextFor(read) {
   let state = "idle";
   if (ctx.inString || ctx.commentDepth > 0) state = "idle";
   else if (rule) {
-    state = rule.value.trim() !== "" && /^[A-Za-z$`]/.test(span.text) ? "candidates" : "idle";
+    if (rule.value.trim() === "") state = "value";
+    else state = /^[A-Za-z$`]/.test(span.text) ? "candidates" : "idle";
   } else if (/(?:->|:>)\s*$/.test(code.slice(0, caret))) state = "idle";
   else if (/^[A-Za-z$`]/.test(span.text)) state = "candidates";
   else if (optionPrefix) state = "options";
@@ -260,6 +473,7 @@ function contextFor(read) {
     variant: variant,
     optionPrefix: optionPrefix,
     iterator: iterator,
+    ruleOption: rule ? rule.option : "",
     state: state,
   };
 }
@@ -270,6 +484,7 @@ export function installContext(Assist) {
     variantsOf,
     variantKey,
     variantFor,
+    positionalArguments,
     positionalArgumentCount,
     optionsContext,
     optionsInCall,

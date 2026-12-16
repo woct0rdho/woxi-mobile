@@ -2,7 +2,9 @@
 //! ranked candidates.
 
 use crate::assist::inspect::options_of;
-use crate::json::{json_escape, json_field_number, json_field_text, json_string_array};
+use crate::json::{
+    field_number, field_string_array, field_text, json_escape, json_field_number, parse_request,
+};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +95,53 @@ pub(crate) fn symbol_table() -> &'static [(&'static str, bool)] {
     SYMBOLS.as_slice()
 }
 
+/// Precomputed matching data for one registry symbol: the lowercase form, the
+/// character array, the word starts and the uppercase byte indices. Building these once
+/// keeps a keystroke's matcher pass allocation-free, where it used to allocate several
+/// strings and vectors for every one of the six thousand symbols. Session symbols are
+/// few and are prepared per request.
+struct SymbolInfo {
+    name: &'static str,
+    implemented: bool,
+    lower: String,
+    chars: Vec<char>,
+    starts: Vec<usize>,
+    initials: Vec<usize>,
+}
+
+impl SymbolInfo {
+    fn new(name: &'static str, implemented: bool) -> Self {
+        let (lower, chars, starts, initials) = name_parts(name);
+        Self {
+            name,
+            implemented,
+            lower,
+            chars,
+            starts,
+            initials,
+        }
+    }
+}
+
+fn name_parts(name: &str) -> (String, Vec<char>, Vec<usize>, Vec<usize>) {
+    let lower = name.to_ascii_lowercase();
+    let chars: Vec<char> = name.chars().collect();
+    let starts = word_starts(&chars);
+    let initials = name
+        .char_indices()
+        .filter(|(_, ch)| ch.is_ascii_uppercase())
+        .map(|(index, _)| index)
+        .collect();
+    (lower, chars, starts, initials)
+}
+
+static SYMBOL_INFO: LazyLock<Vec<SymbolInfo>> = LazyLock::new(|| {
+    symbol_table()
+        .iter()
+        .map(|(name, implemented)| SymbolInfo::new(name, *implemented))
+        .collect()
+});
+
 /// Every option symbol the registry declares, generated from `Options[f]` over the
 /// functions that take options (see `engine/data/README.md`). It answers "is this name an
 /// option rather than a call", which decides between `Axes` and `Axes[]` on a chip. The
@@ -107,6 +156,21 @@ pub(crate) static OPTION_SYMBOLS: LazyLock<HashSet<&'static str>> = LazyLock::ne
 
 pub(crate) fn is_option_symbol(name: &str) -> bool {
     OPTION_SYMBOLS.contains(name)
+}
+
+/// Built-in symbols that are values rather than calls: named colors, shorthand style
+/// directives and other symbols Woxi evaluates to a value (`engine/data/value_symbols.txt`,
+/// generated from the interpreter itself). Accepting one inserts the bare name.
+pub(crate) static VALUE_SYMBOLS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    include_str!("../../data/value_symbols.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+});
+
+pub(crate) fn is_value_symbol(name: &str) -> bool {
+    VALUE_SYMBOLS.contains(name)
 }
 
 /// Whether `name` is a plain symbol name: the `Options[...]` probe below builds code
@@ -222,11 +286,14 @@ pub(crate) fn match_segment(
 /// `Range`, `PS` is `PlotStyle`. What it does not do is pick letters across word
 /// middles (`pts` cannot reach `PlotPoints` through `PacletSite`-style skipping),
 /// which is what keeps the list quiet.
-pub(crate) fn abbreviation_span(query: &[char], name: &[char]) -> Option<(usize, usize)> {
+pub(crate) fn abbreviation_span(
+    query: &[char],
+    name: &[char],
+    starts: &[usize],
+) -> Option<(usize, usize)> {
     if query.is_empty() {
         return None;
     }
-    let starts = word_starts(name);
     let mut segment_start = 0;
     let mut word_index = 0;
     let mut first_match = None;
@@ -276,9 +343,10 @@ const TIER_WORD: u8 = 3;
 const TIER_ABBREVIATION: u8 = 4;
 const TIER_SUBSTRING: u8 = 5;
 
-/// A one-letter fuzzy query matches half the language. Two is the minimum that says
-/// something about a word.
-const MIN_FUZZY_LEN: usize = 2;
+/// A two-letter abbreviation matches hundreds of names (`si` reads every `S...i` word).
+/// Three is the minimum that narrows to something the user meant. Short prefixes (`S`,
+/// `Pl`) and two-letter initials (`PP`) are answered by their own tiers before this check.
+const MIN_FUZZY_LEN: usize = 3;
 
 /// How well `name` answers `prefix`. Lower tiers come first: exact name, prefix,
 /// CamelCase initials, substring at a word start, abbreviation of whole words, and the
@@ -294,20 +362,48 @@ pub(crate) struct Quality {
     words: usize,
 }
 
-pub(crate) fn match_quality(prefix: &str, name: &str) -> Option<Quality> {
-    if prefix.is_empty() {
+/// The query side of the matcher, prepared once per completion request. The old code
+/// lowercased the prefix and collected its characters inside `match_quality`, for every
+/// symbol in the registry.
+struct Query {
+    lower: String,
+    chars: Vec<char>,
+    upper_only: bool,
+    len: usize,
+}
+
+impl Query {
+    fn new(prefix: &str) -> Self {
+        let chars: Vec<char> = prefix.chars().collect();
+        let len = chars.len();
+        let upper_only = len > 0 && chars.iter().all(|ch| ch.is_ascii_uppercase());
+        Self {
+            lower: prefix.to_ascii_lowercase(),
+            chars,
+            upper_only,
+            len,
+        }
+    }
+}
+
+fn match_quality_parts(
+    query: &Query,
+    lower: &str,
+    chars: &[char],
+    starts: &[usize],
+    initials: &[usize],
+) -> Option<Quality> {
+    if query.len == 0 {
         return None;
     }
-    let wanted = prefix.to_ascii_lowercase();
-    let candidate = name.to_ascii_lowercase();
-    if candidate == wanted {
+    if lower == query.lower {
         return Some(Quality {
             tier: TIER_EXACT,
             score: 0,
             words: 0,
         });
     }
-    if candidate.starts_with(&wanted) {
+    if lower.starts_with(&query.lower) {
         return Some(Quality {
             tier: TIER_PREFIX,
             score: 0,
@@ -316,32 +412,26 @@ pub(crate) fn match_quality(prefix: &str, name: &str) -> Option<Quality> {
     }
     // CamelCase initials: `PP` is `PlotPoints`, `PS` is `PlotStyle`. The initials that
     // sit closest together win, so `PP` prefers `PlotPoints` over `PrimePi`.
-    if prefix.chars().all(|ch| ch.is_ascii_uppercase()) {
-        let initials: Vec<usize> = name
-            .char_indices()
-            .filter(|(_, ch)| ch.is_ascii_uppercase())
-            .map(|(index, _)| index)
-            .collect();
-        if initials.len() >= prefix.chars().count()
-            && initials
-                .iter()
-                .zip(prefix.chars())
-                .all(|(&index, wanted)| name[index..].starts_with(wanted))
-        {
+    if query.upper_only && initials.len() >= query.len {
+        let matches = initials
+            .iter()
+            .take(query.len)
+            .zip(query.chars.iter())
+            .all(|(&index, &wanted)| chars.get(index) == Some(&wanted));
+        if matches {
             let first = initials[0];
-            let last = initials[prefix.chars().count() - 1];
+            let last = initials[query.len - 1];
             return Some(Quality {
                 tier: TIER_INITIALS,
                 score: -i32::try_from(last - first + 1).unwrap_or(0),
-                words: prefix.chars().count(),
+                words: query.len,
             });
         }
     }
-    if wanted.chars().count() >= SUBSTRING_MIN_LEN {
-        if let Some(offset) = candidate.find(&wanted) {
-            let start = name[..offset].chars().count();
-            let chars: Vec<char> = name.chars().collect();
-            if is_word_start(&chars, start) {
+    if query.len >= SUBSTRING_MIN_LEN {
+        if let Some(offset) = lower.find(&query.lower) {
+            let start = lower[..offset].chars().count();
+            if is_word_start(chars, start) {
                 return Some(Quality {
                     tier: TIER_WORD,
                     score: -i32::try_from(start).unwrap_or(0),
@@ -356,9 +446,7 @@ pub(crate) fn match_quality(prefix: &str, name: &str) -> Option<Quality> {
             // A substring in the middle of a word is the weakest kind of match, but an
             // abbreviation of that word still counts: `pts` reaches `...Points` rather
             // than `Script...`, so try the words first and fall back to the substring.
-            if let Some((span, words)) =
-                abbreviation_span(&prefix.chars().collect::<Vec<char>>(), &chars)
-            {
+            if let Some((span, words)) = abbreviation_span(&query.chars, chars, starts) {
                 return Some(Quality {
                     tier: TIER_ABBREVIATION,
                     score: abbreviation_score(span),
@@ -369,13 +457,11 @@ pub(crate) fn match_quality(prefix: &str, name: &str) -> Option<Quality> {
         }
     }
     // Fuzzy matching for one letter would list half the language.
-    if wanted.chars().count() < MIN_FUZZY_LEN {
+    if query.len < MIN_FUZZY_LEN {
         return None;
     }
-    let chars: Vec<char> = name.chars().collect();
     // The segments come from the query as typed: a capital starts a word of the name.
-    let query: Vec<char> = prefix.chars().collect();
-    let (span, words) = abbreviation_span(&query, &chars)?;
+    let (span, words) = abbreviation_span(&query.chars, chars, starts)?;
     Some(Quality {
         tier: TIER_ABBREVIATION,
         score: abbreviation_score(span),
@@ -383,17 +469,25 @@ pub(crate) fn match_quality(prefix: &str, name: &str) -> Option<Quality> {
     })
 }
 
+/// The matcher overload used by `candidates` for one registry symbol, borrowing its
+/// precomputed parts.
+fn match_quality_info(query: &Query, info: &SymbolInfo) -> Option<Quality> {
+    match_quality_parts(
+        query,
+        &info.lower,
+        &info.chars,
+        &info.starts,
+        &info.initials,
+    )
+}
+
 /// The documentation category of a symbol (`math`, `plotting`, ...), which is the
 /// first path segment of its documentation URL.
-pub(crate) fn category_of(name: &str) -> (&'static str, Option<&'static str>) {
-    let Some(url) = woxi::evaluator::functions::get_doc_url(name) else {
-        return ("", None);
-    };
-    let category = url
-        .split_once("/docs/")
+pub(crate) fn category_of(name: &str) -> &'static str {
+    woxi::evaluator::functions::get_doc_url(name)
+        .and_then(|url| url.split_once("/docs/"))
         .and_then(|(_, rest)| rest.split('/').next())
-        .unwrap_or("");
-    (category, Some(url))
+        .unwrap_or("")
 }
 
 /// One suggestion, with everything the bar and the sheet show about it.
@@ -458,12 +552,12 @@ pub(crate) fn is_specific(prefix: &str, quality: &Quality, name: &str) -> bool {
 
 // Symbols the user has already written in this notebook. The engine is the only place
 // that sees every entry, so the frontend sends all of them with a completion request.
-// `USED_KEY` keeps a hash of the notebook so an unchanged one is not tokenized again.
+// Each entry's token stream is cached by its own hash. The cached hashes also tell
+// whether the notebook changed, so typing in one entry only tokenizes that entry.
 thread_local! {
     pub(crate) static USED_SYMBOLS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    // A hash of the notebook text, not the text itself: enough to skip the tokenizer for
-    // an unchanged notebook without keeping a second copy of every entry in the engine.
-    static USED_KEY: RefCell<Option<u64>> = const { RefCell::new(None) };
+    // Entry index -> (text hash, symbol tokens). Only the changed entry is tokenized.
+    static ENTRY_TOKENS: RefCell<Vec<(u64, Vec<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn is_builtin_name(name: &str) -> bool {
@@ -472,7 +566,10 @@ pub(crate) fn is_builtin_name(name: &str) -> bool {
         .is_ok()
 }
 
-fn usage_names(code: &str, session: &HashSet<String>) -> Vec<String> {
+/// Every symbol token in one entry, unfiltered. Filtering against built-ins and session
+/// names happens at merge time so a newly defined session symbol does not invalidate the
+/// token cache.
+fn token_symbols(code: &str) -> Vec<String> {
     if code.is_empty() {
         return Vec::new();
     }
@@ -482,12 +579,25 @@ fn usage_names(code: &str, session: &HashSet<String>) -> Vec<String> {
         if token.kind != woxi::lsp::analysis::TokenKind::Symbol {
             continue;
         }
-        let name = token.text(code);
-        if is_builtin_name(name) || session.contains(name) {
-            names.push(name.to_string());
-        }
+        names.push(token.text(code).to_string());
     }
     names
+}
+
+#[cfg(test)]
+fn usage_names(code: &str, session: &HashSet<String>) -> Vec<String> {
+    token_symbols(code)
+        .into_iter()
+        .filter(|name| is_builtin_name(name) || session.contains(name))
+        .collect()
+}
+
+/// A stable hash for the notebook's text. `DefaultHasher` has fixed keys, so it is
+/// deterministic within the process. The hash only has to distinguish successive edits.
+pub(crate) fn entry_hash(code: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    code.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The names defined in the current interpreter session. They are part of the notebook's
@@ -495,14 +605,6 @@ fn usage_names(code: &str, session: &HashSet<String>) -> Vec<String> {
 /// a user-defined symbol receive the same "already used" boost as a builtin.
 fn session_names() -> HashSet<String> {
     woxi::get_defined_names().into_iter().collect()
-}
-
-/// A stable key for the notebook's text. `DefaultHasher` has fixed keys, so it is
-/// deterministic within the process. The hash only has to distinguish successive edits.
-fn usage_key(codes: &[String]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    codes.hash(&mut hasher);
-    hasher.finish()
 }
 
 /// Adds the names in one entry to the remembered vocabulary. This is the test helper for
@@ -523,25 +625,49 @@ pub(crate) fn remember_usage(code: &str) {
 }
 
 /// Recomputes the used-name set from the notebook's entries. Names removed from the text
-/// stop being "used" instead of staying in the set for the rest of the session.
+/// stop being "used" instead of staying in the set for the rest of the session. Each
+/// entry's symbols are tokenized only when its text hash changes.
 fn sync_usage(codes: &[String]) {
-    let key = usage_key(codes);
-    if USED_KEY.with(|cached| *cached.borrow() == Some(key)) {
+    // One hash per entry answers "has the notebook changed?" and keys the token cache,
+    // so a request for an unchanged notebook only hashes its entries once.
+    let hashes: Vec<u64> = codes.iter().map(|code| entry_hash(code)).collect();
+    let unchanged = ENTRY_TOKENS.with(|cache| {
+        let cache = cache.borrow();
+        cache.len() == hashes.len()
+            && cache
+                .iter()
+                .zip(&hashes)
+                .all(|((known, _), hash)| known == hash)
+    });
+    if unchanged {
         return;
     }
-    let mut names = Vec::new();
     let session = session_names();
-    for code in codes {
-        names.extend(usage_names(code, &session));
-    }
+    let mut names = HashSet::new();
+    ENTRY_TOKENS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let old = std::mem::take(&mut *cache);
+        let mut old = old.into_iter();
+        let mut next = Vec::with_capacity(codes.len());
+        for (code, hash) in codes.iter().zip(&hashes) {
+            let (hash, tokens) = match old.next() {
+                Some((known, tokens)) if known == *hash => (known, tokens),
+                Some(_) | None => (*hash, token_symbols(code)),
+            };
+            for name in &tokens {
+                if is_builtin_name(name) || session.contains(name) {
+                    names.insert(name.clone());
+                }
+            }
+            next.push((hash, tokens));
+        }
+        *cache = next;
+    });
     USED_SYMBOLS.with(|used| {
         let mut used = used.borrow_mut();
         used.clear();
-        for name in names {
-            used.insert(name);
-        }
+        used.extend(names);
     });
-    USED_KEY.with(|cached| *cached.borrow_mut() = Some(key));
 }
 
 /// Recomputes the used-name set from the notebook's entries. Names removed from the text
@@ -549,11 +675,16 @@ fn sync_usage(codes: &[String]) {
 /// frontend sends every entry. A request without the array does not describe a notebook
 /// (a unit test, or a caller that only set one prefix), so it leaves the remembered
 /// vocabulary alone.
-pub(crate) fn remember_notebook_usage(json: &str) {
-    let codes = json_string_array(json, "notebook_codes");
+pub(crate) fn remember_notebook_request(request: &serde_json::Value) {
+    let codes = field_string_array(request, "notebook_codes");
     if !codes.is_empty() {
         sync_usage(&codes);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn remember_notebook_usage(json: &str) {
+    remember_notebook_request(&parse_request(json));
 }
 
 pub(crate) fn was_used(name: &str) -> bool {
@@ -564,7 +695,7 @@ pub(crate) fn was_used(name: &str) -> bool {
 /// new notebook uses will be remembered again as it is typed.
 pub(crate) fn clear_usage() {
     USED_SYMBOLS.with(|used| used.borrow_mut().clear());
-    USED_KEY.with(|cached| *cached.borrow_mut() = None);
+    ENTRY_TOKENS.with(|cache| cache.borrow_mut().clear());
     clear_option_cache();
 }
 
@@ -594,6 +725,13 @@ fn option_names(head: &str) -> Rc<HashSet<String>> {
         });
     }
     names
+}
+
+/// Whether `name` is a declared option of `head` (or one of the registry's option
+/// symbols). Diagnostics use this to tell `Frame -> True` (an option) from `x -> x0`
+/// (a positional rule argument of `Limit` or `Solve`).
+pub(crate) fn is_call_option(head: &str, name: &str) -> bool {
+    option_names(head).contains(name) || is_option_symbol(name)
 }
 
 /// Drops the cached `Options[f]` names. An evaluation can redefine `Options[f]`, so the
@@ -707,18 +845,29 @@ pub(crate) fn candidates(
         }
     };
 
+    let query = Query::new(prefix);
+    let mut session_symbols: HashSet<String> = HashSet::new();
     for name in woxi::get_defined_names() {
-        let Some(quality) = match_quality(prefix, &name) else {
+        if session_symbols.contains(&name) {
+            continue;
+        }
+        let (lower, chars, starts, initials) = name_parts(&name);
+        let Some(quality) = match_quality_parts(&query, &lower, &chars, &starts, &initials) else {
             continue;
         };
+        session_symbols.insert(name.clone());
         push(name, true, true, quality);
     }
 
-    for (name, implemented) in symbol_table() {
-        let Some(quality) = match_quality(prefix, name) else {
+    for info in SYMBOL_INFO.iter() {
+        // A session symbol shadows the built-in of the same name: one row, the user's.
+        if session_symbols.contains(info.name) {
+            continue;
+        }
+        let Some(quality) = match_quality_info(&query, info) else {
             continue;
         };
-        push(name.to_string(), *implemented, false, quality);
+        push(info.name.to_string(), info.implemented, false, quality);
     }
 
     sharp.sort_by(order);
@@ -736,8 +885,13 @@ pub(crate) fn candidates(
 /// to a byte offset (the engine works on UTF-8). A caret inside a surrogate pair
 /// lands before that character.
 pub(crate) fn cursor_of(json: &str, code: &str) -> usize {
-    let raw =
-        json_field_number(json, "cursor_pos").unwrap_or_else(|| code.encode_utf16().count() as f64);
+    cursor_with(json_field_number(json, "cursor_pos"), code)
+}
+
+/// The caret position from an already-read `cursor_pos` value (JavaScript UTF-16 code
+/// units) as a UTF-8 byte offset.
+pub(crate) fn cursor_with(raw: Option<f64>, code: &str) -> usize {
+    let raw = raw.unwrap_or_else(|| code.encode_utf16().count() as f64);
     utf16_to_byte(code, raw.max(0.0) as usize)
 }
 
@@ -781,18 +935,21 @@ pub(crate) fn status_name(name: &str) -> &'static str {
 }
 
 pub(crate) fn completion_content(json: &str) -> String {
-    let code = json_field_text(json, "code").unwrap_or_default();
+    // Decode the request once: it carries every notebook entry, so re-parsing it for
+    // each field would scale with the notebook on every keystroke.
+    let request = parse_request(json);
+    let code = field_text(&request, "code").unwrap_or_default();
     // The notebook, not just this entry, decides which names are "used" by the ranking.
     // The frontend sends every entry. The engine only re-tokenizes when they changed.
-    remember_notebook_usage(json);
-    let cursor = cursor_of(json, &code);
-    let limit = json_field_number(json, "limit")
+    remember_notebook_request(&request);
+    let cursor = cursor_with(field_number(&request, "cursor_pos"), &code);
+    let limit = field_number(&request, "limit")
         .map(|value| (value.max(1.0) as usize).min(MAX_MATCHES))
         .unwrap_or(DEFAULT_MATCHES);
     // The frontend's caret context: the call whose options are being typed and the
     // options it already names. Absent outside an options region (the common case).
-    let context_head = json_field_text(json, "context_head").unwrap_or_default();
-    let context_used = json_string_array(json, "context_used");
+    let context_head = field_text(&request, "context_head").unwrap_or_default();
+    let context_used = field_string_array(&request, "context_used");
     let options = OptionsContext::new(&context_head, &context_used);
     let (start, end, total, rows) = candidates(&code, cursor, limit, options.as_ref());
     // Jupyter's `complete_reply` carries the replacement span. The bar replaces the whole
@@ -809,14 +966,17 @@ pub(crate) fn completion_content(json: &str) -> String {
         // Description and category are only needed for the rows that survived the
         // limit. Looking them up while matching would call into Woxi's documentation
         // table for every candidate of every keystroke.
-        let (category, description) = if row.session {
-            ("", String::new())
+        let category = if row.session {
+            ""
         } else {
-            let (category, _doc) = category_of(&row.name);
-            let description = woxi::evaluator::functions::get_builtin_function_info(&row.name)
+            category_of(&row.name)
+        };
+        let description = if row.session {
+            String::new()
+        } else {
+            woxi::evaluator::functions::get_builtin_function_info(&row.name)
                 .map(|info| info.description.to_string())
-                .unwrap_or_default();
-            (category, description)
+                .unwrap_or_default()
         };
         // `text` is part of Jupyter's `_jupyter_types_experimental` item shape. The bar
         // reads `type`/`docstring` and takes the names from `matches`.
@@ -833,12 +993,13 @@ pub(crate) fn completion_content(json: &str) -> String {
             None => "null".to_string(),
         };
         extra.push(format!(
-            "{{\"status\":\"{}\",\"category\":\"{}\",\"arity\":{},\"option\":{},\"callOption\":{}}}",
+            "{{\"status\":\"{}\",\"category\":\"{}\",\"arity\":{},\"option\":{},\"callOption\":{},\"value\":{}}}",
             status_name(&row.name),
             json_escape(category),
             arity_json,
             if is_option_symbol(&row.name) { "true" } else { "false" },
-            if row.option_rank > 0 { "true" } else { "false" }
+            if row.option_rank > 0 { "true" } else { "false" },
+            if is_value_symbol(&row.name) { "true" } else { "false" }
         ));
     }
 

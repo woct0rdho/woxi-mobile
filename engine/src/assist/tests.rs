@@ -370,16 +370,84 @@ fn diagnostics_stay_quiet_while_typing() {
 }
 
 #[test]
-fn prototypes_are_learned_from_examples() {
+fn syntax_errors_have_short_messages_and_token_ranges() {
+    for (code, message, range) in [
+        ("[1, 2]", "Missing function name before `[`", "[0,1]"),
+        ("1 + * 2", "Unexpected `*` after `+`", "[4,5]"),
+        ("x ]", "Unmatched `]`", "[2,3]"),
+        ("f[1)", "Expected `]` before `)`", "[3,4]"),
+        ("a == = b", "Unexpected `=` after `==`", "[5,6]"),
+        ("θ; [1, 2]", "Missing function name before `[`", "[3,4]"),
+    ] {
+        let reply = query("diagnostics_request", &format!("{{\"code\":{code:?}}}"));
+        assert!(reply.contains("\"code\":\"syntax\""), "{code}: {reply}");
+        assert!(reply.contains(message), "{code}: {reply}");
+        assert!(
+            reply.contains(&format!("\"range\":{range}")),
+            "{code}: {reply}"
+        );
+        assert!(!reply.contains("Syntax error here"), "{code}: {reply}");
+        assert!(!reply.contains("SpanNoLhsSep"), "{code}: {reply}");
+    }
+}
+
+#[test]
+fn diagnostics_report_multiple_issues_in_one_expression() {
     let reply = query(
-        "prototypes_request",
-        "{\"examples\":[\"Plot[Sin[x], {x, -2 Pi, 2 Pi}]\",\"Table[i^2, {i, 10}]\"]}",
+        "diagnostics_request",
+        "{\"code\":\"Sin[] + Cos[1, 2] + Plott[x] + WeatherData[]\"}",
     );
-    assert!(reply.contains("\"Plot\""), "{reply}");
-    assert!(reply.contains("\"role\":\"iterator\""), "{reply}");
-    assert!(reply.contains("{x, xmin, xmax}"), "{reply}");
-    assert!(reply.contains("{i, imax}"), "{reply}");
-    assert!(reply.contains("\"Sin[x]\""), "{reply}");
+    assert_eq!(reply.matches("\"code\":\"arity\"").count(), 2, "{reply}");
+    assert!(reply.contains("`Sin` expects 1 argument, got 0"), "{reply}");
+    assert!(reply.contains("`Cos` expects 1 argument, got 2"), "{reply}");
+    assert!(reply.contains("\"code\":\"spelling\""), "{reply}");
+    assert!(
+        reply.contains("`Plott` is not a known symbol; did you mean `Plot`?"),
+        "{reply}"
+    );
+    assert!(reply.contains("\"code\":\"unsupported\""), "{reply}");
+    assert!(reply.contains("`WeatherData`"), "{reply}");
+    // Issues are ordered by their position in the entry.
+    let sin_at = reply.find("`Sin` expects").unwrap();
+    let cos_at = reply.find("`Cos` expects").unwrap();
+    let plott_at = reply.find("`Plott` is not").unwrap();
+    let weather_at = reply.find("`WeatherData`").unwrap();
+    assert!(
+        sin_at < cos_at && cos_at < plott_at && plott_at < weather_at,
+        "{reply}"
+    );
+}
+
+#[test]
+fn prototypes_come_from_the_generated_docs_data() {
+    let reply = query("prototypes_request", "{}");
+    assert!(reply.contains("\"heads\":{"), "{reply}");
+    assert!(!reply.contains("\"gallery\""), "{reply}");
+    assert!(reply.contains("\"Table\""), "{reply}");
+    assert!(
+        reply.contains("\"text\":\"{i, min, max, step}\""),
+        "{reply}"
+    );
+    assert!(reply.contains("\"repeat\":true"), "{reply}");
+    assert!(reply.contains("\"text\":\"{x, min, max}\""), "{reply}");
+    assert!(reply.contains("\"Plot[Sin[x], {x, 0, Pi}]\""), "{reply}");
+}
+
+#[test]
+fn inspect_carries_doc_forms_and_examples_with_an_arity_fallback() {
+    let reply = query("inspect_request", "{\"code\":\"Table\",\"cursor_pos\":2}");
+    assert!(reply.contains("\"forms\":["), "{reply}");
+    assert!(reply.contains("\"text\":\"{i, max}\""), "{reply}");
+    assert!(reply.contains("\"examples\":[\"Table[x, 3]\""), "{reply}");
+    assert!(reply.contains("\"documentation\":[{"), "{reply}");
+    assert!(reply.contains("\"Multi-dimensional\""), "{reply}");
+    // `Do` has a docs page whose example is not output-validated (Print lines), so no
+    // docs form. The engine's declared arity still supplies a generic form, with no
+    // invented examples.
+    let reply = query("inspect_request", "{\"code\":\"Do\",\"cursor_pos\":1}");
+    assert!(reply.contains("\"forms\":["), "{reply}");
+    assert!(reply.contains("\"arg1\""), "{reply}");
+    assert!(reply.contains("\"examples\":[]"), "{reply}");
 }
 
 #[test]
@@ -468,4 +536,177 @@ fn catalog_reports_the_interpreter_version() {
     let reply = query("catalog_request", "{}");
     assert!(reply.contains("\"version\":\"0.5.0\""), "{reply}");
     assert!(reply.contains("\"total\":"), "{reply}");
+}
+
+#[test]
+fn value_symbols_are_marked_for_the_client() {
+    reset_used();
+    // `Red` evaluates to a color and `Dashed` to a dashing directive: accepting one must
+    // insert the bare name, not `Red[]`.
+    for name in ["Red", "Dashed", "Thick"] {
+        let reply = completion(name, name.len());
+        assert!(reply.contains("\"value\":true"), "{name}: {reply}");
+    }
+    // A real callable head is not a value.
+    let reply = completion("Sin", 3);
+    assert!(reply.contains("\"value\":false"), "{reply}");
+}
+
+#[test]
+fn pure_functions_are_complete_and_get_diagnostics() {
+    reset_used();
+    // `&` is postfix Function, not a trailing infix operator waiting for an operand.
+    let reply = query("diagnostics_request", "{\"code\":\"#^2 &\"}");
+    assert!(reply.contains("\"status\":\"complete\""), "{reply}");
+    let reply = query("diagnostics_request", "{\"code\":\"Plott[#] &\"}");
+    assert!(reply.contains("\"code\":\"spelling\""), "{reply}");
+}
+
+#[test]
+fn calls_outside_the_declared_arity_are_flagged() {
+    reset_used();
+    let reply = query("diagnostics_request", "{\"code\":\"Sin[]\"}");
+    assert!(reply.contains("\"code\":\"arity\""), "{reply}");
+    assert!(reply.contains("`Sin` expects 1 argument, got 0"), "{reply}");
+    assert!(reply.contains("\"range\":[0,3]"), "{reply}");
+    let reply = query("diagnostics_request", "{\"code\":\"Sin[x, y]\"}");
+    assert!(reply.contains("\"code\":\"arity\""), "{reply}");
+    assert!(reply.contains("`Sin` expects 1 argument, got 2"), "{reply}");
+    let reply = query("diagnostics_request", "{\"code\":\"Sin[x]\"}");
+    assert!(!reply.contains("\"code\":\"arity\""), "{reply}");
+    // A positional rule (`x -> x0`) is still an argument, not an option of `Limit`.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Limit[Sin[x]/x, x -> 0]\"}",
+    );
+    assert!(!reply.contains("\"code\":\"arity\""), "{reply}");
+    // An option rule (`Frame -> True`) does not count as a positional argument.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Plot[Sin[x], {x, -5, 5}, Frame -> True]\"}",
+    );
+    assert!(!reply.contains("\"code\":\"arity\""), "{reply}");
+    // An unfinished call is still quiet.
+    let reply = query("diagnostics_request", "{\"code\":\"Sin[\"}");
+    assert!(reply.contains("\"status\":\"incomplete\""), "{reply}");
+}
+
+#[test]
+fn diagnostics_carry_ranges_for_navigation() {
+    reset_used();
+    let reply = query("diagnostics_request", "{\"code\":\"θ; Plott[x]\"}");
+    assert!(reply.contains("\"code\":\"spelling\""), "{reply}");
+    assert!(reply.contains("\"range\":[3,8]"), "{reply}");
+}
+
+#[test]
+fn a_session_symbol_shadows_its_builtin_instead_of_duplicating() {
+    reset();
+    reset_used();
+    let _ = woxi::interpret("Unprotect[SolarTime]; SolarTime = 1");
+    let reply = completion("SolarTi", 7);
+    assert!(reply.contains("\"matches\":[\"SolarTime\"]"), "{reply}");
+    assert!(!reply.contains("\"SolarTime\",\"SolarTime\""), "{reply}");
+}
+
+#[test]
+fn two_letter_abbreviations_do_not_flood_the_list() {
+    reset_used();
+    // `si` is a prefix query (`Sin`, `Simplify`, ...), not an abbreviation of every word
+    // that starts with S and contains an i later (`StringJoin`).
+    let reply = completion("si", 2);
+    assert!(reply.contains("\"Sin\""), "{reply}");
+    assert!(!reply.contains("\"StringJoin\""), "{reply}");
+    // `Pl` is a prefix query. It must not reach `ArrayPlot` through its second word.
+    let reply = completion("Pl", 2);
+    assert!(reply.contains("\"Plot\""), "{reply}");
+    assert!(!reply.contains("\"ArrayPlot\""), "{reply}");
+    // Two-letter CamelCase initials keep working.
+    let reply = completion("PP", 2);
+    assert!(reply.contains("\"PlotPoints\""), "{reply}");
+}
+
+#[test]
+fn an_operator_before_an_auto_closed_bracket_is_unfinished() {
+    for code in [
+        "Plot[Sin[x], {x, -5, 5}, Frame -> ]",
+        "(1 + )",
+        "Sin[x +]",
+        "Plot[Sin[x], {x, -5, 5}, Frame -> , ]",
+        "<|a -> |>",
+    ] {
+        let reply = query("is_complete_request", &format!("{{\"code\":{code:?}}}"));
+        assert!(reply.contains("\"incomplete\""), "{code}: {reply}");
+    }
+    // Empty brackets and an empty argument stay complete.
+    for code in ["Sin[]", "f[x, ]"] {
+        let reply = query("is_complete_request", &format!("{{\"code\":{code:?}}}"));
+        assert!(!reply.contains("\"incomplete\""), "{code}: {reply}");
+    }
+}
+
+#[test]
+fn an_under_filled_call_containing_the_caret_is_not_warned() {
+    reset_used();
+    // A function key inserts `Sin[]` with the caret between the brackets: while the
+    // caret is still inside the call, a missing argument is unfinished input.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Sin[]\",\"cursor_pos\":4}",
+    );
+    assert!(!reply.contains("\"code\":\"arity\""), "{reply}");
+    // Moving out of the call (or no cursor: the end of the text) is finished input.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Sin[]\",\"cursor_pos\":5}",
+    );
+    assert!(reply.contains("\"code\":\"arity\""), "{reply}");
+    let reply = query("diagnostics_request", "{\"code\":\"Sin[]\"}");
+    assert!(reply.contains("\"code\":\"arity\""), "{reply}");
+    // `Plot[Sin[x]]` while typing the first argument: the range is still to come.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Plot[Sin[x]]\",\"cursor_pos\":10}",
+    );
+    assert!(!reply.contains("\"code\":\"arity\""), "{reply}");
+    // A rule with no value yet is unfinished, not a syntax error.
+    let reply = query(
+        "diagnostics_request",
+        "{\"code\":\"Plot[Sin[x], {x, -5, 5}, Frame -> ]\",\"cursor_pos\":34}",
+    );
+    assert!(reply.contains("\"status\":\"incomplete\""), "{reply}");
+    assert!(!reply.contains("\"code\":\"syntax\""), "{reply}");
+}
+
+#[test]
+fn definitions_are_cached_per_entry() {
+    reset_used();
+    let first = query(
+        "definitions_request",
+        "{\"codes\":[\"f[x_] := x\",\"g[y_] := y\"]}",
+    );
+    assert!(first.contains("\"name\":\"f\""), "{first}");
+    assert!(first.contains("\"name\":\"g\""), "{first}");
+    // A second call reuses the cached rows. Editing one entry updates that entry.
+    let again = query(
+        "definitions_request",
+        "{\"codes\":[\"f[x_] := x\",\"g[y_] := y\"]}",
+    );
+    assert_eq!(first, again);
+    let changed = query(
+        "definitions_request",
+        "{\"codes\":[\"f[x_] := x\",\"h[z_] := z\"]}",
+    );
+    assert!(changed.contains("\"name\":\"f\""), "{changed}");
+    assert!(changed.contains("\"name\":\"h\""), "{changed}");
+    assert!(!changed.contains("\"name\":\"g\""), "{changed}");
+    // Inserting an entry shifts indexes. Hashes detect the shift instead of serving a
+    // stale row for the shifted index.
+    let shifted = query(
+        "definitions_request",
+        "{\"codes\":[\"\",\"f[x_] := x\",\"h[z_] := z\"]}",
+    );
+    assert!(shifted.contains("\"entries\":[[],"), "{shifted}");
+    assert!(shifted.contains("\"name\":\"f\""), "{shifted}");
+    assert!(shifted.contains("\"name\":\"h\""), "{shifted}");
 }

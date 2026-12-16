@@ -63,12 +63,12 @@ export function buildGeometry(scene) {
   const colors = decodeBytes(scene.colors);
   if (vertices.length % 3 !== 0) throw new Error("3D vertex buffer is not xyz-aligned");
   if (indices.length % 3 !== 0) throw new Error("3D index buffer is not triangle-aligned");
-  if (colors.length % 4 !== 0) throw new Error("3D colour buffer is not rgba-aligned");
+  if (colors.length % 4 !== 0) throw new Error("3D color buffer is not rgba-aligned");
   if (!vertices.every(Number.isFinite))
     throw new Error("3D vertex buffer contains a non-finite value");
   const triangles = indices.length / 3;
   if (triangles === 0) throw new Error("3D scene has no triangles");
-  if (colors.length !== triangles * 4) throw new Error("3D colour count does not match triangles");
+  if (colors.length !== triangles * 4) throw new Error("3D color count does not match triangles");
   const vertexCount = vertices.length / 3;
   for (let i = 0; i < indices.length; i++) {
     if (indices[i] >= vertexCount) throw new Error("3D index is outside the vertex buffer");
@@ -133,7 +133,7 @@ export function lineGeometry(scene) {
   const count = positions.length / 3;
   const colors = decodeBytes(scene.lineColors);
   if (colors.length !== count * 4)
-    throw new Error("3D line colour count does not match line vertices");
+    throw new Error("3D line color count does not match line vertices");
   return {
     positions,
     normals: new Float32Array(positions.length),

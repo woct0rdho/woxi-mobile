@@ -3,6 +3,7 @@
 use crate::assist::complete::{
     category_of, cursor_of, identifier_at_cursor, is_builtin_name, is_symbol_name, status_name,
 };
+use crate::assist::prototypes::{documentation_for, examples_for, help_forms};
 use crate::json::{json_escape, json_field_text};
 use woxi::syntax::Expr;
 
@@ -91,7 +92,7 @@ pub(crate) fn inspect_content(json: &str) -> String {
     // description. The metadata is still filled in: the call card uses a user head's arity
     // and options even when it has no builtin documentation.
     let found = is_builtin_name(name);
-    let (category, doc) = category_of(name);
+    let category = category_of(name);
     let options = options_of(name);
     let arity = woxi::evaluator::dispatch::arg_count::get_arg_count_range(name);
     let arity_json = match arity {
@@ -110,16 +111,29 @@ pub(crate) fn inspect_content(json: &str) -> String {
         .iter()
         .map(|attribute| format!("\"{}\"", json_escape(attribute)))
         .collect();
+    // Docs-derived forms (or the arity fallback) and validated doc examples feed the
+    // Call card. documentation_for is the manual Woxi page body for the About card.
+    // forms_for is also served in bulk by prototypes_request.
+    let forms_json = help_forms(name)
+        .map(|forms| forms.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    let example_json: Vec<String> = examples_for(name)
+        .iter()
+        .map(|code| format!("\"{}\"", json_escape(code)))
+        .collect();
+    let documentation_json = documentation_for(name).to_string();
     format!(
-        "{{\"found\":{},\"metadata\":{{\"_woxi\":{{\"name\":\"{}\",\"description\":\"{}\",\"status\":\"{}\",\"attributes\":[{}],\"category\":\"{}\",\"doc\":\"{}\",\"arity\":{},\"optionDefaults\":[{}]}}}}}}",
+        "{{\"found\":{},\"metadata\":{{\"_woxi\":{{\"name\":\"{}\",\"description\":\"{}\",\"status\":\"{}\",\"attributes\":[{}],\"category\":\"{}\",\"arity\":{},\"optionDefaults\":[{}],\"forms\":{},\"examples\":[{}],\"documentation\":{}}}}}}}",
         found,
         json_escape(name),
         json_escape(&description),
         status_name(name),
         attribute_json.join(","),
         json_escape(category),
-        json_escape(doc.unwrap_or("")),
         arity_json,
-        default_json.join(",")
+        default_json.join(","),
+        forms_json,
+        example_json.join(","),
+        documentation_json
     )
 }

@@ -45,7 +45,7 @@ export function el(tag, cls, text) {
 
 // A button is a command, not a field. Left to itself a button takes the focus on press,
 // which blurs the entry: its caret, its selection handles and the assist bar all switch
-// to a control that has none. Cancelling the press keeps the focus where the text is
+// to a control that has none. Canceling the press keeps the focus where the text is
 // going, and the click still arrives.
 export function keepFocus(node) {
   if (!node) return node;

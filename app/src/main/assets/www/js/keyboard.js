@@ -16,7 +16,7 @@
 // Key shape: a `KeySpec` (see `types.js`). `insert` uses `|` to mark the caret.
 
 import { BARS, CONTEXT_PAGE, NEXT, OPPOSITE, PAGES } from "./keyboard-pages.js";
-import { el, keepFocus } from "./runtime.js";
+import { el } from "./runtime.js";
 
 const SWIPE_MIN = 26; // px before a drag counts as a swipe
 const SLIDE_MS = 90; // how long a flick takes to slide a page in
@@ -26,7 +26,6 @@ const RUBBER = 0.35; // how far the pages follow a swipe at the end of an axis
 const SHIFT_DOUBLE_TAP = 450; // ms, two taps within this window lock shift
 const LONG_PRESS_MS = 380; // ms before a held key fires its second action
 const LONG_PRESS_SLOP = 10; // px of movement that turns a hold into a swipe
-const CLICK_GUARD_MS = 400; // a swipe or hold must not also press the key under the finger
 const SLIDE_FALLBACK_MS = 80; // extra time after the CSS transition before forcing the end
 const SHIFT_GLYPH = "\u21E7"; // hollow arrow: arms one capital
 const SHIFT_GLYPH_LOCKED = "\u2B06"; // filled arrow: caps lock
@@ -34,15 +33,6 @@ const SHIFT_OFF = 0;
 const SHIFT_ONESHOT = 1; // affects the next key only
 const SHIFT_LOCKED = 2; // stays on, like caps lock
 const SHIFT_NAMES = ["off", "one shot", "locked"];
-
-// The touch with the given identifier, or null. A keyboard gesture owns one finger.
-// Another finger on the same surface must not move or end it.
-function touchById(list, id) {
-  for (let i = 0; i < list.length; i++) {
-    if (list[i].identifier === id) return list[i];
-  }
-  return null;
-}
 
 // Splits 'Sin[|]' into the text to insert and the caret offset from the end.
 // A backslash escapes the marker, so '\\|' inserts a literal `|` - the Alternatives
@@ -67,8 +57,9 @@ function parseInsert(spec) {
 
 // Shift changes what a key shows and inserts: on the letters page letters become
 // capitals, `\u03B8` becomes `\u03C6`, and the symbol keys switch to their paired operator
-// (`;` -> `;;`, `_` -> `__`, `/.` -> `//.`. See the page table for the rest). Keys on
-// the other pages carry no shifted form, so shift leaves them alone.
+// (`_` -> `/;`, `?` -> `/@`, `%` -> `->`, `;` -> `:=`, `{ }` -> `<| |>`). See the page
+// table for the rest. Keys on the other pages carry no shifted form, so shift leaves
+// them alone.
 function labelFor(key, shifted) {
   if (!shifted) return key.label;
   if (key.shiftLabel) return key.shiftLabel;
@@ -83,76 +74,143 @@ function insertFor(key, shifted) {
   return labelFor(key, shifted);
 }
 
-// Watches one surface: a drag first has to leave a small dead zone, from there on the
-// pages follow the finger, and the release decides between finishing the transition and
-// springing back (see beginSlide/moveSlide/endSlide).
-// One finger owns the gesture. Extra fingers are ignored.
-Keyboard.prototype.watch = function (view, surface) {
+// Watches one surface (pad or bar) with delegated pointer events. One pointer owns a
+// surface at a time: pressing a key starts its hold timer and moving past SWIPE_MIN
+// turns the press into a slide. Release either performs the hold's second action, the
+// tap, or the page transition. Pointer capture keeps a gesture alive if the finger
+// leaves the surface, and `lostpointercapture`/`pointercancel` reset a stream that
+// disappears without a pointerup. Extra fingers are ignored.
+Keyboard.prototype.installGestures = function (view, surface) {
   const self = this;
-  let active = null; // identifier of the finger that owns the gesture
-  let dir = null,
-    startX = 0,
-    startY = 0;
+  let pointerId = null; // the pointer that owns the surface, or null
+  let key = null; // the KeySpec pressed at pointerdown, when it started on a key
+  let startX = 0;
+  let startY = 0;
+  let dir = null; // the swipe direction once the drag has left its dead zone
+  let holdTimer = null;
+  let held = false; // the hold wrote its second action: release must not tap
+  let pointerAt = 0; // when the last pointer gesture ran, to ignore its synthesized click
 
-  view.addEventListener(
-    "touchstart",
-    function (event) {
-      // The finger that owned the gesture is gone without a touchend (lost event, system
-      // gesture): finish its slide instead of leaving the pad dead until a restart.
-      if (active !== null && !touchById(event.touches, active)) {
-        active = null;
-        dir = null;
-        if (self.slide) self.finishSlide();
-      }
-      if (active !== null || event.changedTouches.length !== 1) return;
-      // Recover the same way when a slide was left behind without a finger on it.
-      if (self.slide) {
-        if (self.slide.timer) return;
-        self.finishSlide();
-      }
-      // A new gesture starts here. The click guard only has to cover the click of the
-      // gesture that just ended. Keeping the timestamp longer would swallow a deliberate
-      // tap on the next key.
-      self.suppressClicksUntil = 0;
-      const t = event.changedTouches[0];
-      active = t.identifier;
-      startX = t.clientX;
-      startY = t.clientY;
-      dir = null;
-    },
-    { passive: true }
-  );
-  view.addEventListener(
-    "touchmove",
-    function (event) {
-      if (active === null) return;
-      const t = touchById(event.touches, active); // only the finger that started it counts
-      if (!t) return;
-      const dx = t.clientX - startX;
-      const dy = t.clientY - startY;
-      if (!dir) {
-        if (Math.abs(dx) < SWIPE_MIN && Math.abs(dy) < SWIPE_MIN) return;
-        const horizontal = Math.abs(dx) > Math.abs(dy);
-        if (surface === "bar" && !horizontal) return; // the bar only slides sideways
-        dir = horizontal ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
-        self.suppressClicksUntil = Date.now() + CLICK_GUARD_MS; // the drag must not press a key
-        self.beginSlide(surface, dir);
-      }
-      const along = dir === "left" || dir === "right" ? dx : dy;
-      const progress = dir === "left" || dir === "up" ? -along : along;
-      self.moveSlide(progress, Date.now());
-    },
-    { passive: true }
-  );
-  const release = function (event) {
-    if (active === null) return;
-    if (!touchById(event.changedTouches, active)) return; // another finger lifted
-    active = null;
-    dir = null;
-    if (self.slide) self.endSlide(Date.now());
+  const clearHold = function () {
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
   };
-  view.addEventListener("touchend", release, { passive: true });
-  view.addEventListener("touchcancel", release, { passive: true });
+  const reset = function (cancelled) {
+    clearHold();
+    pointerAt = Date.now();
+    const heldNow = held;
+    const pressed = key;
+    const direction = dir;
+    pointerId = null;
+    key = null;
+    dir = null;
+    held = false;
+    if (self.slide) {
+      // A cancelled stream resets at once. A normal release decides commit/spring-back.
+      if (cancelled) self.finishSlide();
+      else self.endSlide(Date.now());
+    }
+    if (cancelled) {
+      if (heldNow && self.handlers.onHoldRelease) self.handlers.onHoldRelease(pressed);
+      return;
+    }
+    if (heldNow) {
+      if (self.handlers.onHoldRelease) self.handlers.onHoldRelease(pressed);
+      return;
+    }
+    if (pressed && !direction) self.press(pressed);
+  };
+
+  view.addEventListener("pointerdown", function (event) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (pointerId !== null) {
+      // A second finger is ignored. A new primary pointer while the old one never
+      // reported its end means that stream was lost. Finish its slide and start fresh.
+      if (!event.isPrimary) return;
+      pointerId = null;
+      clearHold();
+      if (self.slide) self.finishSlide();
+    }
+    if (self.slide) {
+      if (self.slide.timer) return; // a running slide owns the surface until it lands
+      self.finishSlide();
+    }
+    // The key is a way to type into the entry, not a field of its own: cancelling the
+    // press keeps the entry's focus and caret, and the tap is performed on release.
+    event.preventDefault();
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    dir = null;
+    held = false;
+    const target = event.target && event.target.closest ? event.target.closest(".woxi-key") : null;
+    key = target && target.woxiKey ? target.woxiKey : null;
+    try {
+      view.setPointerCapture(event.pointerId);
+    } catch (error) {
+      // Synthetic pointer events from the test hooks have no active pointer to capture.
+    }
+    if (key && self.handlers.onLongPress) {
+      const pressed = key;
+      holdTimer = setTimeout(function () {
+        holdTimer = null;
+        // The finger may have lifted or become a swipe in the meantime.
+        if (pointerId === null || key !== pressed) return;
+        held = self.handlers.onLongPress(pressed) === true;
+      }, LONG_PRESS_MS);
+    }
+  });
+  view.addEventListener("pointermove", function (event) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (holdTimer && (Math.abs(dx) > LONG_PRESS_SLOP || Math.abs(dy) > LONG_PRESS_SLOP)) {
+      clearHold();
+    }
+    if (!dir) {
+      if (Math.abs(dx) < SWIPE_MIN && Math.abs(dy) < SWIPE_MIN) return;
+      const horizontal = Math.abs(dx) > Math.abs(dy);
+      if (surface === "bar" && !horizontal) return; // the bar only slides sideways
+      dir = horizontal ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
+      // A swipe is not a press: a pending hold is dropped, and release will not tap.
+      clearHold();
+      self.beginSlide(surface, dir);
+    }
+    const along = dir === "left" || dir === "right" ? dx : dy;
+    const progress = dir === "left" || dir === "up" ? -along : along;
+    self.moveSlide(progress, Date.now());
+  });
+  const release = function (event, cancelled) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    if (!cancelled) event.preventDefault();
+    reset(cancelled);
+  };
+  view.addEventListener("pointerup", function (event) {
+    release(event, false);
+  });
+  view.addEventListener("pointercancel", function (event) {
+    release(event, true);
+  });
+  view.addEventListener("lostpointercapture", function (event) {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    reset(true);
+  });
+  // Keyboard keys are not focusable controls: a mouse press keeps the entry's focus,
+  // and pointer events already handled the tap. A click with detail 0 is a synthesized
+  // accessibility activation (no pointer events), so it still presses the key.
+  view.addEventListener("mousedown", function (event) {
+    event.preventDefault();
+  });
+  view.addEventListener("click", function (event) {
+    event.preventDefault();
+    // Touch/pen clicks arrive right after our pointerup and were already handled.
+    // A synthesized accessibility activation has no pointer gesture behind it.
+    if (event.detail !== 0 || Date.now() - pointerAt < 500) return;
+    const target = event.target && event.target.closest ? event.target.closest(".woxi-key") : null;
+    if (!self.slide && target && target.woxiKey) self.press(target.woxiKey);
+  });
 };
 
 // transitions
@@ -204,6 +262,9 @@ Keyboard.prototype.beginSlide = function (surface, dir) {
     if (surface === "bar") this.buildBar(target, layer);
     else this.buildPage(target, layer);
     this.viewOf(surface).appendChild(layer);
+    // The incoming layer was built detached (clientWidth 0), so its font fit has to run
+    // again now that it has a width.
+    if (surface === "bar") this.fitBar(layer);
     this.slide.incoming = layer;
   }
   this.viewOf(surface).classList.add("woxi-kb-dragging");
@@ -346,9 +407,8 @@ function Keyboard(handlers) {
   this.shift = SHIFT_OFF;
   this.lastShiftTap = 0;
   this.slide = null; // the transition that is running, or the one being dragged
-  this.suppressClicksUntil = 0; // a swipe/hold must not also press the key under the finger
-  this.watch(this.padView, "pad");
-  this.watch(this.barView, "bar");
+  this.installGestures(this.padView, "pad");
+  this.installGestures(this.barView, "bar");
   this.renderBar();
   this.renderPad();
 }
@@ -371,6 +431,9 @@ Keyboard.prototype.keyClasses = function (key) {
         .join(" ");
   }
   if (key.span) classes += " woxi-key-span-" + key.span;
+  // Back's arrow is an SVG icon (see makeKey). The class belongs to the key state so a
+  // `refreshKeyStates` rewrite does not drop it.
+  if (key.action === "back") classes += " woxi-key-iconbtn";
   const state = this.handlers.keyState ? this.handlers.keyState(key) : "";
   if (state) {
     classes +=
@@ -401,15 +464,33 @@ Keyboard.prototype.refreshKeyStates = function () {
 };
 
 Keyboard.prototype.makeKey = function (key) {
-  const self = this;
   const classes = this.keyClasses(key);
   const btn = el("button", classes);
   // The context bar renders rich labels (the signature highlights the argument the
-  // caret is in). Every other key is plain text. A shift key shows its mode.
-  if (key.html !== undefined) btn.innerHTML = key.html;
-  else if (key.action === "shift") {
+  // caret is in). Every other key is plain text, except Back: its arrow glyph sits on
+  // the baseline of the fallback font and looked low in the button, so it is drawn as a
+  // small centered SVG icon instead. A shift key shows its mode. Chips and the signature
+  // wrap their content in `.woxi-key-fit`, which `fitBar` measures and shrinks.
+  const keyClasses = (key.classes || "").split(" ");
+  const fit = keyClasses.indexOf("chip") >= 0 || keyClasses.indexOf("sig") >= 0;
+  if (key.html !== undefined) {
+    btn.innerHTML = fit ? '<span class="woxi-key-fit">' + key.html + "</span>" : key.html;
+  } else if (key.action === "shift") {
     btn.textContent = this.shift === SHIFT_LOCKED ? SHIFT_GLYPH_LOCKED : SHIFT_GLYPH;
-  } else btn.textContent = labelFor(key, this.shiftApplies());
+  } else if (key.action === "back") {
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  } else {
+    const label = labelFor(key, this.shiftApplies());
+    if (fit) {
+      const span = document.createElement("span");
+      span.className = "woxi-key-fit";
+      span.textContent = label;
+      btn.appendChild(span);
+    } else btn.textContent = label;
+  }
   btn.type = "button";
   if (key.tooltip) btn.title = key.tooltip;
   btn.setAttribute("data-key", key.label);
@@ -417,105 +498,8 @@ Keyboard.prototype.makeKey = function (key) {
     if (this.shift === SHIFT_ONESHOT) btn.className += " woxi-key-on";
     if (this.shift === SHIFT_LOCKED) btn.className += " woxi-key-locked";
   }
-
-  // A key is a way to type into the entry, not a field of its own. See `keepFocus`:
-  // cancelling the press keeps the caret in the entry, and the click still arrives.
-  keepFocus(btn);
-
-  // Holding a key is "more than a tap": a symbol key inserts the call's skeleton, a
-  // suggestion chip wraps the selection. When there is no such second action the hold is
-  // the tap, but it is performed on release: a press that runs while the finger is still
-  // down is followed by the browser's end-of-gesture handling, which takes the focus and
-  // the selection away from the little caret the press just placed.
-  let holdTimer = null;
-  let holdAction = ""; // "" when there is none, "tap" for the release, "fired" when written
-  let holdId = null; // the finger that owns the hold; other fingers are ignored
-  let holdX = 0;
-  let holdY = 0;
-  const cancelHold = function () {
-    if (holdTimer) {
-      clearTimeout(holdTimer);
-      holdTimer = null;
-    }
-  };
-  btn.addEventListener(
-    "touchstart",
-    function (event) {
-      if (event.touches.length !== 1 || !self.handlers.onLongPress) return;
-      const touch = event.touches[0];
-      holdId = touch.identifier;
-      holdX = touch.clientX;
-      holdY = touch.clientY;
-      cancelHold();
-      holdAction = "";
-      holdTimer = setTimeout(function () {
-        holdTimer = null;
-        const fired = self.handlers.onLongPress(key);
-        if (fired) {
-          holdAction = "fired";
-          self.suppressClicksUntil = Date.now() + CLICK_GUARD_MS;
-        } else {
-          // No skeleton was written: the hold is the tap, performed on release so the
-          // caret survives the end of the gesture.
-          holdAction = "tap";
-        }
-      }, LONG_PRESS_MS);
-    },
-    { passive: true }
-  );
-  btn.addEventListener(
-    "touchmove",
-    function (event) {
-      if (!holdTimer || holdId === null) return;
-      const touch = touchById(event.touches, holdId);
-      if (!touch) {
-        cancelHold();
-        return;
-      }
-      if (
-        Math.abs(touch.clientX - holdX) > LONG_PRESS_SLOP ||
-        Math.abs(touch.clientY - holdY) > LONG_PRESS_SLOP
-      ) {
-        cancelHold();
-      }
-    },
-    { passive: true }
-  );
-  btn.addEventListener(
-    "touchend",
-    function (event) {
-      if (holdId !== null && !touchById(event.changedTouches, holdId)) return;
-      cancelHold();
-      const action = holdAction;
-      holdAction = "";
-      holdId = null;
-      if (!action) return;
-      // The gesture is over. Any click it still delivers is the one being replaced (and a
-      // click can arrive much later than the guard set when the hold fired).
-      self.suppressClicksUntil = Date.now() + CLICK_GUARD_MS;
-      if (action === "tap") self.press(key);
-      if (self.handlers.onHoldRelease) self.handlers.onHoldRelease(key);
-    },
-    { passive: true }
-  );
-  btn.addEventListener(
-    "touchcancel",
-    function (event) {
-      if (holdId !== null && !touchById(event.changedTouches, holdId)) return;
-      cancelHold();
-      holdAction = "";
-      holdId = null;
-    },
-    { passive: true }
-  );
-
-  btn.addEventListener("click", function (event) {
-    event.preventDefault();
-    // A drag or a running slide owns the surface. A stray tap (often a second finger)
-    // must not press a key under it.
-    if (Date.now() < self.suppressClicksUntil || self.slide) return;
-    self.press(key);
-  });
+  // Gestures are delegated to the surface and look the KeySpec up here.
+  btn.woxiKey = key;
   return btn;
 };
 
@@ -536,19 +520,56 @@ Keyboard.prototype.buildBar = function (barPage, into) {
   into.className = "woxi-kb-slide woxi-kb-actions";
   into.innerHTML = "";
   into.setAttribute("data-bar", String(barPage + 1));
-  const weighted = keys.some(function (key) {
-    return key.grow !== undefined;
-  });
-  into.style.gridTemplateColumns = weighted
-    ? keys
-        .map(function (key) {
-          return (key.grow === undefined ? 1 : key.grow) + "fr";
-        })
-        .join(" ")
-    : "";
+  // Every column has the same width: each key spans 1 column (or its `span`, as the
+  // signature does), and the page's total span equally divides the row. On the
+  // candidate/options/value rows that means 4, 5 or 6 equal buttons. On the signature
+  // row Eval, warning, progress and Back keep 1/6 each and the signature takes the rest.
+  let columns = 0;
+  for (let i = 0; i < keys.length; i += 1) columns += keys[i].span || 1;
+  into.style.gridTemplateColumns = "repeat(" + columns + ", 1fr)";
   keys.forEach(function (key) {
-    into.appendChild(self.makeKey(key));
+    const node = self.makeKey(key);
+    node.style.gridColumn = "span " + (key.span || 1);
+    into.appendChild(node);
   });
+  this.fitBar(into);
+};
+
+// Shrinks a chip or signature label until it fits its key. The equal-width bar can be as
+// narrow as six buttons on a phone. A long function name is still recognizable as a
+// small outline, whereas a truncated name loses its meaning. Measurement is of the
+// content wrapper's real box, because a button with `text-overflow: ellipsis` reports a
+// rounded scrollWidth even while a fraction of a pixel still clips.
+Keyboard.prototype.fitBar = function (into) {
+  if (!into || !into.isConnected || !into.querySelectorAll) return;
+  const keys = into.querySelectorAll(".woxi-key-chip, .woxi-key-sig");
+  for (let i = 0; i < keys.length; i += 1) {
+    const node = keys[i];
+    const label = node.querySelector(".woxi-key-fit");
+    if (!label) continue;
+    const style = window.getComputedStyle(node);
+    const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const available = node.clientWidth - padding;
+    if (available <= 0) continue;
+    let size = parseFloat(style.fontSize) || 12;
+    const width = label.getBoundingClientRect().width;
+    if (width <= available - 0.5) continue;
+    const signature = node.classList.contains("woxi-key-sig");
+    const min = signature ? 5 : 5.5;
+    // A label's width scales with the font size, so jump to the size that fits (rounded
+    // down to the 0.5 px step) and verify. One layout per overflowing chip instead of
+    // one forced layout for every half-pixel step.
+    let fitted = Math.floor(((available - 0.5) / width) * size * 2) / 2;
+    if (fitted < min) fitted = min;
+    if (fitted < size) {
+      size = fitted;
+      node.style.fontSize = size + "px";
+    }
+    while (size > min && label.getBoundingClientRect().width > available - 0.5) {
+      size -= 0.5;
+      node.style.fontSize = size + "px";
+    }
+  }
 };
 
 // Replaces the context page. It is rebuilt on every keystroke. When it is the page on
@@ -564,6 +585,24 @@ Keyboard.prototype.setBarKeys = function (keys) {
     return;
   }
   if (this.barPage === CONTEXT_PAGE) this.renderBar();
+};
+
+// Typing, focusing another entry, or performing an action from the cell/text pages
+// returns the bar to the context page: the action rows are one-shot commands, and the
+// context row is where typing feedback (signature, completion, warnings) lives.
+// Without this, Insert or Undo followed by typing leaves the bar on page 2/3 and the
+// assist row invisible until the user swipes back.
+Keyboard.prototype.showContextPage = function () {
+  if (this.barPage === CONTEXT_PAGE) return;
+  this.barPage = CONTEXT_PAGE;
+  if (this.slide && this.slide.surface === "bar") {
+    this.finishSlide();
+    this.renderBar();
+  } else if (this.slide) {
+    this.slide.barDirty = true;
+  } else {
+    this.renderBar();
+  }
 };
 
 Keyboard.prototype.renderPad = function () {

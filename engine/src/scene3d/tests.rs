@@ -283,7 +283,7 @@ fn a_spherical_z_only_range_is_a_scene() {
 }
 
 #[test]
-fn every_line_endpoint_carries_a_colour() {
+fn every_line_endpoint_carries_a_color() {
     let json = scene(
         "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
     )
@@ -511,11 +511,11 @@ fn a_malformed_line_makes_the_scene_static() {
 }
 
 #[test]
-fn a_vertex_colour_complex_option_is_not_silently_dropped() {
+fn a_vertex_color_complex_option_is_not_silently_dropped() {
     let complex = woxi::syntax::string_to_expr(
         "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Polygon[{1,2,3}]}, VertexColors -> {{1,0,0},{0,1,0},{0,0,1}}]",
     )
-    .expect("vertex colour complex");
+    .expect("vertex color complex");
     let mut extract = super::Extract::new(false);
     assert!(!extract.walk(&complex));
 }

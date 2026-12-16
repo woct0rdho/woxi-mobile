@@ -36,7 +36,7 @@ test("the default camera basis is orthonormal and looks toward the viewer", () =
   assert.ok(Math.abs(dot(basis.up, basis.toward)) < 1e-12);
 });
 
-test("a point at the camera centre projects to zero, and depth is positive toward the viewer", () => {
+test("a point at the camera center projects to zero, and depth is positive toward the viewer", () => {
   const camera = { az: -1.07, el: 0.63, dist: 6.767569726275452, perspective: true };
   const origin = projectPoint([0, 0, 0], camera, 1, 1);
   assert.equal(origin.x, 0);
@@ -167,7 +167,7 @@ test("the card is as wide as the box's rotation envelope", () => {
   assert.ok(Math.abs(envelopeAspect({ x: 0.2, y: 2 }) - 1 / 1.2) < 1e-12);
 });
 
-test("the fit uses one side's room on both, because the box stays centred", () => {
+test("the fit uses one side's room on both, because the box stays centered", () => {
   const pads = { left: 20, right: 2, top: 1, bottom: 16 };
   const [halfX, halfY] = [1.479, 1.287];
   const card = { width: 347, height: 260 };

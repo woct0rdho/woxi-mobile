@@ -3,7 +3,7 @@
 // then rebuilds only the local tick geometry - there is no engine request on the gesture
 // path - so a 3D plot reaches the display rate even when its source samples were expensive.
 //
-// The geometry (data-space vertices, triangle indices, face colours, line segments), the
+// The geometry (data-space vertices, triangle indices, face colors, line segments), the
 // initial view, sampled coverage and card size come from the engine's `plot3d` item. See
 // docs/plot3d.md.
 

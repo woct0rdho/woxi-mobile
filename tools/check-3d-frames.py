@@ -4,14 +4,14 @@ A rotation, pan or zoom is only smooth if every frame moves the picture by about
 small amount. This crops the plot card on every frame of the video, and measures how much
 each frame differs from the one before (the mean absolute pixel difference inside the card,
 and the count of pixels that changed). A frame that is identical to its predecessor while its
-neighbours move is a stall. A frame whose change is far larger than its neighbours' is a jump.
+neighbors move is a stall. A frame whose change is far larger than its neighbors' is a jump.
 The card's background box is measured too, so a card that moved or resized during the gesture
 is reported: the card must stay fixed.
 
 Usage: python tools/check-3d-frames.py <video> --card x0,y0,x1,y1 [--from S] [--to S]
        [--stall N] [--jump R] [--montage PATH]
 `--card` is in video pixels. `--stall N` flags a frame whose changed-pixel count is below N
-while both neighbours are above 4N (default 40). `--jump R` flags a frame whose change is more
+while both neighbors are above 4N (default 40). `--jump R` flags a frame whose change is more
 than R times the median of the moving frames (default 4).
 """
 
@@ -56,7 +56,7 @@ def extract_frames(video, out_dir, start=None, end=None):
 def card_box(crop, background, tolerance=6):
     """The box the card's background fills inside the crop. The crop is the card itself
     (give or take a few pixels), so this is the extent of the rows and columns that are
-    mostly the card's colour. The plot ink in the middle does not matter."""
+    mostly the card's color. The plot ink in the middle does not matter."""
     width, height = crop.size
     pixels = crop.load()
 
@@ -202,7 +202,7 @@ def main():
     jumps = []
     # The emulator's recorder repeats a frame when it captures nothing new (a frame with
     # no change at all, mean ~ 0): that is the recorder, not the plot. A stall is a frame
-    # that changed far less than its neighbours while they moved.
+    # that changed far less than its neighbors while they moved.
     repeats = []
     for i in range(1, len(rows) - 1):
         _, mean, changed, _, _ = rows[i]
@@ -226,7 +226,7 @@ def main():
         if index in repeats:
             flag += "  (recorder repeat)"
         print(f"{index:>6} {mean:7.3f} {changed:>8}  {box}  {gray}{flag}")
-    print(f"stalls (still while both neighbours move): {len(stalls)} {stalls[:12]}")
+    print(f"stalls (still while both neighbors move): {len(stalls)} {stalls[:12]}")
     print(f"jumps (>{args.jump}x median change): {len(jumps)} {jumps[:12]}")
     print(f"recorder repeats (identical frame): {len(repeats)}")
 

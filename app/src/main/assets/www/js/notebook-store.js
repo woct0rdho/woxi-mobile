@@ -449,7 +449,7 @@ export function loadNotebookFromText(text, fileName, options = {}) {
   focusEntry(state.entries[0]);
   if (notebook.skippedCells) {
     log("opened " + name + ": skipped " + notebook.skippedCells + " non-code cell(s)");
-    toast("Opened " + name + "; non-code cells were skipped");
+    toast("Opened " + name + ". Non-code cells were skipped");
   } else {
     toast("Opened " + name);
   }

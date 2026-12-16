@@ -8,7 +8,6 @@ import {
   clearActive,
   duplicateActive,
   formatNotebook,
-  gatherTemplates,
   goToDefinition,
   handleKeyAction,
   handleKeyLongPress,
@@ -359,6 +358,7 @@ function closeTopPanel() {
 function wireEntryHooks() {
   setHooks({
     onActive: function () {
+      if (runtime.keyboard) runtime.keyboard.showContextPage();
       refreshAssist();
       refreshBarState();
     },
@@ -368,6 +368,9 @@ function wireEntryHooks() {
       liftEntry(entry);
     },
     onInput: function () {
+      // Hardware typing is a text edit too: the context row is where typing feedback
+      // (signature, completion) lives, so a swipe to the cell/text page does not stick.
+      if (runtime.keyboard) runtime.keyboard.showContextPage();
       persist();
       refreshAssist();
     },
@@ -397,8 +400,14 @@ function wireEntryHooks() {
       setTimeout(refreshAssist, 0);
     },
     onSubmit: submitActive,
-    onUndo: undoEntry,
-    onRedo: redoEntry,
+    onUndo: function () {
+      if (runtime.keyboard) runtime.keyboard.showContextPage();
+      undoEntry();
+    },
+    onRedo: function () {
+      if (runtime.keyboard) runtime.keyboard.showContextPage();
+      redoEntry();
+    },
     attachPlots: attachPlots,
     onManipulate: function () {
       persist();
@@ -438,6 +447,25 @@ async function boot() {
       }
     }
   });
+  // The editor keeps the Android soft keyboard hidden. Only sheet text fields (the
+  // notebook name in Rename) ask for it. Focus events tell the shell which one has the
+  // focus, and running via the IME must never leave Gboard open over the in-app pad.
+  nativeCall("setImeAllowed", false);
+  document.addEventListener("focusin", function (event) {
+    const target = event.target;
+    if (target instanceof Element && target.classList.contains("woxi-sheet-input")) {
+      nativeCall("setImeAllowed", true);
+    }
+  });
+  document.addEventListener("focusout", function (event) {
+    const target = event.target;
+    if (target instanceof Element && target.classList.contains("woxi-sheet-input")) {
+      nativeCall("setImeAllowed", false);
+    }
+  });
+  window.addEventListener("pagehide", function () {
+    nativeCall("setImeAllowed", false);
+  });
   // The hardware keyboard's Escape is this app's Back: close the sheet on top.
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape") return;
@@ -457,6 +485,7 @@ async function boot() {
 
   runtime.keyboard = new WoxiKeyboard.Keyboard({
     onInsert: function (text, caret, key) {
+      if (runtime.keyboard) runtime.keyboard.showContextPage();
       insertText(text, caret, key);
     },
     onAction: handleKeyAction,
@@ -485,7 +514,6 @@ async function boot() {
     setCaret: setCaret,
     select: selectRange,
     evaluate: runTemplate,
-    templates: gatherTemplates,
     gotoDefinition: jumpToDefinition,
     entryId: function () {
       const entry = activeEntry();

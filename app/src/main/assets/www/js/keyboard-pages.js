@@ -1,4 +1,4 @@
-// The keyboard's page data: every key on every page, the example templates, and the swipe
+// The keyboard's page data: every key on every page and the swipe
 // graph between pages. Nothing here needs the DOM. `keyboard.js` renders and gestures it.
 
 /**
@@ -28,7 +28,12 @@ const PAGES = {
       { label: "*^", insert: "*^", tooltip: "Scientific notation: 1.5*^3" },
       { label: "Limit", call: true, classes: "fn", tooltip: "Limit[...]" },
       { label: "Log10", call: true, classes: "fn", tooltip: "Log10[...]" },
-      { label: "EulerGamma", insert: "EulerGamma", tooltip: "Euler-Mascheroni constant" },
+      {
+        label: "EulerGamma",
+        insert: "EulerGamma",
+        classes: "xs",
+        tooltip: "Euler-Mascheroni constant",
+      },
       {
         label: "Manipulate",
         call: true,
@@ -277,131 +282,6 @@ const PAGES = {
   },
 };
 
-// Ready-made examples, one tap each. The keys insert the call and let the assist
-// bar name its arguments, and this list backs the sheet's Examples tab.
-/**
- * @type {import('./types.js').KeySpec[]}
- */
-const EXAMPLES = [
-  { label: "Plot", insert: "Plot[Sin[x], {x, -2 Pi, 2 Pi}]", tooltip: "Function plot" },
-  { label: "ListPlot", insert: "ListPlot[{1, 4, 9, 16, 25}]", tooltip: "Scatter plot of data" },
-  {
-    label: "ContourPlot",
-    insert: "ContourPlot[x^2 + y^2 == 4, {x, -3, 3}, {y, -3, 3}]",
-    tooltip: "Implicit graph: the zero contour of the equation",
-  },
-  {
-    label: "ParametricPlot",
-    insert: "ParametricPlot[{Cos[3 t], Sin[2 t]}, {t, 0, 2 Pi}]",
-    tooltip: "Parametric curve",
-  },
-  {
-    label: "ListLinePlot",
-    insert: "ListLinePlot[{3, 1, 4, 1, 5, 9, 2, 6}]",
-    tooltip: "Line graph",
-  },
-  {
-    label: "DensityPlot",
-    insert: "DensityPlot[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
-    tooltip: "Colored contour plot",
-  },
-  { label: "PolarPlot", insert: "PolarPlot[1 + Cos[3 t], {t, 0, 2 Pi}]", tooltip: "Polar plot" },
-  {
-    label: "BoxWhiskerChart",
-    insert: "BoxWhiskerChart[RandomReal[NormalDistribution[0, 1], 200]]",
-    tooltip: "Box plot",
-  },
-  {
-    label: "ArrayPlot",
-    insert: "ArrayPlot[Table[Mod[i + j, 3], {i, 16}, {j, 16}]]",
-    tooltip: "Matrix drawn as an image",
-  },
-  {
-    label: "VectorPlot",
-    insert: "VectorPlot[{y, -x}, {x, -3, 3}, {y, -3, 3}]",
-    tooltip: "Vector field",
-  },
-  {
-    label: "Histogram",
-    insert: "Histogram[RandomReal[NormalDistribution[0, 1], 300]]",
-    tooltip: "Histogram of data",
-  },
-  {
-    label: "Fit",
-    insert:
-      "data = {{1, 2}, {2, 5}, {3, 7}, {4, 9}}; Show[ListPlot[data], Plot[Fit[data, {1, x}, x], {x, 1, 4}]]",
-    tooltip: "Regression: fit the data",
-  },
-  {
-    label: "Plot3D",
-    insert: "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
-    tooltip: "Surface of a function",
-  },
-  {
-    label: "ListPlot3D",
-    insert: "ListPlot3D[Table[Sin[i/2] Cos[j/2], {i, 12}, {j, 12}]]",
-    tooltip: "Surface from a table of heights",
-  },
-  {
-    label: "RegionPlot",
-    insert: "RegionPlot[x^2 + y^2 < 1, {x, -1.5, 1.5}, {y, -1.5, 1.5}]",
-    tooltip: "Implicit region",
-  },
-  {
-    label: "ParametricPlot3D",
-    insert: "ParametricPlot3D[{Cos[t], Sin[t], t}, {t, 0, 4 Pi}]",
-    tooltip: "Parametric curve in 3D",
-  },
-  {
-    label: "ListLinePlot3D",
-    insert: "ListLinePlot3D[Table[{n, n^2, Sin[n]}, {n, 10}]]",
-    tooltip: "Line through points in 3D",
-  },
-  {
-    label: "RegionPlot3D",
-    insert: "RegionPlot3D[x^2 + y^2 + z^2 < 1, {x, -1.5, 1.5}, {y, -1.5, 1.5}, {z, -1.5, 1.5}]",
-    tooltip: "Implicit region in 3D",
-  },
-  {
-    label: "SphericalPlot3D",
-    insert: "SphericalPlot3D[1 + 0.4 Sin[4 u] Cos[4 v], {u, 0, Pi}, {v, 0, 2 Pi}]",
-    tooltip: "Spherical coordinates",
-  },
-  {
-    label: "ComplexPlot",
-    insert: "ComplexPlot[Sin[z], {z, -3 - 3 I, 3 + 3 I}]",
-    tooltip: "Complex plane",
-  },
-  {
-    label: "DiscretePlot3D",
-    insert: "DiscretePlot3D[Sin[x] Cos[y], {x, 0, 10}, {y, 0, 10}]",
-    tooltip: "Values on a lattice",
-  },
-  {
-    label: "VectorPlot3D",
-    insert: "VectorPlot3D[{y, -x, z}, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}]",
-    tooltip: "Vector field in 3D",
-  },
-  {
-    label: "ComplexPlot3D",
-    insert: "ComplexPlot3D[Sin[z], {z, -2 - 2 I, 2 + 2 I}]",
-    tooltip: "Modulus of a complex function",
-  },
-  {
-    label: "RevolutionPlot3D",
-    insert: "RevolutionPlot3D[Sqrt[x], {x, 0, 4}]",
-    tooltip: "Surface of revolution",
-  },
-  { label: "Table", insert: "Table[i^2, {i, 10}]", tooltip: "A list of values" },
-  { label: "Integrate", insert: "Integrate[Sin[x]^2, x]", tooltip: "Symbolic integral" },
-  { label: "Solve", insert: "Solve[x^2 - 5 x + 6 == 0, x]", tooltip: "Roots of an equation" },
-  {
-    label: "Manipulate",
-    insert: "Manipulate[Plot[Sin[a x], {x, 0, 2 Pi}], {a, 1, 5}]",
-    tooltip: "Slider-driven plot",
-  },
-];
-
 // Navigation is a graph of pages plus one remembered step. A swipe moves from the
 // current page in that direction:
 //
@@ -437,14 +317,12 @@ const EVAL_KEY = {
   label: "Eval",
   action: "enter",
   classes: "ok",
-  grow: 1.2,
   tooltip: "Evaluate this entry",
 };
 const BACK_KEY = {
   label: "\u2190",
   action: "back",
   classes: "danger",
-  grow: 0.9,
   tooltip: "Backspace",
 };
 
@@ -459,14 +337,12 @@ const BARS = [
       label: "Plot",
       call: true,
       classes: "fn",
-      grow: 1.2,
       tooltip: "Plot[...] - hold for a skeleton",
     },
     {
       label: "Solve",
       call: true,
       classes: "fn",
-      grow: 1.2,
       tooltip: "Solve[...] - hold for a skeleton",
     },
     BACK_KEY,
@@ -487,4 +363,4 @@ const BARS = [
   ],
 ];
 
-export { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY, EXAMPLES, NEXT, OPPOSITE, PAGES };
+export { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY, NEXT, OPPOSITE, PAGES };

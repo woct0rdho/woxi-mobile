@@ -258,7 +258,7 @@ impl Extract {
                 // The surface structures carry default specularity and line
                 // thickness directives. The client uses a fixed two-sided
                 // light and fixed line widths, so these defaults are known
-                // approximations rather than additional colours to carry.
+                // approximations rather than additional colors to carry.
                 "Specularity" | "AbsoluteThickness" => true,
                 // These directives change what the picture looks like and
                 // have no representation in the scene payload. Refuse the
@@ -667,7 +667,7 @@ fn bytes_rgba(values: &[[u8; 4]]) -> Vec<u8> {
 
 /// The heads whose `Graphics3D` structure this scene understands. A wrapped picture
 /// (`Show`, `Module`, `Manipulate`) is deliberately left to the SVG renderer: without
-/// its direct call the option policy cannot tell which options the head honoured.
+/// its direct call the option policy cannot tell which options the head honored.
 pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
     let call = call_of(statement)?;
     let (head, source_options) = call_options(&call)?;

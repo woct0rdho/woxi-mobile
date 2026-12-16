@@ -1,10 +1,14 @@
 package com.woctordho.woximobile
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -22,6 +26,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
 
 // Single-activity WebView shell.
 //
@@ -50,6 +56,29 @@ class MainActivity : ComponentActivity() {
     // Test actions wait in this queue until the page says it is ready (see handleTestIntent).
     private val pendingTestActions = ArrayDeque<Pair<String, String>>()
     private var testReady = false
+
+    // The notebook editor brings its own keyboard. Keep the Android soft keyboard out of
+    // the main UI: a custom WebView refuses input connections while this is false, which
+    // also stops a hardware/IME key injection from opening Gboard over the in-app pad.
+    // Sheet text fields (rename) call `setImeAllowed(true)` through the bridge.
+    @Volatile
+    private var imeAllowed = false
+
+    internal fun setImeAllowed(enabled: Boolean) {
+        if (imeAllowed == enabled) return
+        imeAllowed = enabled
+        runOnUiThread {
+            if (!::webView.isInitialized) return@runOnUiThread
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            ignoreFailure { imm.restartInput(webView) }
+            if (enabled) {
+                // 0 is the modern replacement for the deprecated SHOW_IMPLICIT flag.
+                ignoreFailure { imm.showSoftInput(webView, 0) }
+            } else {
+                ignoreFailure { imm.hideSoftInputFromWindow(webView.windowToken, 0) }
+            }
+        }
+    }
 
     // Current system-bar and IME insets in pixels. The web layer reads these via the bridge.
     var insetTopPx = 0
@@ -147,7 +176,13 @@ class MainActivity : ComponentActivity() {
         // A WebView ignores View padding when it renders its content, so the
         // system-bar insets are applied to a plain container view instead.
         val root = FrameLayout(this)
-        val wv = WebView(this)
+        val wv =
+            object : WebView(this@MainActivity) {
+                override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+                    if (!imeAllowed) return null
+                    return super.onCreateInputConnection(outAttrs)
+                }
+            }
         root.addView(
             wv,
             FrameLayout.LayoutParams(
@@ -167,6 +202,10 @@ class MainActivity : ComponentActivity() {
             setSupportZoom(false)
             mediaPlaybackRequiresUserGesture = false
             textZoom = 100
+            // The action bar shrinks long chip labels below the platform's default 8 px
+            // minimum. Without this the label stops shrinking there and clips.
+            minimumFontSize = 1
+            minimumLogicalFontSize = 1
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
@@ -183,7 +222,46 @@ class MainActivity : ComponentActivity() {
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,
-                ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+                ): WebResourceResponse? {
+                    val url = request.url
+                    // Automation builds can serve hot-reloaded web assets pushed to
+                    // files/hot/www by `tools/push-web.py`: JS/CSS layout edits need no
+                    // APK rebuild, reinstall or app restart, so the WebView renderer is
+                    // never cycled just to see a style change.
+                    if (BuildConfig.AUTOMATION && url.host == "woxi.local") {
+                        val path = url.path ?: ""
+                        val prefix = "/assets/www/"
+                        if (path.startsWith(prefix)) {
+                            val relative = path.removePrefix(prefix)
+                            if (!relative.contains("..")) {
+                                val hot = File(filesDir, "hot/www/$relative")
+                                if (hot.isFile) {
+                                    Log.w(TAG, "hot web: $relative")
+                                    val mime =
+                                        when {
+                                            relative.endsWith(".js") -> "text/javascript"
+                                            relative.endsWith(".css") -> "text/css"
+                                            relative.endsWith(".html") -> "text/html"
+                                            relative.endsWith(".ttf") -> "font/ttf"
+                                            relative.endsWith(".png") -> "image/png"
+                                            else -> "application/octet-stream"
+                                        }
+                                    val response =
+                                        WebResourceResponse(mime, "utf-8", FileInputStream(hot))
+                                    response.responseHeaders = mapOf("Cache-Control" to "no-store")
+                                    return response
+                                }
+                            }
+                        }
+                    }
+                    val response = assetLoader.shouldInterceptRequest(url) ?: return null
+                    // A reinstall over the existing app can leave WebView reusing an old
+                    // CSS/JS module by URL. No-store keeps the APK's own assets fresh too.
+                    response.responseHeaders =
+                        (response.responseHeaders ?: emptyMap()) +
+                            mapOf("Cache-Control" to "no-store, no-cache, must-revalidate")
+                    return response
+                }
 
                 override fun onPageStarted(
                     view: WebView,
@@ -303,7 +381,7 @@ class MainActivity : ComponentActivity() {
 
     // Replaces a dead WebView (see [WebViewClient.onRenderProcessGone]).
     private fun recreateWebView() {
-        runCatching {
+        ignoreFailure {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }
@@ -373,10 +451,10 @@ class MainActivity : ComponentActivity() {
     fun applyTheme(theme: String) {
         val dark = theme != "light"
         val background = if (dark) 0xFF1E1E1E.toInt() else 0xFFECECEC.toInt()
-        runCatching { container.setBackgroundColor(background) }
-        runCatching { window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(background)) }
+        ignoreFailure { container.setBackgroundColor(background) }
+        ignoreFailure { window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(background)) }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        runCatching {
+        ignoreFailure {
             controller.isAppearanceLightStatusBars = !dark
             controller.isAppearanceLightNavigationBars = !dark
         }

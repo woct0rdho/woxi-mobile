@@ -86,6 +86,13 @@ class NativeBridge(
         activity.onTestPageReady()
     }
 
+    // Sheet text fields (rename notebook) are the one place the main UI allows the
+    // Android soft keyboard. Everything else types with the in-app keyboard.
+    @JavascriptInterface
+    fun setImeAllowed(enabled: Boolean) {
+        activity.setImeAllowed(enabled)
+    }
+
     // A renderer restart creates a new page. It becomes the only page allowed to submit
     // mutations. Late calls from the previous page are rejected.
     @JavascriptInterface
@@ -321,9 +328,9 @@ class NativeBridge(
         val view = webView ?: return
         val argList = args.joinToString(",") { JSONObject.quote(it) }
         val script = "window.WoxiNativeCallbacks && window.WoxiNativeCallbacks.$function($argList);"
-        runCatching {
+        ignoreFailure {
             view.post {
-                runCatching { view.evaluateJavascript(script, null) }
+                ignoreFailure { view.evaluateJavascript(script, null) }
             }
         }
     }

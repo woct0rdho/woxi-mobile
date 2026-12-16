@@ -136,7 +136,7 @@ test("a 3D theme sets the card background", () => {
   assert.match(html, /--woxi-plot3d-bg: #1a1a1a/);
 });
 
-test("a 3D theme background is only emitted as a hex colour", () => {
+test("a 3D theme background is only emitted as a hex color", () => {
   const plot3d = scene3d({
     theme: { background: "red; background:url(x)", axis: [153, 153, 153], label: [153, 153, 153] },
   });

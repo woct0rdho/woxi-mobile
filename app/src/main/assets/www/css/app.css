@@ -70,7 +70,7 @@
   --woxi-error-ink: #ffb3ad;
   --woxi-overlay: rgba(0, 0, 0, 0.55);
   --woxi-toast-bg: #101010;
-  --woxi-key-h: 40px;
+  --woxi-key-h: 44px;
   --woxi-inset-bottom: 0px;
   --woxi-inset-top: 0px;
 }
@@ -434,8 +434,12 @@ html, body {
   border-top: 1px solid var(--woxi-border);
   /* Extends behind the navigation bar. Keys stay above it. */
   padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--woxi-inset-bottom, 0px));
+  /* The keys handle pointer events themselves: no browser panning, pinch-zoom or
+     double-tap zoom while a drag becomes a page slide. */
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /*
@@ -445,7 +449,7 @@ html, body {
  */
 #woxi-kb-pad-view, #woxi-kb-bar-view { position: relative; overflow: hidden; }
 #woxi-kb-pad-view { height: calc(4 * var(--woxi-key-h) + 3 * 4px + 12px); }
-#woxi-kb-bar-view { height: 47px; }
+#woxi-kb-bar-view { height: 51px; }
 .woxi-kb-slide {
   position: absolute;
   inset: 0;
@@ -500,6 +504,10 @@ html, body {
  */
 .woxi-key.woxi-key-on { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); }
 .woxi-key.woxi-key-locked { background: var(--woxi-accent); color: var(--woxi-on-accent-strong); }
+/* The Back key draws its arrow as an SVG (the U+2190 glyph sat low in the fallback
+   font). Flex centering keeps the icon geometrically centered in the button. */
+.woxi-key.woxi-key-iconbtn { display: inline-flex; align-items: center; justify-content: center; }
+.woxi-key.woxi-key-iconbtn svg { display: block; width: 18px; height: 18px; }
 
 /* Narrower keys need a smaller face to keep every label on one line. */
 .woxi-kb-keys[data-cols="3"] .woxi-key { font-size: 12.5px; }
@@ -512,18 +520,22 @@ html, body {
 .woxi-key.woxi-key-xs { font-size: 10.5px; }
 .woxi-kb-keys[data-cols="6"] .woxi-key.woxi-key-xs { font-size: 10px; }
 
-/* Action bar: always the same four equal buttons, one row high. */
+/* Action bar: always one row high. Every button has the same width: the page's key
+   count equally divides the row (4, 5 or 6 buttons on the context page). Long chip and
+   signature labels shrink their font in `fitBar` instead of changing column widths. */
 .woxi-kb-actions {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  grid-auto-rows: 42px;
+  grid-auto-rows: 46px;
   gap: 4px;
   padding: 5px 5px 0 5px;
 }
-.woxi-kb-actions .woxi-key { height: 42px; }
+.woxi-kb-actions .woxi-key { height: 46px; }
 .woxi-kb-actions .woxi-key-fn { font-size: 14px; }
 .woxi-kb-actions[data-bar="2"] .woxi-key { font-size: 13px; }
 .woxi-kb-actions[data-bar="3"] .woxi-key { font-size: 14px; }
+.woxi-kb-actions .woxi-key-chip { font-size: 12px; }
+.woxi-kb-actions .woxi-key-sig { font-size: 11.5px; }
 
 /* overlay / sheet */
 
@@ -643,11 +655,19 @@ html, body {
 /* typing help: the context bar and its sheet */
 
 /* Chips on the context bar: a name that can be accepted with one tap. */
-.woxi-key.woxi-key-chip { color: var(--woxi-accent); font-size: 12.5px; }
+.woxi-key.woxi-key-chip { color: var(--woxi-accent); font-size: 12px; }
+/* Chips and the signature are flex-centered and wrap their content so fitBar can shrink
+   the label without changing the equal-width button. */
+.woxi-key.woxi-key-chip,
 .woxi-key.woxi-key-sig {
-  text-align: left;
-  padding: 0 8px;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.woxi-key-fit { display: inline-block; white-space: nowrap; line-height: 1.2; }
+.woxi-key.woxi-key-sig {
+  padding: 0 4px;
+  font-size: 11.5px;
   color: var(--woxi-text-dim);
 }
 .woxi-sig { color: var(--woxi-text-dim); }
@@ -706,7 +726,7 @@ html, body {
   flex: 1 1 auto;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 4px 6px 10px 6px;
+  padding: 4px 8px 10px 8px;
 }
 .woxi-assist-row {
   display: flex;
@@ -714,7 +734,7 @@ html, body {
   gap: 8px;
   width: 100%;
   min-height: 44px;
-  padding: 10px 8px;
+  padding: 10px 6px;
   background: transparent;
   border: none;
   border-radius: 8px;
@@ -724,6 +744,7 @@ html, body {
 }
 .woxi-assist-row:active { background: var(--woxi-surface-2); }
 .woxi-assist-name { flex: 0 0 auto; font-family: monospace; font-size: 14px; }
+.woxi-assist-example-code { flex: 1 1 auto; min-width: 0; font-family: monospace; font-size: 13px; color: var(--woxi-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .woxi-assist-desc {
   flex: 1 1 auto;
   min-width: 0;
@@ -734,12 +755,56 @@ html, body {
   white-space: nowrap;
 }
 .woxi-assist-meta { flex: 0 0 auto; color: var(--woxi-text-dim); font-size: 11px; }
-.woxi-assist-empty { color: var(--woxi-text-dim); font-size: 13px; padding: 14px 10px; }
-.woxi-assist-about { padding: 6px 8px 10px 8px; }
-.woxi-assist-about-name { font-family: monospace; font-size: 17px; margin-bottom: 6px; }
-.woxi-assist-about-line { font-size: 13px; line-height: 1.5; margin: 3px 0; }
+.woxi-assist-empty { color: var(--woxi-text-dim); font-size: 13px; padding: 14px 6px; }
+.woxi-assist-about { padding: 6px 0 10px 0; }
+.woxi-assist-about-name { font-family: monospace; font-size: 17px; margin-bottom: 6px; padding: 0 6px; }
+.woxi-assist-about-line { font-size: 13px; line-height: 1.5; margin: 3px 0; padding: 0 6px; }
+/* Read-only Woxi documentation body in the About card. */
+.woxi-assist-doc-heading { margin: 12px 6px 4px; color: var(--woxi-text); font-family: var(--woxi-prose); line-height: 1.35; }
+.woxi-assist-doc-h2 { margin: 12px 0 4px; padding: 9px 6px 0 6px; border-top: 1px solid var(--woxi-border); font-size: 12.5px; font-weight: 700; }
+.woxi-assist-doc-h3 { font-size: 13px; font-weight: 700; }
+.woxi-assist-doc-h4 { font-size: 12.5px; font-weight: 600; color: var(--woxi-text-dim); }
+.woxi-assist-doc-p { margin: 4px 6px; font-size: 13px; line-height: 1.5; }
+.woxi-assist-doc-list { margin: 4px 6px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.woxi-assist-doc-list li { margin: 2px 0; }
+.woxi-assist-doc-inline { background: var(--woxi-surface-2); border-radius: 4px; font-family: monospace; font-size: 12px; padding: 1px 4px; }
+.woxi-assist-doc-h3 .woxi-assist-doc-inline { background: transparent; color: var(--woxi-text); font-size: 13px; padding: 0; }
+.woxi-assist-doc-example { background: var(--woxi-surface-2); border-radius: 6px; margin: 4px 0; padding: 6px 6px; }
+.woxi-assist-doc-input { font-family: monospace; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; }
+.woxi-assist-doc-output { color: var(--woxi-text-dim); font-family: monospace; font-size: 12px; line-height: 1.4; margin-top: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.woxi-assist-doc-code { background: var(--woxi-surface-2); border-radius: 6px; font-family: monospace; font-size: 12px; line-height: 1.4; margin: 4px 0; overflow-wrap: anywhere; padding: 6px 6px; white-space: pre-wrap; }
+.woxi-assist-call-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.woxi-assist-call-head .woxi-assist-about-name { margin-bottom: 0; font-size: 19px; line-height: 1.25; }
+.woxi-assist-call-pos {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--woxi-surface-2);
+  color: var(--woxi-text-dim);
+  font-family: var(--woxi-prose);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+/* Section titles sit on a divider and share the rows' text indent. */
+.woxi-assist-section {
+  margin: 8px 0 2px;
+  padding: 8px 6px 0 6px;
+  border-top: 1px solid var(--woxi-border);
+  color: var(--woxi-text-dim);
+  font-family: var(--woxi-prose);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.075em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+.woxi-assist-forms { display: flex; flex-direction: column; }
+.woxi-assist-formrow { align-items: center; }
+.woxi-assist-formrow .woxi-assist-name { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.woxi-assist-form-check { flex: 0 0 auto; width: 1em; text-align: right; color: var(--woxi-accent); font-size: 13px; }
+.woxi-assist-formrow-on { background: var(--woxi-surface-2); }
 .woxi-assist-warn { color: var(--woxi-warning); }
-.woxi-assist-doc { color: var(--woxi-accent); font-size: 12px; word-break: break-all; }
 /* typing help: status badges, the call card and the issue list */
 
 .woxi-key.woxi-key-warn { color: var(--woxi-warning); }
@@ -752,15 +817,32 @@ html, body {
 
 .woxi-assist-slot {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 10px 8px 2px 8px;
+  min-height: 34px;
+  padding: 8px 6px;
+  border-radius: 8px;
 }
-.woxi-assist-slot-on { background: var(--woxi-surface-2); border-radius: 8px; }
-.woxi-assist-slot-name { font-family: monospace; font-size: 14px; }
-.woxi-assist-slot-role { color: var(--woxi-text-dim); font-size: 11.5px; }
+.woxi-assist-slot-on { background: var(--woxi-surface-2); }
+.woxi-assist-slot-name { font-family: monospace; font-size: 14px; line-height: 1.2; }
+.woxi-assist-slot-role {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--woxi-surface-2);
+  color: var(--woxi-text-dim);
+  font-family: var(--woxi-prose);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.woxi-assist-slot-on .woxi-assist-slot-role { background: var(--woxi-surface-3); }
 
-.woxi-assist-examples { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 8px 8px; }
+.woxi-assist-slotgroup + .woxi-assist-slotgroup { margin-top: 4px; }
+.woxi-assist-examples { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px 6px 4px 6px; }
 .woxi-assist-chip {
   background: var(--woxi-surface-3);
   border: none;
@@ -774,31 +856,33 @@ html, body {
 }
 .woxi-assist-chip:active { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); }
 
-.woxi-assist-actions { padding: 4px 8px 10px 8px; }
+.woxi-assist-actions { display: flex; padding: 4px 6px 2px 6px; }
+.woxi-assist-forms + .woxi-assist-actions { margin-top: 4px; }
 .woxi-assist-action {
-  background: var(--woxi-accent-dim);
-  border: none;
-  border-radius: 8px;
-  color: var(--woxi-on-accent);
+  background: var(--woxi-surface-2);
+  border: 1px solid var(--woxi-border);
+  border-radius: 999px;
+  color: var(--woxi-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 9px 14px;
+  min-height: 34px;
+  padding: 6px 14px;
 }
-.woxi-assist-action:active { background: var(--woxi-accent); color: var(--woxi-on-accent-strong); }
+.woxi-assist-action:active { background: var(--woxi-accent-dim); border-color: var(--woxi-accent-dim); color: var(--woxi-on-accent); }
 
 .woxi-assist-issue {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 8px;
+  padding: 10px 6px;
   min-height: 44px;
 }
 .woxi-assist-issue-dot {
   flex: 0 0 auto;
   width: 9px;
   height: 9px;
-  margin-top: 6px;
+  margin-top: 4px;
   border-radius: 50%;
   background: var(--woxi-text-dim);
 }
@@ -812,4 +896,7 @@ html, body {
   text-overflow: clip;
   line-height: 1.4;
 }
+.woxi-assist-issue-link { cursor: pointer; }
+.woxi-assist-issue-link:active { background: var(--woxi-surface-2); border-radius: 8px; }
 .woxi-assist-issue .woxi-assist-chip { flex: 0 0 auto; align-self: center; }
+.woxi-assist-issue-code { background: var(--woxi-surface-2); border-radius: 4px; font-family: monospace; font-size: 12px; padding: 1px 4px; }

@@ -13,7 +13,7 @@ pub(super) struct Run {
 }
 
 pub(super) struct Zone {
-    pub(super) centre: Point,
+    pub(super) center: Point,
     pub(super) runs: Vec<Run>,
 }
 
@@ -67,7 +67,7 @@ pub(super) fn find_zones(chains: &[Vec<Point>]) -> Option<Vec<Zone>> {
     }
     // A saddle can produce two contact clusters a cell apart: one for the
     // vertical arms and one for the horizontal arms. They are one junction,
-    // not two independent crossings. Merge clusters whose centres are within
+    // not two independent crossings. Merge clusters whose centers are within
     // the same contact radius before constructing runs.
     let groups: Vec<Vec<usize>> = groups
         .into_values()
@@ -76,17 +76,17 @@ pub(super) fn find_zones(chains: &[Vec<Point>]) -> Option<Vec<Zone>> {
             members.iter().any(|&id| Some(vertices[id].0) != first)
         })
         .collect();
-    let centres: Vec<Point> = groups
+    let centers: Vec<Point> = groups
         .iter()
-        .map(|members| centre(members, &vertices))
+        .map(|members| center(members, &vertices))
         .collect();
     let mut group_dsu = Dsu::new(groups.len());
     let mut group_grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    for (index, &centre) in centres.iter().enumerate() {
-        group_grid.entry(cell(centre)).or_default().push(index);
+    for (index, &center) in centers.iter().enumerate() {
+        group_grid.entry(cell(center)).or_default().push(index);
     }
     for a in 0..groups.len() {
-        let (cx, cy) = cell(centres[a]);
+        let (cx, cy) = cell(centers[a]);
         for dx in -1..=1 {
             for dy in -1..=1 {
                 let Some(ids) = group_grid.get(&(cx + dx, cy + dy)) else {
@@ -96,7 +96,7 @@ pub(super) fn find_zones(chains: &[Vec<Point>]) -> Option<Vec<Zone>> {
                     if b <= a {
                         continue;
                     }
-                    if distance(centres[a], centres[b]) <= radius {
+                    if distance(centers[a], centers[b]) <= radius {
                         group_dsu.union(a, b);
                     }
                 }
@@ -117,7 +117,7 @@ pub(super) fn find_zones(chains: &[Vec<Point>]) -> Option<Vec<Zone>> {
                 .or_default()
                 .push(vertices[id].1);
         }
-        let centre = centre(members, &vertices);
+        let center = center(members, &vertices);
         let mut runs = Vec::new();
         for (chain, mut indices) in by_chain {
             indices.sort_unstable();
@@ -145,14 +145,14 @@ pub(super) fn find_zones(chains: &[Vec<Point>]) -> Option<Vec<Zone>> {
             }
         }
         if runs.iter().any(|run| run.split) {
-            zones.push(Zone { centre, runs });
+            zones.push(Zone { center, runs });
         }
     }
     zones.sort_by(|a, b| {
-        a.centre
+        a.center
             .0
-            .total_cmp(&b.centre.0)
-            .then_with(|| a.centre.1.total_cmp(&b.centre.1))
+            .total_cmp(&b.center.0)
+            .then_with(|| a.center.1.total_cmp(&b.center.1))
     });
     (!zones.is_empty()).then_some(zones)
 }
@@ -186,7 +186,7 @@ fn passes_through(points: &[Point], start: usize, end: usize) -> bool {
         .all(|&point| line.offset(point) <= THROUGH_OFFSET_STEPS)
 }
 
-fn centre(members: &[usize], vertices: &[(usize, usize, Point)]) -> Point {
+fn center(members: &[usize], vertices: &[(usize, usize, Point)]) -> Point {
     let mut sum = (0.0, 0.0);
     for &id in members {
         sum.0 += vertices[id].2 .0;

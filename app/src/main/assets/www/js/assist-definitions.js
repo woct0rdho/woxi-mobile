@@ -3,26 +3,16 @@
 
 const DEFINITIONS_MS = 400;
 
-const FNV_OFFSET = 2166136261;
-const FNV_PRIME = 16777619;
-const CODE_SEPARATOR = 0x1f;
-
-// A compact key for the notebook's current text, used to avoid re-requesting definitions
-// (and to store the last request without keeping every entry's source in state).
-function codesKey(codes) {
-  let hash = FNV_OFFSET;
-  let length = 0;
-  for (let i = 0; i < codes.length; i += 1) {
-    const code = codes[i];
-    length += code.length;
-    for (let j = 0; j < code.length; j += 1) {
-      hash ^= code.charCodeAt(j);
-      hash = Math.imul(hash, FNV_PRIME);
-    }
-    hash ^= CODE_SEPARATOR;
-    hash = Math.imul(hash, FNV_PRIME);
+// Whether two notebook snapshots hold the same text. Unchanged entries are the same
+// string objects, so comparing them is cheap and avoids hashing the whole notebook on
+// every refresh (caret moves, late warnings, filter passes).
+function sameCodes(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
   }
-  return codes.length + ":" + length + ":" + (hash >>> 0);
+  return true;
 }
 
 function activeParameters(read) {
@@ -44,7 +34,12 @@ function scheduleDefinitions() {
   const self = this;
   if (!this.query || !this.sink.codes) return;
   const codes = this.sink.codes();
-  const key = codesKey(codes);
+  // Caret moves and late answers refresh the bar without changing the text. The
+  // snapshot also keys the debounce: an early refresh must not restart a pending timer.
+  if (sameCodes(codes, this.definitionsCodes) && codes.length === this.definitionsEntries) {
+    return;
+  }
+  this.definitionsCodes = codes.slice();
   // Definitions are indexed by entry. An insertion or deletion shifts those indexes,
   // so the old answer must not be used while the debounced new one is on its way. A
   // text edit inside the same number of entries keeps the old index layout.
@@ -54,10 +49,10 @@ function scheduleDefinitions() {
     this.definitionsGeneration += 1;
     this.clearMatchCache();
   }
-  if (key === this.definitionsAsked) return;
   if (this.definitionsTimer) window.clearTimeout(this.definitionsTimer);
   this.definitionsTimer = window.setTimeout(function () {
     self.definitionsTimer = null;
+    const key = ++self.definitionsRevision;
     self.definitionsAsked = key;
     self.query("definitions_request", { codes: codes }).then(
       function (reply) {
@@ -65,10 +60,13 @@ function scheduleDefinitions() {
         if (self.definitionsAsked !== key) return;
         if (!reply || reply.status !== "ok" || !reply.content) {
           self.definitionsAsked = "";
+          // The next refresh retries instead of assuming the text is current.
+          self.definitionsCodes = null;
           return;
         }
-        const current = self.sink.codes ? codesKey(self.sink.codes()) : key;
-        if (current !== key) return;
+        // The text may have changed while the answer was on its way. Compare the
+        // snapshot by reference rather than hashing the notebook again.
+        if (self.sink.codes && !sameCodes(self.sink.codes(), codes)) return;
         const entries = reply.content.entries || [];
         const flat = [];
         for (let index = 0; index < entries.length; index += 1) {
@@ -91,6 +89,8 @@ function scheduleDefinitions() {
         // The previous answers were ranked without these definitions.
         self.clearMatchCache();
         self.about = null;
+        // The idle bar shows the notebook's defined functions instead of Plot/Solve.
+        self.refreshBar();
         if (self.sheetOpen && self.sheetTab === "about") self.renderSheet();
         // An answer that was in flight when the generation changed was dropped. Ask
         // again with the new definitions so the next repaint is not stale.
@@ -98,7 +98,10 @@ function scheduleDefinitions() {
       },
       function () {
         // The next edit retries, unless a newer request has taken over.
-        if (self.definitionsAsked === key) self.definitionsAsked = "";
+        if (self.definitionsAsked === key) {
+          self.definitionsAsked = "";
+          self.definitionsCodes = null;
+        }
       }
     );
   }, DEFINITIONS_MS);

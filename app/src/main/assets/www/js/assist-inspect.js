@@ -2,8 +2,9 @@
 // The same cache feeds the options row, the call card, the About card and contextFor.
 
 import { scanContext } from "./assist-scan.js";
-import { CALL_KEY, GROW, MAX_CHIPS } from "./assist-shared.js";
+import { CALL_KEY, MAX_CHIPS } from "./assist-shared.js";
 import { BACK_KEY, EVAL_KEY } from "./keyboard-pages.js";
+import { curatedOptions } from "./prototypes.js";
 
 const INSPECT_CACHE_MAX = 40;
 
@@ -49,6 +50,9 @@ function inspectFor(name) {
       );
       const result = { found: reply.content.found === true, info: info, optionNames: optionNames };
       self.inspections.set(name, result);
+      // A fallback form list (or no form list) may now be known for this head. Drop a
+      // cached resolution so variantsOf re-reads the inspect answer.
+      delete self.variantCache[name];
       while (self.inspections.size > INSPECT_CACHE_MAX) {
         self.inspections.delete(self.inspections.keys().next().value);
       }
@@ -67,6 +71,26 @@ function inspectFor(name) {
 function optionsOf(head) {
   const inspected = this.inspectionOf(head);
   return inspected ? inspected.info.optionDefaults || [] : null;
+}
+
+// Declared options of `head`, then the curated fallback options the interactive scene
+// path accepts for heads Woxi declares nothing for (Plot3D and friends). `defaults`
+// overrides the cached inspect answer while an inspect result is being handled.
+function mergedOptions(head, defaults) {
+  const declared = defaults !== undefined ? defaults : this.optionsOf(head) || [];
+  const seen = Object.create(null);
+  const merged = [];
+  for (let i = 0; i < declared.length; i += 1) {
+    seen[declared[i].name] = true;
+    merged.push(declared[i]);
+  }
+  const curated = curatedOptions(head);
+  for (let i = 0; i < curated.length; i += 1) {
+    if (seen[curated[i].name]) continue;
+    seen[curated[i].name] = true;
+    merged.push(curated[i]);
+  }
+  return merged;
 }
 
 function callArityOf(head) {
@@ -94,13 +118,18 @@ function showOptions(head, extra) {
   const self = this;
   const cached = this.inspectionOf(head);
   if (cached) {
-    this.renderOptions(head, cached.info.optionDefaults || [], extra);
+    this.renderOptions(head, this.mergedOptions(head), extra);
     return;
   }
   // The previous row may have been a candidates list. It does not describe this
   // options state. The Matches sheet would otherwise keep showing it until the
   // inspect answer arrives.
   this.candidates = null;
+  // Curated options are usable at once for heads Woxi declares nothing for. Tshe
+  // inspect answer still arrives to add any declared ones.
+  if (curatedOptions(head).length) {
+    this.renderOptions(head, this.mergedOptions(head, []), extra);
+  }
   this.inspectFor(head).then(function (result) {
     if (!result) return;
     // Only if the caret still asks for options of this call. It may have moved into an
@@ -109,7 +138,7 @@ function showOptions(head, extra) {
     if (!read) return;
     const context = self.contextFor(read);
     if (context.state === "options" && context.ctx.head === head) {
-      self.renderOptions(head, result.info.optionDefaults || [], self.issueKeys());
+      self.renderOptions(head, self.mergedOptions(head), self.issueKeys());
     }
     // The answer may also have arrived after the caret moved on to a name in the
     // options region. That completion was requested without the options context.
@@ -121,11 +150,14 @@ function renderOptions(head, options, extra) {
   const read = this.sink.read();
   if (!read) return;
   const used = this.optionsInCall(read.code, scanContext(read.code, read.caret));
+  // Eval + chips + the call key + any warning + Back must stay within six equal
+  // buttons. A warning chip costs one chip slot.
+  const limit = MAX_CHIPS - (extra && extra.length ? 1 : 0);
   const shown = [];
   for (let i = 0; i < options.length; i += 1) {
     if (used[options[i].name]) continue;
     shown.push(options[i]);
-    if (shown.length === MAX_CHIPS) break;
+    if (shown.length === limit) break;
   }
   if (!shown.length) {
     this.renderIdle(extra);
@@ -141,13 +173,13 @@ function renderOptions(head, options, extra) {
       action: "assist",
       detail: { kind: "option", name: shown[k].name },
       classes: "fn chip",
-      grow: GROW.chip,
       tooltip:
         shown[k].name + (shown[k].value ? " \u2192 " + shown[k].value : "") + " (of " + head + ")",
     });
   }
   keys.push({
     ...CALL_KEY,
+    label: "opts",
     tooltip: "Options of " + head,
   });
   this.setKeys(keys.concat(extra || [], [BACK_KEY]));
@@ -158,6 +190,7 @@ export function installInspect(Assist) {
     inspectionOf,
     inspectFor,
     optionsOf,
+    mergedOptions,
     callArityOf,
     ensureCallMeta,
     showOptions,

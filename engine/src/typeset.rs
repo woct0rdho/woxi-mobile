@@ -482,7 +482,7 @@ fn respace_document(svg: &str) -> Option<String> {
 }
 
 /// Re-spaces the children of a row. The accumulated shift goes into each child's
-/// position. The gaps either side of it decide how far the neighbours move.
+/// position. The gaps either side of it decide how far the neighbors move.
 fn emit_row(children: &[Node], out: &mut String) -> f64 {
     let mut shift = 0.0;
     for index in 0..children.len() {

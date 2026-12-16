@@ -15,8 +15,6 @@ function rustConst(file, name) {
 }
 
 test("the assist protocol limits agree with the engine", () => {
-  assert.equal(PROTOCOL.variants, rustConst("prototypes.rs", "MAX_VARIANTS"));
-  assert.equal(PROTOCOL.slotExamples, rustConst("prototypes.rs", "MAX_SLOT_EXAMPLES"));
   assert.equal(PROTOCOL.defaultMatches, rustConst("complete.rs", "DEFAULT_MATCHES"));
   assert.equal(PROTOCOL.maxMatches, rustConst("complete.rs", "MAX_MATCHES"));
 });

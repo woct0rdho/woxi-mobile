@@ -93,7 +93,7 @@ function Invoke-AppActionWait {
 }
 
 function Wait-AppReady {
-    # `page finished` only says the WebView loaded; the in-page hook has to answer
+    # `page finished` only says the WebView loaded. The in-page hook has to answer
     # before an `add` intent is safe to send. Retry the harmless dump action.
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         Invoke-AppAction -Action 'dump'

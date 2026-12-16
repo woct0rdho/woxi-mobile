@@ -106,10 +106,8 @@ object NativeEngine {
     fun setDark(enabled: Boolean) {
         darkTypesetting = enabled
         submit(NORMAL) {
-            runCatching {
-                ensureLoaded()
-                applyDarkFlag()
-            }
+            ensureLoaded()
+            applyDarkFlag()
         }
     }
 
@@ -251,7 +249,7 @@ object NativeEngine {
 
     // The notebook background decides how the typeset SVGs are colored.
     private fun applyDarkFlag() {
-        runCatching { setDarkMode(darkTypesetting) }
+        setDarkMode(darkTypesetting)
     }
 
     private fun errorJson(message: String): String {

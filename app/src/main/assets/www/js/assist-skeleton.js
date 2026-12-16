@@ -21,13 +21,11 @@ const SEPARATOR = ", ";
 //
 // A function that takes no arguments cannot wrap anything: the hold falls back to the
 // tap (the call itself). Options: `chip` also replaces the partial name before the
-// caret. `arity` is what the match list knows. `wrap: false` inserts the placeholders
-// only (the sheet's insert skeleton button).
+// caret. `arity` is what the match list knows.
 function applySkeleton(head, options) {
   options = options || {};
   const chip = options.chip === true;
   let arity = options.arity;
-  const wrap = options.wrap !== false;
   const read = this.sink.read();
   if (!read) return false;
   if (!isIdentifier(head)) return false;
@@ -36,9 +34,10 @@ function applySkeleton(head, options) {
     options.option === true ||
     options.callOption === true ||
     !!(info && (info.option || info.callOption));
-  // Only a function can be wrapped: a constant, an option, a literal chip or a session
+  const isValue = options.value === true || !!(info && info.value);
+  // Only a function can be wrapped: a constant, an option, a value symbol or a session
   // variable keeps its tap meaning. A user-defined function wraps like a builtin.
-  if (isOption || !isCallName(head)) return false;
+  if (isOption || isValue || !isCallName(head)) return false;
   const type = options.type !== undefined ? options.type : info ? info.type : undefined;
   if (type === "variable" && !this.isDefinedFunction(head)) return false;
   if (arity === undefined && info) arity = info.arity;
@@ -59,11 +58,11 @@ function applySkeleton(head, options) {
   let from = chip ? prefix.start : read.caret;
   let to = chip ? identifierEnd(code, read.caret) : read.caret;
   let inner = null;
-  if (wrap && selected) {
+  if (selected) {
     if (!chip) from = read.selStart;
     to = read.selEnd;
     inner = code.slice(read.selStart, read.selEnd);
-  } else if (wrap) {
+  } else {
     const operand = operandAt(code, read.caret);
     if (operand) {
       to = operand.end;
@@ -84,18 +83,57 @@ function applySkeleton(head, options) {
 }
 
 // Long press on a suggestion chip: the skeleton, with the partial name replaced.
-function wrap(name, arity, type, option, callOption) {
-  return this.applySkeleton(name, {
+function wrap(detail) {
+  detail = detail || {};
+  return this.applySkeleton(detail.name, {
     chip: true,
-    arity: arity,
-    type: type,
-    option: option,
-    callOption: callOption,
+    arity: detail.arity,
+    type: detail.type,
+    option: detail.option === true,
+    callOption: detail.callOption === true,
+    value: detail.value === true,
   });
 }
 
+// Replaces the call whose head is under or around the caret with the skeleton, selecting
+// the first placeholder. The sheet's Call card uses it: inserting the skeleton at the
+// caret would nest a second call inside the first (`Plot[Plot[f, ...]]`) or append it
+// to the head (`PlotPlot[f, ...]`).
+function applySkeletonAtCall(head) {
+  const read = this.sink.read();
+  if (!read || !isIdentifier(head)) return false;
+  const code = read.code;
+  const ctx = scanContext(code, read.caret);
+  let start = -1;
+  let open = -1;
+  if (ctx.call && ctx.head === head) {
+    open = ctx.call.open;
+    start = open - head.length;
+  } else {
+    // The caret can sit before the bracket (`Plot|[]` or `Plot|x]`), where the call is
+    // not open yet in scanContext. The identifier around the caret plus a following
+    // bracket is the call head.
+    const from = prefixSpan(code, read.caret).start;
+    const end = identifierEnd(code, read.caret);
+    if (code.slice(from, end) === head && code.charAt(end) === "[") {
+      start = from;
+      open = end;
+    }
+  }
+  if (start < 0 || code.slice(start, open) !== head) return false;
+  const close = matchForward(code, open);
+  const stop = close >= 0 ? close + 1 : code.length;
+  const skeleton = this.skeletonFor(head, null);
+  if (!skeleton) return false;
+  this.sink.replace(start, stop, skeleton.text, skeleton.text.length);
+  if (skeleton.select) {
+    this.sink.select(start + skeleton.select[0], start + skeleton.select[1]);
+  }
+  return true;
+}
+
 // The skeleton of a call: every non-option slot spelled out. Iterator slots get the
-// concrete range the gallery uses, which is the part nobody wants to type. `inner`
+// first validated example for that iterator, which is the part nobody wants to type. `inner`
 // (a selection or the operand at the caret) becomes the first slot, and the call is
 // left without a selection because nothing is missing any more.
 function skeletonFor(head, inner) {
@@ -136,6 +174,9 @@ function nextSlot() {
   if (!ctx.call) return;
   const open = ctx.call.open;
   const close = matchForward(code, open);
+  const variant = ctx.head
+    ? this.variantFor(ctx.head, this.positionalArgumentCount(code, ctx), null, code, ctx)
+    : null;
   // Walk the call's own arguments, not the innermost group's, so a filled iterator or
   // nested list does not trap the caret at its closing brace. `callArgumentRange`
   // already ignores commas inside nested brackets, strings and comments.
@@ -148,6 +189,27 @@ function nextSlot() {
       let at = next.start;
       while (at < code.length && /\s/.test(code.charAt(at))) at += 1;
       this.sink.setCaret(at);
+      return;
+    }
+    // The call may still have slots of the chosen form to fill. Insert the comma that
+    // starts the next argument inside the brackets instead of leaving the call. Only
+    // move past the closing bracket after the variant's last slot.
+    const slots = variant ? variant.length : index + 1;
+    const moreSlots = index + 1 < slots;
+    if (moreSlots) {
+      const inside = close >= 0 ? code.slice(open + 1, close).trim() : code.slice(open + 1).trim();
+      if (inside === "") return;
+      if (close >= 0) {
+        const before = code.slice(0, close).trimEnd();
+        const text = /,$/.test(before) ? " " : ", ";
+        this.sink.replace(close, close, text, text.length);
+        return;
+      }
+      const before = code.slice(0, read.caret);
+      const argument = code.slice(range.start, read.caret);
+      if (argument.trim() !== "" && /[^,\s]$/.test(before)) {
+        this.sink.replace(read.caret, read.caret, ", ", 2);
+      }
       return;
     }
     if (close >= 0) {
@@ -168,6 +230,7 @@ function nextSlot() {
 export function installSkeleton(Assist) {
   Object.assign(Assist.prototype, {
     applySkeleton,
+    applySkeletonAtCall,
     wrap,
     skeletonFor,
     nextSlot,

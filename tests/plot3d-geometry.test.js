@@ -58,13 +58,13 @@ test("transparent triangles get an index order and keep their alpha", () => {
   assert.equal(geometry.transparent.colors[3], 128);
 });
 
-test("line geometry keeps the scene colour and opacity", () => {
+test("line geometry keeps the scene color and opacity", () => {
   const lines = lineGeometry(scene());
   assert.equal(lines.count, 2);
   assert.deepEqual(Array.from(lines.colors.slice(0, 4)), [10, 20, 30, 128]);
 });
 
-test("line geometry uses per-vertex colours when the engine sends them", () => {
+test("line geometry uses per-vertex colors when the engine sends them", () => {
   const lines = lineGeometry(
     scene({
       lineColors: u8([1, 2, 3, 128, 4, 5, 6, 255]),
@@ -82,10 +82,10 @@ test("a zero-area triangle still gets a usable normal", () => {
   assert.deepEqual(Array.from(geometry.opaque.normals.slice(0, 3)), [0, 0, 1]);
 });
 
-test("buildGeometry rejects a colour buffer that does not match the triangles", () => {
+test("buildGeometry rejects a color buffer that does not match the triangles", () => {
   assert.throws(
     () => buildGeometry(scene({ colors: u8([255, 0, 0, 255, 0, 255, 0, 255]) })),
-    /colour count/
+    /color count/
   );
   assert.throws(() => buildGeometry(scene({ colors: u8([255, 0, 0]) })), /rgba-aligned/);
 });
@@ -115,6 +115,6 @@ test("lineGeometry rejects a non-finite line vertex", () => {
   );
 });
 
-test("lineGeometry rejects a mismatched line colour buffer", () => {
-  assert.throws(() => lineGeometry(scene({ lineColors: u8([1, 2, 3, 4]) })), /line colour count/);
+test("lineGeometry rejects a mismatched line color buffer", () => {
+  assert.throws(() => lineGeometry(scene({ lineColors: u8([1, 2, 3, 4]) })), /line color count/);
 });

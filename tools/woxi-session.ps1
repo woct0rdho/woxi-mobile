@@ -40,9 +40,13 @@ function Get-WoxiLog([string]$pattern = '', [int]$count = 40) {
   return @($lines | Select-Object -Last $count | ForEach-Object { ConvertTo-WoxiText $_ })
 }
 
+function ConvertTo-ShQuote([string]$value) {
+  return "'" + ($value -replace "'", "'""'""'") + "'"
+}
+
 function Invoke-WoxiAction([string]$action, [string]$argument = '') {
-  $cmd = 'am start -n ' + $script:WoxiPackage + '/.MainActivity --es woxi_action ' + $action
-  if ($argument) { $cmd += ' --es woxi_arg "' + ($argument -replace '"', '\"') + '"' }
+  $cmd = 'am start -n ' + $script:WoxiPackage + '/.MainActivity --es woxi_action ' + (ConvertTo-ShQuote $action)
+  if ($argument -ne '') { $cmd += ' --es woxi_arg ' + (ConvertTo-ShQuote $argument) }
   Invoke-Adb -Arguments @('shell', $cmd) | Out-Null
 }
 
@@ -51,14 +55,14 @@ function Invoke-WoxiAction([string]$action, [string]$argument = '') {
 # action waits for its own line and not for an earlier one.
 function Invoke-WoxiActionWait([string]$action, [string]$argument = '', [int]$timeoutSec = 12) {
   $marker = 'test: done ' + [regex]::Escape($action) + '$'
-  $doneCount = { @(Get-WoxiLogRaw | Select-String -Pattern $marker).Count }
-  $beforeAll = (Get-WoxiLogRaw | Measure-Object).Count
-  $beforeDone = & $doneCount
+  $before = Get-WoxiLogRaw
+  $beforeAll = $before.Count
+  $beforeDone = @($before | Select-String -Pattern $marker).Count
   Invoke-WoxiAction $action $argument
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
-    if ((& $doneCount) -gt $beforeDone) {
-      $all = Get-WoxiLogRaw
+    $all = Get-WoxiLogRaw
+    if (@($all | Select-String -Pattern $marker).Count -gt $beforeDone) {
       $new = @($all | Select-Object -Skip $beforeAll | ForEach-Object { ConvertTo-WoxiText $_ })
       return @(
         $new | Where-Object {
@@ -66,7 +70,7 @@ function Invoke-WoxiActionWait([string]$action, [string]$argument = '', [int]$ti
         }
       )
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 50
   }
   return @('(no reply within ' + $timeoutSec + 's)')
 }
@@ -83,9 +87,53 @@ function Wait-WoxiLog([string]$pattern, [int]$timeoutSec = 30) {
   return $false
 }
 
-function Test-WoxiAlive {
-  $new = Invoke-WoxiActionWait 'kb' '' 20
-  return @($new | Where-Object { $_ -match 'kb: page=' }).Count -gt 0
+function Test-WoxiAlive([int]$timeoutSec = 4) {
+  # Fast probe: an action intent is queued and the page answers with `test: done kb`.
+  # A dead WebView renderer logs nothing. Return false instead of waiting the full
+  # timeout used by the old 20 s probe.
+  $marker = 'test: done kb$'
+  $beforeAll = (Get-WoxiLogRaw | Measure-Object).Count
+  Invoke-WoxiAction 'kb' ''
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  $step = 0
+  while ((Get-Date) -lt $deadline) {
+    $all = Get-WoxiLogRaw
+    if (@($all | Select-Object -Skip $beforeAll | Select-String -Pattern $marker).Count -gt 0) {
+      return $true
+    }
+    if (($step % 4) -eq 0 -and (Test-WoxiRendererBlocked)) { return $false }
+    $step += 1
+    Start-Sleep -Milliseconds 100
+  }
+  return $false
+}
+
+# Recovers from the emulator's WebView "process is bad" state: ActivityManager refuses to
+# start a renderer for the old uid, so installing over the same app does not help. A fresh
+# uid (uninstall + install of the automation debug APK) does, in a few seconds.
+function Reset-WoxiSession([string]$Apk = '', [int]$settleSec = 6) {
+  $repo = Split-Path -Parent $PSScriptRoot
+  if (-not $Apk) { $Apk = Join-Path $repo 'app\build\outputs\apk\debug\app-debug.apk' }
+  if (-not (Test-Path $Apk)) {
+    Write-Host "APK not found: $Apk (run tools/build-engine.ps1 and assembleDebug first)"
+    return $false
+  }
+  Invoke-Adb -Arguments @('uninstall', $script:WoxiPackage) | Out-Null
+  Write-Host (Invoke-Adb -Arguments @('install', $Apk))
+  Invoke-Adb -Arguments @('logcat', '-c') | Out-Null
+  Invoke-Adb -Arguments @('shell', 'am', 'start', '-n', "$($script:WoxiPackage)/.MainActivity") | Out-Null
+  Wait-WoxiLog 'page finished' ([Math]::Max(6, $settleSec)) | Out-Null
+  if (Test-WoxiAlive 5) {
+    Write-Host 'session alive (fresh install)'
+    return $true
+  }
+  if (Test-WoxiRendererBlocked) {
+    Write-Host 'the Android WebView renderer is still blocked after a fresh install; restart the emulator.'
+  } else {
+    Write-Host 'fresh install did not answer; last log lines:'
+    Get-WoxiLog '' 10 | ForEach-Object { Write-Host ('  ' + $_) }
+  }
+  return $false
 }
 
 # True when the system is refusing to start the WebView's sandboxed renderer for our
@@ -105,21 +153,26 @@ function Start-WoxiSession([int]$attempts = 5, [int]$settleSec = 10) {
   Invoke-WoxiAction 'reload' | Out-Null
   # Wait for the page rather than for a fixed delay: a cold start after an install
   # can take much longer than a reload, and probing too early just wastes a timeout.
-  Wait-WoxiLog 'page finished' ([Math]::Max(20, $settleSec)) | Out-Null
-  if (Test-WoxiAlive) {
+  Wait-WoxiLog 'page finished' ([Math]::Min(6, [Math]::Max(2, $settleSec))) | Out-Null
+  if (Test-WoxiAlive 4) {
     Write-Host 'session alive (running instance)'
     return $true
   }
+  if (Test-WoxiRendererBlocked) {
+    Write-Host 'the Android WebView renderer is blocked for this app (ActivityManager: process is bad).'
+    Write-Host 'Run Reset-WoxiSession (fresh uid install) or restart the emulator; do not keep waiting or reinstall over the same uid.'
+    return $false
+  }
   for ($i = 1; $i -le $attempts; $i++) {
     Invoke-Adb -Arguments @('shell', 'am', 'start', '-n', "$($script:WoxiPackage)/.MainActivity") | Out-Null
-    Wait-WoxiLog 'page finished' ([Math]::Max(15, $settleSec)) | Out-Null
-    if (Test-WoxiAlive) {
+    Wait-WoxiLog 'page finished' ([Math]::Min(6, [Math]::Max(2, $settleSec))) | Out-Null
+    if (Test-WoxiAlive 4) {
       Write-Host "session alive (attempt $i)"
       return $true
     }
     if (Test-WoxiRendererBlocked) {
       Write-Host 'the Android WebView renderer is blocked for this app (ActivityManager: process is bad).'
-      Write-Host 'Restart the phone to clear it. Reinstalling does not.'
+      Write-Host 'Run Reset-WoxiSession (fresh uid install) or restart the emulator; do not keep waiting or reinstall over the same uid.'
       return $false
     }
     Write-Host "attempt ${i}: no renderer"

@@ -79,9 +79,12 @@ function Invoke-Adb {
         [int]$WaitSeconds = 90
     )
     for ($attempt = 1; $attempt -le $Retries; $attempt++) {
-        if (-not (Wait-AdbDevice -TimeoutSeconds $WaitSeconds)) { continue }
         $serial = Find-AdbSerial
-        if (-not $serial) { continue }
+        if (-not $serial -or $attempt -gt 1) {
+            if (-not (Wait-AdbDevice -TimeoutSeconds $WaitSeconds)) { continue }
+            $serial = Find-AdbSerial
+            if (-not $serial) { continue }
+        }
         $out = & $script:AdbPath -s $serial @Arguments 2>&1 | Out-String
         $text = $out.TrimEnd()
         if ($text -notmatch "device '$([regex]::Escape($serial))' not found" -and

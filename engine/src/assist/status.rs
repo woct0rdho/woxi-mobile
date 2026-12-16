@@ -79,8 +79,34 @@ pub(crate) fn ends_with_operator(code: &str) -> bool {
     }
     matches!(
         trimmed.chars().last(),
-        Some('+' | '-' | '*' | '/' | '^' | ',' | '=' | '&' | '|' | '@' | '~' | '<' | '>' | ':')
+        Some('+' | '-' | '*' | '/' | '^' | ',' | '=' | '|' | '@' | '~' | '<' | '>' | ':')
     )
+}
+
+/// Whether an operator or comma is followed only by closing delimiters (`Frame -> ]`,
+/// `1 + )`, `f[x, ]`). Auto-closed brackets place the caret before a closer the user did
+/// not type, so a half-written expression routinely ends in `]` or `}`. The parser would
+/// call that a syntax error, but the user is still writing it. A trailing comma before
+/// the closer is stripped too, so an empty argument (`f[x, ]`, Woxi's options slot) stays
+/// complete while `Frame -> , ]` is still unfinished.
+fn ends_with_operator_before_closers(code: &str) -> bool {
+    let mut rest = code.trim_end();
+    let mut stripped = false;
+    loop {
+        if let Some(prefix) = rest.strip_suffix("|>") {
+            rest = prefix.trim_end();
+            stripped = true;
+            continue;
+        }
+        match rest.chars().next_back() {
+            Some(']' | ')' | '}' | ',') => {
+                rest = rest[..rest.len() - 1].trim_end();
+                stripped = true;
+            }
+            _ => break,
+        }
+    }
+    stripped && ends_with_operator(rest)
 }
 
 pub(crate) fn is_complete_status(code: &str) -> &'static str {
@@ -88,7 +114,10 @@ pub(crate) fn is_complete_status(code: &str) -> &'static str {
         return "complete";
     }
     let depth = bracket_depth(code);
-    if depth > 0 || ends_with_operator(code) {
+    if depth > 0
+        || ends_with_operator(code)
+        || (depth == 0 && ends_with_operator_before_closers(code))
+    {
         "incomplete"
     } else if depth < 0 || woxi::parse(code).is_err() {
         "invalid"

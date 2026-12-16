@@ -1,29 +1,29 @@
-// Pure values and helpers shared by the assist modules: protocol limits, key widths
-// that more than one row uses, and the small text/identifier helpers. No state, DOM or
-// engine access belongs here.
+// Pure values and helpers shared by the assist modules: protocol limits, the action
+// keys every row shares, and the small text/identifier helpers. No state, DOM or engine
+// access belongs here.
 
 import { argumentEnd, identifierEnd } from "./assist-scan.js";
 
-// The protocol limits below are shared with engine/src/assist/complete.rs and
-// prototypes.rs. Change the engine first. The client must not ask for more than it returns.
+// The protocol limits below are shared with engine/src/assist/complete.rs. Change the
+// engine first. The client must not ask for more than it returns.
 export const PROTOCOL = {
-  variants: 3,
   defaultMatches: 24,
   maxMatches: 200,
-  slotExamples: 3,
 };
 
 // The candidate/option row never shows more than this many name chips.
 export const MAX_CHIPS = 3;
 
 // The action keys shared by every row. A row adds its own keys between Eval and Back.
-export const GROW = { call: 0.8, chip: 1.25, more: 0.95, signature: 3 };
+// Every bar button has the same width (the page's key count divides the row equally).
+// Each row supplies the call key's label: the signature row uses the argument
+// progress (`1/2`), the options row uses `opts`. Every card-opening key opens the
+// sheet on its page, or closes the sheet when that page is already shown.
 export const CALL_KEY = {
-  label: "\u2304",
+  label: "call",
   action: "assist",
   detail: { kind: "call" },
   classes: "fn",
-  grow: GROW.call,
   tooltip: "The call card",
 };
 

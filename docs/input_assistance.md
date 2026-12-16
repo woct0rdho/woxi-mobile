@@ -4,32 +4,39 @@ Portrait phones only. Measured on the emulator (1080*2400 px, 440 dpi, 393*873 d
 
 ## The action bar
 
-One row, one state, still 47 dp - it is the action bar's first page, so nothing moves:
+One row, one state, still 51 dp - it is the action bar's first page, so nothing moves:
 
 ```
 | 1  Plot[Sin[x], {x, -5, 5},          |
 *--------------------------------------*
-| Eval | f, {x, xmin, xmax} |2/2 v| <- |  signature + argument progress
+| Eval | f, {x, xmin, xmax} | 2/2 | <- |  signature + argument progress
 | Eval | Plot | Plot3D | PlotGrid |+86 |  candidates, dimmed by status
 | Eval |{x,-5,5}|{x,0,2 Pi}|  ⚠ 1 | <- |  iterator + an issue
-| Eval |  Plot  |  Solve   |  ⚠ 2 | <- |  idle + issues
+| Eval |  False  |  True   |  ⚠ 1 | <- |  option value + an issue
+| Eval | myFunc  |   f2    |  ⚠ 2 | <- |  idle: defined functions + issues
 ```
 
-- Signature shows the chosen variant's slots with the current one highlighted. Tapping it moves to the next argument. At the last argument it moves past the call, so the caret is not trapped inside the brackets. The `n/m v` key opens the call card.
-- Candidates show up to three names. `+N` opens the full list in the sheet, and appears whenever the engine found more than those three. Names that are not implemented are dimmed, and a parameter of the definition the caret is in comes first with "parameter of this definition". When completion applies but has no answer, the bar shows the default action row instead of an empty one.
-- Options are the call's own `Options[...]`, with names already written in the call filtered out.
-- Iterator offers up to two of the slot's examples when the caret is inside an empty `{}` in an iterator slot. The examples are the curated ones plus what `prototypes_request` learned from the gallery, so `Table` can offer `{i, 10}` rather than only a plot range. A chip fills that pair (it replaces the `{}`, it is not inserted between the braces).
-- Issues adds one amber chip (`⚠ 2`) when the engine found something in finished input. A warning belongs to the text it was found in, so it disappears as soon as the text changes.
+- The bar is a six-column equal-width grid on the context page: candidate/option/value/iterator rows divide their row equally among their buttons (4, 5 or 6 of them), and the default idle bar keeps its 4 equal keys. On the signature row, Eval, any warning chip, the progress/call key and Back each keep exactly one column (1/6 of the bar), and the function signature spans the remaining columns (3/6 normally, 2/6 with a warning), because a signature is semantically different from a chip choice and can be long. A chip or signature label shrinks its font (down to 5.5 px for chips, 5 px for the signature) instead of changing the column width or truncating the name (`FrameLabel`, `{x, -2*Pi, 2*Pi}`, `PlotPoints`, `AlignmentPoint` all fit and stay recognizable). The WebView's own minimum font size is lowered to allow that (`minimumFontSize = 1`). Eval, Back, the call key and `+N` never shrink. The signature shows the active slot in full and shortens the other slots to their first item (`{x}`), so the current argument is readable even for `Plot3D`. Pad keys are 44 dp high and action-bar keys 46 dp, closer to the 48 dp touch guideline.
+- Signature shows the chosen variant's slots with the current one highlighted. Tapping it moves to the next argument. When the call still has slots of the chosen form to fill, a closed call gets the comma inserted inside its bracket (`Plot[Sin[x]]` -> `Plot[Sin[x], ]`). Only after the last slot does the caret move past the call, so the caret is not trapped inside the brackets. The `n/m` key opens the call card on its Call page. The options row's `opts` key does the same for the call whose options are being edited. Neither shows an arrow: every card-opening key opens the card on its page, switches to its page when the card is open on another page, and closes the card when that page is already shown (a second press).
+- Candidates show up to three names and always make 4, 5 or 6 equal buttons: Eval, 1-3 chips, the sheet button (`+N` when matches are hidden, `⋯` when every match is already shown. Both open the Matches tab), Back. A warning chip costs one chip slot, so with a warning the row shows at most two chips and still totals six at most. Names that are not implemented are dimmed, and a parameter of the definition the caret is in comes first with "parameter of this definition" (re-ranked per caret, even on a cached match list). When completion applies but has no answer, the bar shows the default action row instead of an empty one.
+- Options are the call's own `Options[...]`, with names already written in the call filtered out. For heads Woxi declares no `Options[...]` for (`Plot3D`, `ContourPlot` and the other scene heads), a curated list of the options the interactive scene accepts is shown instead, so an empty options slot there is not a dead idle row.
+- A rule's empty value (`Frame -> |`, `PlotRange -> |`, `PlotStyle -> |`) is the value row: the option's declared default from `Options[f]` comes first (a boolean default also offers its counterpart), followed by a small curated table of safe values (`Automatic`, `All`, `Full`, `Red`/`Blue`/`Dashed`, `"Orthographic"`, ...). Typing an identifier in a value still completes, with the option's values ranked first. Accepting a value symbol (`Red`, `Dashed`, `Thick`) inserts the bare name, never `Red[]`, because the engine marks symbols that evaluate to values.
+- Iterator offers up to two of the slot's examples when the caret is inside an empty `{}` in an iterator slot. Slot examples come from the validated docs examples of that form (see `docs/doc_extraction.md`), so `Table`'s `{i, max}` offers `{i, 5}` and other documented forms carry their own examples, while `Plot`'s iterator offers `{x, 0, Pi}` and `{x, 0, 2*Pi}`. A chip fills that pair (it replaces the `{}`, it is not inserted between the braces).
+- Issues adds one amber chip (`⚠ 2`) when the engine found something in finished input (spelling, unsupported built-ins, syntax, and the registry's argument counts). A warning belongs to the text it was found in, so it disappears as soon as the text changes.
 
-The state is chosen by the caret's context, in this order: inside a string or a comment nothing applies. Inside a rule's value (`Frame -> {1, |}`, `Frame -> -`, `Frame -> T`) the value position wins: an identifier being typed still completes, but a delimiter, sign or number leaves the bar idle. It never shows the options row again until the value ends at a comma. A name being typed is always completion (a `Fra` in a call's options slot completes `Frame`, it does not show option rows).
+When idle, the bar shows up to two functions defined in the notebook (the newest definitions) in place of the fixed Plot/Solve keys one for one (with one definition the row is `Eval | myFunc | Plot | ←`), so the user's own vocabulary is one tap away and the default bar always keeps four equal keys.
 
-An argument that contains only the option prefix is the options slot: the caret is past the curated slot (or in an `opts` slot), or the call has no curated slots but Woxi declares options and the caret is past its finite arity, or far enough past the minimum when the arity is open-ended. The current argument must be empty apart from the prefix. `Plot[..., 1 + |]` is an expression in the options position, not a new option, and a numeric literal such as `1|` is not an option prefix either. An empty iterator `{}` is the iterator row. Any other caret inside a call is the signature. Outside a call the bar is idle. `Assist.contextFor` is the one place that decides this. Variant choice counts positional arguments only: an option after a two-argument form (`Solve[x^2 == 1, x, |]`) is the options slot of the two-argument form, not the three-argument `domain` overload.
+The state is chosen by the caret's context, in this order: inside a string or a comment nothing applies. Inside a rule's value (`Frame -> {1, |}`, `Frame -> -`, `Frame -> T`) the value position wins: an empty value is the value row, an identifier being typed still completes (with the option's values ranked first), and a delimiter, sign or number leaves the bar idle. It never shows the options row again until the value ends at a comma. A name being typed is always completion (a `Fra` in a call's options slot completes `Frame`, it does not show option rows).
+
+An argument that contains only the option prefix is the options slot: the caret is past the form's slots (or in an `opts` slot), or the head has no generated form but Woxi declares options (or the head has curated interactive-scene options) and the caret is past its finite arity, or far enough past the minimum when the arity is open-ended. The current argument must be empty apart from the prefix. `Plot[..., 1 + |]` is an expression in the options position, not a new option, and a numeric literal such as `1|` is not an option prefix either.
+
+An empty iterator `{}` is the iterator row. Any other caret inside a call is the signature. Outside a call the bar is idle. `Assist.contextFor` is the one place that decides this. Variant choice counts positional arguments only: an option after a two-argument form (`Solve[x^2 == 1, x, |]`) is the options slot of the two-argument form, not the three-argument `domain` overload.
 
 The requests that fill a state (completion, options, diagnostics) never switch it. A late answer is applied only while the caret still asks for it: a completion list is dropped when the prefix is no longer before the caret, an options answer when the caret moved out of the options slot, and a warning is dropped when the text changed. A repaint from a late warning (`refreshBar`) follows the same context decision, so a warning arriving while the iterator row is showing adds its warning chip to that row instead of turning it back into the signature.
 
 ## The action bar and the menu
 
-The bar is the keyboard's first pages. The fixed pages (cell and text) have four keys each. The context page uses the same 47 dp row and a weighted grid, so a signature, three chips, the call/warning chips and Back can be more than four keys without wrapping. The menu is the sheet behind the Menu button: the split follows the notebook apps, the toolbar holds what is used while writing a cell and the menu holds what changes the whole notebook or is rare.
+The bar is the keyboard's first pages. Every page uses an equal-width grid: the fixed pages (cell and text) have four keys each (four equal columns), and the context page divides its 6-column row among 4, 5 or 6 buttons (the signature alone spans 3 or 2 columns). The menu is the sheet behind the Menu button: the split follows the notebook apps, the toolbar holds what is used while writing a cell and the menu holds what changes the whole notebook or is rare.
 
 | Bar page | Keys | Why there |
 |---|---|---|
@@ -47,18 +54,23 @@ The clipboard keys read and write the Android clipboard, the same one the hardwa
 | Go to definition | navigation, used occasionally. The About card also has a tappable "defined in entry N" |
 | Duplicate entry, Clear entry | they create or wipe a whole cell (JupyterLab has both in Edit, not the toolbar) |
 
-The fixed pages keep four keys each because their grids are `repeat(4, 1fr)`. The context page switches to weighted columns from the keys' `grow` values. Four keys is still why Undo/Redo/Insert/Delete is the cell page: a fifth key would land in a second row that is clipped.
+Every page uses an equal-width grid, so the context page divides its row equally among 4, 5 or 6 buttons (the signature spans 3 or 2 columns). Four keys is still why Undo/Redo/Insert/Delete is the cell page: a fifth key would land in a second row that is clipped.
 
 Every fixed page is defined in `keyboard-pages.js`'s `BARS`. Page 1 is the context page: the assist stores its keys on the `Keyboard` instance (`setBarKeys`) and `buildBar` reads them. `BARS` keeps the idle fallback shown before the assist binds. Page 2's buttons do not change, only their state: the app answers `handlers.keyState` with `dim` for Undo/Redo when the entry's history is empty, and `refreshKeyStates` rewrites the classes of the buttons on screen without replacing them (a button that disappears under a finger never fires its click).
 
+The cell and text pages are one-shot commands: after Undo/Redo/Cut/Copy/Paste/Format, a new or deleted entry, focusing another entry, or any typing (pad key or hardware keyboard), the bar returns to the context page. Swiping to page 2 or 3 therefore cannot leave typing without its signature, completion and warning row.
+
 ## The sheet
 
-Five tabs, opened by `+N`, `n/m v`, the warning chip, or the matches button:
+Four tabs, opened by the sheet button (`+N`/`⋯`, Matches page), the call card key (`n/m`/`opts`, Call page), or the warning chip (`⚠ N`, Issues page). Every card-opening key opens the card on its page, switches to its page when the card is open on another page, and closes the card when that page is already shown:
 - Matches - the long list, with description, status and documentation category per row.
-- Examples - the 28 gallery templates the plot keys used to paste. A tap replaces the entry and runs it.
-- Call - the call being edited: the variant in use, one row per slot with its role and the example arguments the gallery actually uses (tapping an example replaces that slot), the other overloads, the head's options (already-set ones marked. Tapping one appends it to the call's options region), and insert skeleton.
-- About - the symbol's home: status (`implemented`, `partial`, not implemented, not supported), description, attributes spelled out (`HoldAll` -> "arguments are not evaluated"), arity when Woxi has it, insert skeleton when slots are known, every option with its declared default (tap inserts `Name -> `), the documentation URL, and the entry that defines a user symbol.
-- Issues - spelling (`Replace with Plot`), unsupported built-ins, and syntax errors with a short message. Nothing is shown while the entry is unfinished.
+- Call - the call being edited: the form in use with one row per slot, its role and the example arguments from the validated docs examples (tapping an example replaces that slot. A repeatable iterator form extends to additional iterators). Every form of the head with the active one marked (tapping another switches form), validated Woxi doc examples for the head, insert skeleton, the head's options (already-set ones marked. Tapping one appends it to the call's options region. While an option name is being typed in the call's options slot, the list narrows to options containing that text).
+- About - the read-only reference card for a symbol after running code: status (`implemented`, `partial`, not implemented, not supported), attributes spelled out (`HoldAll` -> "arguments are not evaluated"), arity when Woxi has it, the manually written Woxi documentation page (sections, paragraphs, lists, and non-clickable examples with their documented output), and the entry that defines a user symbol. The metadata description is used only when the page has no documentation prose. There is no documentation URL, no insert skeleton, no separate generated option list (the page's own Options section is part of the documentation), and no clickable form/example/option input shortcuts in this card: those belong to the Call card and the bar.
+- Issues - spelling (`Replace with Plot`), unsupported built-ins, argument-count mismatches (`Sin` -> "`Sin` expects 1 argument, got 0") and syntax errors with a short actionable message. Rows are in source order and tapping one selects its range in the entry and closes the sheet, so the problem is brought into view. Nothing is shown while the entry is unfinished.
+
+The Call card's `Insert skeleton` replaces the call it describes with the skeleton of its head (`Plot[Sin[x], {x, 0, 1}]` -> `Plot[f, {x, 0, Pi}]`, first placeholder selected). The About card no longer offers an input shortcut. It is a read-only documentation view.
+
+The sheet's Close button stays at the top right for discoverability, and closes the card from any page and from states reached by typing while the card is open.
 
 ## Function buttons: one meaning, everywhere
 
@@ -72,14 +84,14 @@ Every key and chip whose label is a Wolfram function does the same two things, w
 Details that keep it predictable:
 - Chips also replace the name being typed on both presses. A pad key leaves the text before the caret alone. With a selection, the chip replaces the typed name and the selection.
 - "The operand to the right" is a function call, an identifier, a number, a string or a bracketed group, measured by bracket matching. Nothing to the right means the placeholders stay and the first one is selected. The left side is never guessed: selecting it is the way to wrap it (`x + 1 // N` is the usual composition).
-- No argument shape lives in a key. The tap always inserts `Name[]`. A key marked `call` only says that the tap is a call. The arguments a function needs come from the assist's prototypes (`prototypes.js`), so a chip, a pad key and the sheet's insert skeleton cannot disagree. The old `D[|, x]`, `If[|, , ]` key shapes moved there.
+- No argument shape lives in a key. The tap always inserts `Name[]`. A key marked `call` only says that the tap is a call. The arguments a function needs come from the generated help data (`engine/data/help.json`, see `docs/doc_extraction.md`. Arity-derived fallback forms for undocumented symbols), so a chip, a pad key and the sheet's insert skeleton cannot disagree.
 - A function whose arity is exactly zero (`NotebookDirectory`, the Mathieu group symbols) cannot wrap anything: the hold falls back to the tap, so `NotebookDirectory[]` is inserted with the caret after the brackets and the text to the right is left alone.
 - Constants and literals keep the tap meaning on hold. `Pi`, `E`, `Infinity`, `Full`, `Center`, `Top`, `TraditionalForm`, `$Name`, a session variable or an iterator chip such as `{x, -5, 5}` are values, not calls. Holding them does nothing extra. `Break[]`-style keys have no argument to spell out, so they behave the same way.
-- An option symbol is a name, not a call. Accepting `Axes` inserts `Axes`, never `Axes[]`. In a call's options region it inserts `Axes -> ` instead (the same edit as the options row's chips). The engine marks option symbols from `engine/data/option_symbols.txt`, generated from Woxi's own `Options[f]` declarations, so it can tell `Axes` from `Sin` even when the caret is not in a call. A zero-argument function still gets its brackets (`NotebookDirectory[]`), because `[]` is what makes it evaluate.
+- An option symbol is a name, not a call. Accepting `Axes` inserts `Axes`, never `Axes[]`. In a call's options region it inserts `Axes -> ` instead (the same edit as the options row's chips). The engine marks option symbols from `engine/data/option_symbols.txt`, generated from Woxi's own `Options[f]` declarations, so it can tell `Axes` from `Sin` even when the caret is not in a call. A zero-argument function still gets its brackets (`NotebookDirectory[]`), because `[]` is what makes it evaluate. Value symbols (`Red`, `Dashed`, `Thick`, `Large`, ...) are likewise bare names: the engine marks built-in symbols that evaluate to a value in `engine/data/value_symbols.txt`, so accepting `Red` inserts `Red`, not `Red[]`, and holding it does nothing extra.
 - A hold with no second action is performed on release, as the tap it is. Performing it while the finger is still down looks the same to the user but not to the WebView: the end of the gesture takes the focus and the caret away from the text the press just placed (`Sin` on an empty entry, `Plot`'s selected placeholder).
 - Letters, digits and operators are not function buttons. They insert their label. A delimiter pair (`( )`, `[ ]`, `{ }`, `" "`) wraps a selection - `(x + 1)` from a selected `x + 1` - which is what a bracket key is for.
 
-The keyboard fires the hold after 380 ms, cancels on 10 px of movement (so a flick is still a flick), and replaces the click when the hold wrote something itself or when the release performs the tap it turned out to be.
+The keyboard handles presses with delegated pointer events on the pad and action-bar surfaces (touch, pen and mouse), with pointer capture on the surface and `touch-action: none`. A press fires the hold after 380 ms, cancels the pending hold on 10 px of movement (so a flick is still a flick), and turns a drag past 26 px into a page slide. The tap runs on release, and a hold that wrote its second action suppresses the tap and hands release to `onHoldRelease` (which restores the entry's focus). A pointer stream that disappears without a pointerup (`lostpointercapture` or `pointercancel`) resets the surface instead of wedging it. A synthesized click with `detail` 0 (accessibility activation) still presses the key.
 
 ## Backspace
 
@@ -114,7 +126,7 @@ A step ends at:
 - a kind change: typing, deleting, and a structural edit never merge with each other.
 - a selection: replacing one is always its own step.
 
-The snapshot also keeps the selection it replaced, so undo puts a replaced selection back (as VSCode does). Redo does the same in reverse. `Undo` and `Redo` live on bar page 2 and are dimmed when there is nothing to undo or redo respectively - the state comes from the app's own stack, which is exact, because every edit on this keyboard goes through it (a hardware keyboard's edits are captured by `beforeinput`. A native history event from the WebView is cancelled and routed to the same stack).
+The snapshot also keeps the selection it replaced, so undo puts a replaced selection back (as VSCode does). Redo does the same in reverse. `Undo` and `Redo` live on bar page 2 and are dimmed when there is nothing to undo or redo respectively - the state comes from the app's own stack, which is exact, because every edit on this keyboard goes through it (a hardware keyboard's edits are captured by `beforeinput`. A native history event from the WebView is canceled and routed to the same stack).
 
 Why not the browser's stack? Every in-app key writes the textarea's value from script, which the browser's undo stack does not see at all. It also dies with the textarea on every notebook rebuild (inserting or deleting an entry), and it exposes no `canUndo`/`canRedo` for the bar's dim state. The hardware shortcuts are routed to this stack instead (see Hardware keyboard), so the field never has two histories.
 
@@ -122,25 +134,27 @@ Why not the editor models? VSCode pushes an undo stop from every cursor-moving c
 
 ## Hardware keyboard
 
-A physical keyboard edits the same entry as the app keyboard: Android hands printable keys to the active IME connection, so the WebView applies them itself and the page learns about the text through `beforeinput`/`input` (the key event it also gets is `Unidentified`). That means the caret, the selection, the assist bar and the clipboard are the native ones, and the two input methods interleave freely: a letter typed after the `Sin` key lands inside `Sin[]`, and an in-app key pressed while Shift+arrows made a selection replaces that selection exactly like a tap.
+The notebook editor never opens the Android soft keyboard. The shell's WebView returns no `InputConnection` while the editor owns the focus (`MainActivity` gates it with an `imeAllowed` flag. `inputmode="none"` alone was not enough: an IME/hardware key injection still brought Gboard up over the in-app pad). Hardware key events still reach the WebView and edit the entry (a physical keyboard works without showing Gboard), and the caret, the selection, the assist bar and the clipboard are the native ones, so the two input methods interleave freely: a letter typed after the `Sin` key lands inside `Sin[]`, and an in-app key pressed while Shift+arrows made a selection replaces that selection exactly like a tap.
+
+The Rename notebook sheet is the one text field that enables the connection: focusing `.woxi-sheet-input` tells the shell `setImeAllowed(true)`, Gboard opens for the name, and blurring or closing the sheet hides it again and restores the editor focus.
 
 | Key | What it does |
 |---|---|
-| characters, Backspace/Delete, arrows, Home/End | native editing. Each edit is recorded by `beforeinput` as one step of the app's history, so the bar's Undo/Redo stay exact. A native history undo/redo is cancelled and routed to the app's stack, never applied twice |
+| characters, Backspace/Delete, arrows, Home/End | native editing. Each edit is recorded by `beforeinput` as one step of the app's history, so the bar's Undo/Redo stay exact. A native history undo/redo is canceled and routed to the app's stack, never applied twice |
 | Enter | the Eval key (`submitActive`) |
 | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y | the app's Undo/Redo, so there is one history |
 | Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | native editing, on the same Android clipboard as the bar's Cut/Copy/Paste |
 | Tab / Shift+Tab | kept in the entry: a focused key draws no caret and swallows the next letter |
 | Escape | closes the sheet on top (the assistance sheet first, then Menu/Options), like Android's Back |
 
-A modal sheet (Menu, Options) blurs the entry while it is open. Otherwise a physical keyboard edits the page behind the sheet - invisibly, and through the IME, where `preventDefault` on the key event does not reach (the text arrives as a commit, not as a key press). Closing the sheet restores the caret and the selection. The assistance sheet is deliberately not modal to typing: its list filters as the entry changes.
+A modal sheet (Menu, Options) blurs the entry while it is open, so a physical keyboard does not edit the hidden entry behind it. Escape closes the sheet on top. The assistance sheet is deliberately not modal to typing: its list filters as the entry changes.
 
 What is not the same as the app keyboard:
 - The bar's Delete deletes the entry. The hardware Delete deletes the next character, as in any text field. (The hardware Backspace is the bar's `<-`.)
 - A physical `Sin` types the letters. It does not insert the call. The completion bar offers `Sin[]` as it does after app-key typing.
 - Shift and Caps Lock are the platform's: they do not light the app keyboard's Shift key and do not change what its keys insert. The app's letters page keeps its own one-shot/locked state.
 - Shift+Enter is not intercepted (the app keyboard has no newline key), so the field inserts a newline where the WebView reports the Shift modifier. Enter alone evaluates.
-- IME composition (a CJK keyboard, predictive text) is not treated specially: each composition update is one undo step.
+- The math editor has no IME connection, so IME composition (CJK input, predictive text) only applies in sheet text fields such as Rename. There each composition update is one undo step.
 
 ## Matching: finding a name without noise
 
@@ -158,7 +172,7 @@ The matcher is tiered, because a phone bar shows three suggestions and a sheet s
 Within a tier, the frequency prior decides first: Woxi's registry sorts its symbols by how fundamental they are (`List` 1, `Rule` 2, `Times` 3, ... `Plot` 21, `Sin` 22), which is the closest thing to a usage count it has. The engine vendors that table (`engine/data/functions.csv`, copied verbatim, only the `name` and `rank` columns are read) and bands it: the first hundred share a band, then one band per thousand, and unranked names come last. So `pts` gives `PlotPoints`, not `PetersenGraph`, and `ListP` gives `ListPlot` before `ListPlay` - both are the registry's answer, not a guessed popularity list. Within the same band and match quality, a shorter name wins (`Integer` before `IntegerQ`). Frequency is what keeps `Int` on `Integrate` rather than `Integer`.
 
 Noise rules, each of which came from a query that went wrong:
-- Substrings need three characters. Two letters are everywhere: `pl` appears inside every `...Plot` name, and `pp` inside `Append`.
+- Substrings need three characters. Two letters are everywhere: `pl` appears inside every `...Plot` name, and `pp` inside `Append`. Abbreviations also start at three characters, so `si` is a prefix query (`Sin`, `Simplify`, ...) rather than every word that starts with S and contains an i later. Two-letter CamelCase initials (`PP`) and prefixes (`Pl`, `S`) still answer through their own tiers.
 - An abbreviation must start words. `pts` reads `...Points` or `Petersen`, but it cannot pick letters across word middles, which is what a plain fuzzy subsequence does and what made `Plo` return 400 names.
 - The weakest tier (a mid-word substring) is a fallback. It appears only when the sharper tiers leave fewer than three candidates, so typing a prefix never grows a mid-word tail. Whole-word abbreviations such as `Rng` are sharp and are always candidates.
 - Rare names need a specific query. Names in the tail of the registry (rank 3000 and beyond), and unranked names longer than 20 characters, are matched only when the fragment is four characters, is the exact name, or abbreviates every word (`RngFlt`), or when the notebook already uses the name. A session symbol is never hidden by this rule: it is the user's own vocabulary, however long. Three letters then stay quiet - `Ran` gives `Range`, `RandomReal`, `RandomColor` without `RangeFilter` - while `Rang` or `RngFlt` still reach it.
@@ -192,25 +206,28 @@ Results on the device, which is how the rules were tuned:
 
 The remaining ambiguity is between neighbors of the same band (`Integer` versus `Integers`, `Contours` versus `ContourPlot`), which alphabetical or length order settles. That is a coin flip, not a wrong answer.
 
-## Prototypes, roles and examples
+## Help data
 
-Woxi's registry has a one-line description, sometimes an arity, real options and attributes, but no parameter names and no usage patterns. So:
-- ~60 functions have curated slot names per variant (one or two overloads each), written as `Plot: ['f, {x, xmin, xmax}', '{f1, f2, ...}, {x, xmin, xmax}']`.
-- The engine learns the rest from the gallery: `prototypes_request` parses every example and classifies each argument by shape - an iterator (`{x, -2 Pi, 2 Pi}`, whose first element names the variable the other slots use), an option (a rule), a data list (all numbers), a list of functions, or an expression. It returns slot roles, slot names and the concrete examples, and the client merges them into the curated table (curated names win, learned examples are added).
-- Roles are shapes, not types: `expression`, `iterator`, `option`, `options`, `number`, `data`, `list`, `symbol`. There are no types to show, and inventing them would mislead exactly the users this is for.
-- Variant choice uses the number of arguments already typed: the largest variant that still fits, else the smallest. Extra arguments are options, so they do not switch the variant.
+Call forms, slot roles, slot examples, validated examples and the manual documentation body are not curated in this repository. `engine/data/help.json` is generated from the pinned Woxi documentation (tag `v0.5.0`) by `tools/gen-help-data.py`, validated with the pinned Woxi parser and interpreter, and served by the engine through `prototypes_request` (all forms) and `inspect_request` (a head's forms, validated examples and documentation blocks). `docs/doc_extraction.md` describes the source, extraction rules, validation, fallback for undocumented builtins, and how to regenerate. The only tables left in `prototypes.js` are app-policy choices: which options keep the interactive scene renderer live, which option values are safe one-tap chips, and which symbols stand for values rather than calls.
+
+Variant choice counts the positional arguments of the whole call (even when the caret is in an earlier argument), picks the largest documented form that fits (else the smallest), and compares typed arguments with each same-arity form's slot roles and iterator element counts. A form marked repeatable (Table's multi-iterator form) extends to calls with more iterators, synthesizing `{k, min, max}`-style slots from the typed iterator shapes (or the next placeholder on a trailing comma) with no invented examples.
+
+A trailing comma continues into a longer documented form only when the next slot is a concrete typed shape (number, iterator, data, list). A free expression slot stays the options slot of the completed form (`Solve[x^2 == 1, x, |]`). The Call card lists every form with the active one marked. Roles are shapes, not types: `expression`, `iterator`, `option`, `options`, `number`, `data`, `list`, `symbol`.
 
 ## Session awareness
 
-- Parameters of the definition the caret is in lead the completion list. `definitions_request` sends every entry's text once (debounced) and answers, per entry, each definition's name, kind, character range and the pattern names on its left-hand side (parsed with Woxi's own parser, so `f[x_, y_]` gives `x` and `y`).
+- Parameters of the definition the caret is in lead the completion list. `definitions_request` sends every entry's text once (debounced) and answers, per entry, each definition's name, kind, character range and the pattern names on its left-hand side (parsed with Woxi's own parser, so `f[x_, y_]` gives `x` and `y`). The cached match list stores the unranked base answer and applies parameter (and option-value) ranking per caret, so moving the caret between two places in the same entry that share a prefix still ranks the active definition's parameters first.
+- When the bar is idle, the two most recently defined functions of the notebook replace the fixed Plot/Solve keys, so a user symbol is one tap from the bar.
 - Session symbols already come from the engine (`get_defined_names`), so a function defined three entries up completes with no extra work. The notebook's used vocabulary includes session symbols as well as builtins, so a user-defined name that appears in the text gets the same "used" boost. The About card adds "defined in entry N" when it can see the definition.
 
 ## Diagnostics
 
-`diagnostics_request` runs Woxi 0.4's own analysis (`lsp::analysis`), in-process:
-- gating: the engine reports `status: incomplete` and returns no items for unfinished input, so a half-typed call never turns amber.
+`diagnostics_request` runs Woxi 0.5's own analysis (`lsp::analysis`), in-process, plus the registry's argument-count check:
+- gating: the engine reports `status: incomplete` and returns no items for unfinished input, so a half-typed call never turns amber. A rule with no value before its closer (`Frame -> ]`, `(1 + )`) and an operator followed only by closing brackets are unfinished too. `diagnostics_request` carries the caret (`cursor_pos`): a call that still has fewer positional arguments than its declared minimum and contains the caret (`Sin[]` right after tapping a function key, `Plot[Sin[x]]` while the range is still to be typed) gets no arity warning. `&` is postfix Function, not a trailing infix operator waiting for an operand, so a finished pure function (`#^2 &`, `Plott[#] &`) is complete and gets diagnostics.
 - debounce: 350 ms after the last keystroke, only when the text changed.
-- kinds: `spelling` (with a `fix` edit built from `spelling_suggestion`), `unsupported` (a built-in Woxi does not run), `syntax` (shown with our own wording, never the grammar's rule names).
+- kinds: `spelling` (with a `fix` edit built from `spelling_suggestion`, e.g. "`Plott` is not a known symbol; did you mean `Plot`?" and a "Replace with Plot" button), `unsupported` (a built-in Woxi does not run: "`Name` is not implemented in Woxi yet" or "`Name` is not supported by Woxi"), `syntax` (short actionable messages derived from Woxi's error range and token stream, never its grammar rule names: missing function name before `[`, unmatched or mismatched brackets, unexpected operators such as `*` after `+`, missing operands, or "Invalid syntax".
+  - The row does not say "here" because tapping it selects the issue's range), and `arity`: a closed call whose positional argument count is outside Woxi's declared arity for the head (`Sin[]` -> "`Sin` expects 1 argument, got 0", `Sin[x, y]` -> "`Sin` expects 1 argument, got 2", variable forms "expects at least/at most N arguments, got M"). Option rules such as `Frame -> True` are not positional arguments, positional rules such as `Limit`'s `x -> x0` still are. Rows show backticked symbol names as inline code and are ordered by position in the entry.
+- ranges: every item carries a UTF-16 `range` in the entry. Tapping an Issues row selects that range and closes the sheet.
 - pull-only: the engine never pushes, because a push would interrupt an edit.
 
 ## Protocol
@@ -219,12 +236,12 @@ Eight messages, one envelope (`{msg_type, content}` in, `{msg_type, status, cont
 
 | Message | Answer |
 |---|---|
-| `complete_request` | matches, cursor span, per-item `status`, `type` (`function`/`variable`), `arity` when Woxi knows it, `option` (an option symbol such as `Axes`) and `callOption` (an option of the call in context, which accepts with `->`). In a call's options region the request also carries `context_head` and `context_used`. The engine probes `Options[head]` (cached for builtins) to rank that call's options first. `notebook_codes` carries every entry, so "used in the notebook" follows the current text instead of accumulating names from earlier requests |
-| `inspect_request` | description, `status`, attributes, arity, `optionDefaults`, docs URL |
+| `complete_request` | matches, cursor span, per-item `status`, `type` (`function`/`variable`), `arity` when Woxi knows it, `option` (an option symbol such as `Axes`), `callOption` (an option of the call in context, which accepts with `->`) and `value` (a built-in symbol that evaluates to a value/directive such as `Red`, inserted bare). In a call's options region the request also carries `context_head` and `context_used`. The engine probes `Options[head]` (cached for builtins) to rank that call's options first. `notebook_codes` carries every entry, so "used in the notebook" follows the current text instead of accumulating names from earlier requests. The engine caches symbol tokens per entry so one changed entry re-tokenizes only that entry. Session symbols that shadow a builtin appear once |
+| `inspect_request` | description, `status`, attributes, arity, `optionDefaults`, `forms` (docs-derived or arity fallback), `examples` (validated doc calls) and `documentation` (manual Woxi page blocks) |
 | `is_complete_request` | `complete` / `incomplete` / `invalid` |
-| `diagnostics_request` | `status` plus items with severity, code, message and an optional `fix` |
-| `prototypes_request` | slot roles, names and examples learned from the examples |
-| `definitions_request` | per entry: definitions with name range, full range and parameters |
+| `diagnostics_request` | `status` plus items with severity, code, message, `range` and an optional `fix`. The request carries `cursor_pos` so a call the caret is still inside and that is short of its minimum arity stays quiet |
+| `prototypes_request` | generated forms for every documented head, loaded once from `engine/data/help.json` |
+| `definitions_request` | per entry: definitions with name range, full range and parameters. The engine caches each entry's serialized rows by its text hash, so an edit re-parses only the changed entry |
 | `format_request` | the formatted text of each code, through Woxi's formatter |
 | `catalog_request` | symbol count and `$Version` (Woxi extension) |
 
@@ -235,14 +252,15 @@ Priorities: NORMAL for everything the user is waiting on, BACKGROUND for the one
 ## What is not implemented, and why
 
 - Association keys (`assoc["..."]`). Woxi stores associations in a separate value store. `lookup_env_as_expr` deliberately returns just the symbol for them, so reading the keys would mean evaluating user code while typing. Only a literal `<|...|>` in the same entry could be read safely, which is a narrow enough case to skip for now.
-- Option values in the bar (`Frame -> ` -> `True`/`False`, `PlotRange -> ` -> `{Full, Automatic}`, ...). The idea is a row like the iterator row: chips that insert the value verbatim, strings and lists included, rather than completing a name. The blocker is data, not UI. Woxi exposes only `Options[f]`, one declared default per option (`Frame` -> `False`, `Axes` -> `True`, `PlotRange` -> `{Full, Automatic}`). Its LSP, documentation and source have no per-option set of allowed values and no `AllowedValues`-style API.
-- A row could start from that default, the boolean counterpart, and the values the notebook or the examples already used for the option, but it would be incomplete and sometimes misleading (`Axes -> False` is valid. `Method -> "..."` or a plot range's forms are not enumerable). A complete list needs an upstream API/table or a curated table with a stated provenance. Parked until one of those exists.
 - Go to definition is in the menu and in the About card. "Find references" is still absent (the jump is the useful half).
+- Option values cover the declared default and a small curated table of safe values (`True`/`False`, `Automatic`, `All`, `Full`, `Red`/`Blue`/`Dashed`/`Thick`, `"Orthographic"`, ...), not a complete allowed-values list. Woxi exposes only `Options[f]`, one declared default per option (`Frame` -> `False`, `Axes` -> `True`, `PlotRange` -> `{Full, Automatic}`), and its LSP, documentation and source have no per-option set of allowed values and no `AllowedValues`-style API. A complete list would need an upstream API/table or a much larger curated table with provenance. `Method -> "..."` and arbitrary option expressions still have to be typed.
 - Overlay squiggles, bracket matching and ghost text need a mirrored layer under the textarea. Everything above lives in the bar and the sheet instead.
-- Keyboard layout changes were proposed but not made: the plot pages still carry their 12 keys each, and no new "pattern" page exists. The action-bar changes so far are the cell page (`Undo`/`Redo`/`Insert`/`Delete`), the text page (`Cut`/`Copy`/`Paste`/`Format`) and the hold gesture. `?` still inserts `?`, as before.
+- Keyboard layout changes were proposed but not made: the plot pages still carry their 12 keys each, and no new "pattern" page or page indicator exists. The action-bar changes so far are the cell page (`Undo`/`Redo`/`Insert`/`Delete`), the text page (`Cut`/`Copy`/`Paste`/`Format`), the hold gesture, the readable chip row and the taller keys (44 dp pad, 46 dp bar). `?` still inserts `?`, as before.
 
 ## Test hooks
 
-`assist` (context state, context decision, candidates prefix and matches, caret, the stored selection, text, issues, definitions, bar key positions in device pixels), `assistaccept`, `assistsheet` (tab), `assistclose`, `type` (set text without evaluating), `keys` (a key by label), `caret` (`<at>` or `<start>,<end>`), `focus` (window focus, DOM focus and the entry's selection), `skeleton`, `wrap`, `diag`, `undo`, `redo`, `format`, `formatall`, `godef`.
+`assist` (context state, context decision, candidates prefix and matches, caret, the stored selection, text, issues, definitions, bar key positions in device pixels), `assistaccept`, `assistsheet` (tab, reports the item count and a text preview too), `assistclose`, `type` (set text without evaluating), `keys` (a key by label), `caret` (`<at>` or `<start>,<end>`), `focus` (window focus, DOM focus and the entry's selection), `skeleton`, `wrap`, `diag`, `undo`, `redo`, `format`, `formatall`, `godef`, `kbkeys` (device-pixel centers of every visible bar and pad key, plus keys whose label overflows its button.
+
+Labels are `encodeURIComponent`-escaped so a label with spaces or braces stays one token), `history` (undo/redo stack depths), and `metrics` (including the current `--woxi-ime-height` in CSS px). `assistsheet` reports `rows` (clickable rows with `data-assist-insert`/`template`) plus `items` and `text` (a preview of the panel), which covers the Call/About/Issues tabs that have no `data-assist-insert` rows.
 
 Device pixels, not CSS: the WebView is inset by the status bar, so a tap coordinate is `inset.top + css * dpr`.

@@ -354,6 +354,12 @@ export function createTestAction(menu) {
         );
         const viewport = window.visualViewport;
         const kbdRect = document.getElementById("woxi-keyboard").getBoundingClientRect();
+        const imeHeight =
+          parseFloat(
+            window
+              .getComputedStyle(window.document.documentElement)
+              .getPropertyValue("--woxi-ime-height")
+          ) || 0;
         log(
           "metrics: w=" +
             window.innerWidth +
@@ -365,12 +371,85 @@ export function createTestAction(menu) {
             document.documentElement.clientHeight +
             " vv=" +
             (viewport ? Math.round(viewport.height) + "@" + Math.round(viewport.offsetTop) : "-") +
+            " ime=" +
+            Math.round(imeHeight) +
             " kb=" +
             Math.round(kbdRect.top) +
             ".." +
             Math.round(kbdRect.bottom) +
             " sheet=" +
             (runtime.assist.dom ? runtime.assist.dom.className : "-")
+        );
+        break;
+      }
+      case "kbkeys": {
+        // Device-pixel centers of every visible bar and pad key, plus any key whose label
+        // overflows its button width. Used for real-touch tests and label-fit checks.
+        const dpr = window.devicePixelRatio || 1;
+        const insetTop =
+          parseFloat(
+            window
+              .getComputedStyle(window.document.documentElement)
+              .getPropertyValue("--woxi-inset-top")
+          ) || 0;
+        const collect = function (selector) {
+          const nodes = document.querySelectorAll(selector);
+          const rects = [];
+          const clipped = [];
+          for (let i = 0; i < nodes.length; i += 1) {
+            const node = nodes[i];
+            const rect = node.getBoundingClientRect();
+            const label = node.getAttribute("data-key") || node.textContent || "";
+            const safe = encodeURIComponent(label);
+            rects.push(
+              safe +
+                "@" +
+                Math.round((rect.left + rect.width / 2) * dpr) +
+                "," +
+                Math.round((insetTop + rect.top + rect.height / 2) * dpr)
+            );
+            const fit = node.querySelector(".woxi-key-fit");
+            let overflowing;
+            if (fit) {
+              const style = window.getComputedStyle(node);
+              const padding =
+                (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+              overflowing = fit.getBoundingClientRect().width > node.clientWidth - padding + 0.5;
+            } else {
+              overflowing = node.scrollWidth > node.clientWidth + 0.5;
+            }
+            if (overflowing) {
+              clipped.push(safe + "(" + node.scrollWidth + "/" + node.clientWidth + ")");
+            }
+          }
+          return { rects: rects, clipped: clipped };
+        };
+        const bar = collect("#woxi-kb-actions .woxi-key");
+        const pad = collect("#woxi-kb-keys .woxi-key");
+        log(
+          "kbkeys: page=" +
+            runtime.keyboard.pageId +
+            " bar=" +
+            bar.rects.join(" ") +
+            " | pad=" +
+            pad.rects.join(" ") +
+            " | clipped=" +
+            bar.clipped.concat(pad.clipped).join(",")
+        );
+        break;
+      }
+      case "history": {
+        const entry = activeEntry();
+        const history = entry && entry.history ? entry.history : null;
+        log(
+          "history: canUndo=" +
+            canUndo(entry) +
+            " canRedo=" +
+            canRedo(entry) +
+            " undo=" +
+            (history ? history.undo.length : 0) +
+            " redo=" +
+            (history ? history.redo.length : 0)
         );
         break;
       }
@@ -396,13 +475,27 @@ export function createTestAction(menu) {
           break;
         }
         runtime.assist.openSheet(argument || "matches");
+        const body = document.getElementById("woxi-assist-body");
+        const items = body
+          ? body.querySelectorAll(
+              ".woxi-assist-row,.woxi-assist-slot,.woxi-assist-issue,.woxi-assist-about-name"
+            ).length
+          : 0;
+        const preview = body
+          ? (body.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140)
+          : "";
         log(
           "assistsheet: " +
             (argument || "matches") +
             " rows=" +
             document.querySelectorAll(
               "#woxi-assist-body [data-assist-insert],#woxi-assist-body [data-assist-template]"
-            ).length
+            ).length +
+            " items=" +
+            items +
+            ' text="' +
+            preview +
+            '"'
         );
         break;
       }
@@ -490,7 +583,7 @@ export function createTestAction(menu) {
           log("wrap: none");
           break;
         }
-        runtime.assist.wrap(argument || "Simplify");
+        runtime.assist.wrap({ name: argument || "Simplify" });
         log("wrap: " + (argument || "Simplify"));
         break;
       }
@@ -710,59 +803,44 @@ export function createTestAction(menu) {
         break;
       case "multitouch": {
         // The reported case: one finger drags the pad, a second finger touches it, then the
-        // first finger finishes the drag. With 'lost' the first finger's touchend never
-        // arrives (a dropped event), which used to wedge the pad until the app restarted.
-        // Synthetic touch events, because adb cannot inject two fingers at once.
+        // first finger finishes the drag. With 'lost' the first pointer disappears without
+        // a pointerup, which used to wedge the pad until the app restarted. Synthetic
+        // PointerEvents, because adb cannot inject two fingers at once.
         const view = runtime.keyboard.padView;
         const lost = argument === "lost";
-        const points = {};
-        const list = function (ids) {
-          return ids.map(function (id) {
-            return points[id];
-          });
-        };
-        const send = function (type, id, x, y, others) {
-          points[id] = new window.Touch({
-            identifier: id,
-            target: view,
-            clientX: x,
-            clientY: y,
-            pageX: x,
-            pageY: y,
-            screenX: x,
-            screenY: y,
-            radiusX: 4,
-            radiusY: 4,
-            force: 1,
-          });
-          const remaining = type === "touchend" ? list(others) : list(others.concat([id]));
+        const send = function (type, id, x, y, primary) {
           view.dispatchEvent(
-            new window.TouchEvent(type, {
+            new window.PointerEvent(type, {
               bubbles: true,
               cancelable: true,
-              touches: remaining,
-              targetTouches: remaining,
-              changedTouches: [points[id]],
+              pointerId: id,
+              pointerType: "touch",
+              isPrimary: primary,
+              clientX: x,
+              clientY: y,
+              button: 0,
+              buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1,
             })
           );
         };
         try {
-          send("touchstart", 1, 900, 2050, []);
-          send("touchmove", 1, 700, 2050, []);
+          send("pointerdown", 1, 900, 2050, true);
+          send("pointermove", 1, 700, 2050, true);
           if (lost) {
-            // Finger 1 vanishes. Finger 3 starts a fresh gesture.
-            send("touchstart", 3, 800, 2200, []);
-            send("touchmove", 3, 600, 2200, []);
-            send("touchend", 3, 600, 2200, []);
+            // Pointer 1's capture is lost. Pointer 3 starts a fresh gesture.
+            send("lostpointercapture", 1, 700, 2050, true);
+            send("pointerdown", 3, 800, 2200, true);
+            send("pointermove", 3, 600, 2200, true);
+            send("pointerup", 3, 600, 2200, true);
           } else {
-            send("touchstart", 2, 500, 2200, [1]);
-            send("touchmove", 1, 500, 2050, [2]);
-            send("touchend", 2, 500, 2200, [1]);
-            send("touchmove", 1, 300, 2050, []);
-            send("touchend", 1, 300, 2050, []);
+            send("pointerdown", 2, 500, 2200, false);
+            send("pointermove", 1, 500, 2050, true);
+            send("pointerup", 2, 500, 2200, false);
+            send("pointermove", 1, 300, 2050, true);
+            send("pointerup", 1, 300, 2050, true);
           }
         } catch (err) {
-          log("multitouch: synthetic touches unsupported (" + err.message + ")");
+          log("multitouch: synthetic pointer events unsupported (" + err.message + ")");
           return;
         }
         window.setTimeout(function () {

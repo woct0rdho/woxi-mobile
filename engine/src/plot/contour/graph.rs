@@ -49,7 +49,7 @@ pub(super) fn repair_groups_with_grid(chains: &[ChainIn], grid: Grid) -> Vec<Cha
 }
 
 /// Reconstruct one style group. A group is one style, so chains can be joined
-/// without changing the colour/width of the result.
+/// without changing the color/width of the result.
 fn reconstruct(chains: &[&[Point]], kinds: &[usize], grid: Grid) -> Vec<ChainOut> {
     let normalized: Vec<Vec<Point>> = chains
         .iter()

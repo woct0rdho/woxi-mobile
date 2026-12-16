@@ -7,42 +7,6 @@ use crate::manipulate::{
 use crate::output::{graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text};
 use crate::plot::{capture_statement, register_plot, repair_graphic, repair_svg_contour, Capture};
 
-/// Splits a cell on top-level semicolons, respecting brackets and quoted strings. Woxi's
-/// statement splitter keeps `a = 2; Plot[...]` together, and `string_to_expr` parses only
-/// the first expression of a string, so a cell that holds several statements has to be
-/// split here before the last one is parsed.
-pub(crate) fn split_semicolons(text: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut start = 0usize;
-    for (index, ch) in text.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ';' if depth == 0 => {
-                parts.push(&text[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[start..]);
-    parts
-}
-
 /// The interpreter answers bare numbers, quoted strings and simple braced lists on a fast
 /// path that does not record `%`/`Out[]` history, which makes `%` after such a cell resolve
 /// to whatever came before it. Parenthesizing the statement routes it through the normal
@@ -189,7 +153,7 @@ pub(crate) fn evaluate_manipulate(body: &str, bindings_json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_all, literal_statement, split_semicolons};
+    use super::{evaluate_all, literal_statement};
 
     fn reset() {
         woxi::clear_state();
@@ -207,14 +171,6 @@ mod tests {
             literal_statement("Plot[Sin[x], {x, 0, 1}]"),
             "Plot[Sin[x], {x, 0, 1}]"
         );
-    }
-
-    #[test]
-    fn semicolons_split_at_top_level_only() {
-        assert_eq!(split_semicolons("a = 2; Plot[a x, {x, 0, 1}]").len(), 2);
-        assert_eq!(split_semicolons("f[1;2]; g").len(), 2);
-        assert_eq!(split_semicolons("\"a;b\"; c").len(), 2);
-        assert_eq!(split_semicolons("a = 2").len(), 1);
     }
 
     #[test]

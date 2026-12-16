@@ -50,7 +50,7 @@ pub(super) const THROUGH_OFFSET_STEPS: f64 = 0.55;
 /// radii is a different contour, not a continuation.
 pub(super) const MAX_GAP_STEPS: f64 = CONTACT_STEPS * 2.0;
 
-/// A junction point farther than this from the zone centre is treated as an
+/// A junction point farther than this from the zone center is treated as an
 /// unstable fit and replaced by the mean arm tip.
 pub(super) const MAX_JUNCTION_RADIUS_STEPS: f64 = MAX_GAP_STEPS + 1.0;
 

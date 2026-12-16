@@ -1,20 +1,16 @@
-//! JSON helpers: escaping, the flat field readers a request body needs, and the reply envelopes.
+//! JSON helpers: escaping, the field readers a request body needs, and the reply envelopes.
+//!
+//! Request decoding uses `serde_json`: the requests cross the JS bridge as real JSON, so
+//! strings, escapes and UTF-16 surrogate pairs are the parser's job, not a hand-written
+//! scanner's.
+
+use serde_json::Value;
 
 /// Minimal JSON string escaping (the interpreter output is the payload).
 pub(crate) fn json_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
+    // `to_string` of a `&str` never fails and always yields a quoted JSON string.
+    let quoted = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    quoted[1..quoted.len() - 1].to_string()
 }
 
 pub(crate) fn json_number(value: f64) -> String {
@@ -59,44 +55,64 @@ pub(crate) fn json_range(range: (f64, f64)) -> String {
     json_array([json_number(range.0), json_number(range.1)])
 }
 
-/// The byte offset of `"key":` outside a JSON string, or `None`. The field readers used
-/// to search the raw request text, so a code string containing `"cursor_pos"` or
-/// `"notebook_codes"` could be mistaken for the real field. The requests are flat
-/// objects of scalars/arrays under `content`, so one string-aware pass is enough.
-fn find_key(json: &str, key: &str) -> Option<usize> {
-    let needle = format!("\"{key}\"");
-    let bytes = json.as_bytes();
-    let mut i = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let byte = bytes[i];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
+/// Parses one request body. Requests are plain JSON objects. An unreadable body behaves
+/// like an empty object so every field reader falls back to its default.
+pub(crate) fn parse_request(json: &str) -> Value {
+    let mut value: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    if !value.is_object() {
+        value = Value::Object(Default::default());
+    }
+    value
+}
+
+/// The value of `key` in a decoded request. Requests carry their fields either at the top
+/// level or under `content`. A field inside `content` also wins over an unrelated occurrence
+/// deeper in a value, so search the top level and then `content` before walking the rest.
+fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    let object = value.as_object()?;
+    if let Some(found) = object.get(key) {
+        return Some(found);
+    }
+    if let Some(content) = object.get("content") {
+        if let Some(found) = content.as_object().and_then(|map| map.get(key)) {
+            return Some(found);
         }
-        if byte == b'"' {
-            if json[i..].starts_with(&needle) {
-                let mut after = i + needle.len();
-                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
-                    after += 1;
-                }
-                if after < bytes.len() && bytes[after] == b':' {
-                    return Some(i);
-                }
-            }
-            in_string = true;
+    }
+    for child in object.values() {
+        if let Some(found) = field(child, key) {
+            return Some(found);
         }
-        i += 1;
     }
     None
+}
+
+pub(crate) fn field_text(value: &Value, key: &str) -> Option<String> {
+    field(value, key)?.as_str().map(str::to_string)
+}
+
+pub(crate) fn field_number(value: &Value, key: &str) -> Option<f64> {
+    field(value, key)?.as_f64()
+}
+
+pub(crate) fn field_bool_opt(value: &Value, key: &str) -> Option<bool> {
+    let found = field(value, key)?;
+    Some(found.as_bool().unwrap_or(false))
+}
+
+pub(crate) fn field_numbers(value: &Value, key: &str) -> Option<Vec<f64>> {
+    let items = field(value, key)?.as_array()?;
+    items.iter().map(Value::as_f64).collect()
+}
+
+pub(crate) fn field_string_array(value: &Value, key: &str) -> Vec<String> {
+    let Some(items) = field(value, key).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 /// The message shape used by the plot-interaction channel: one request object in,
@@ -104,69 +120,17 @@ fn find_key(json: &str, key: &str) -> Option<usize> {
 /// and a reply reports `status` with an `ename`/`evalue` pair on failure, the way a
 /// Jupyter message does.
 pub(crate) fn json_field_text(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let at = find_key(json, key)? + needle.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    // Unescape as we go: user code arrives as a JSON string, so a `"PlotLabel -> \"hi\""`
-    // must come back out exactly as it was typed.
-    let mut value = String::new();
-    let mut chars = rest.chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => return Some(value),
-            '\\' => match chars.next()? {
-                'n' => value.push('\n'),
-                't' => value.push('\t'),
-                'r' => value.push('\r'),
-                'b' => value.push('\u{8}'),
-                'f' => value.push('\u{c}'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                }
-                other => value.push(other),
-            },
-            other => value.push(other),
-        }
-    }
-    None
+    field_text(&parse_request(json), key)
 }
 
 /// A boolean field that may be absent, so a request can default it (a missing picture means
 /// "send the markup", which is what a gesture frame leaves out by omitting the flag).
 pub(crate) fn json_field_bool_opt(json: &str, key: &str) -> Option<bool> {
-    let needle = format!("\"{key}\"");
-    let at = find_key(json, key)? + needle.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
-    Some(rest.starts_with("true"))
+    field_bool_opt(&parse_request(json), key)
 }
 
 pub(crate) fn json_field_number(json: &str, key: &str) -> Option<f64> {
-    let needle = format!("\"{key}\"");
-    let at = find_key(json, key)? + needle.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
-    let end = rest
-        .find(|c: char| {
-            !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')
-        })
-        .unwrap_or(rest.len());
-    if end == 0 {
-        return None;
-    }
-    rest[..end].parse().ok()
-}
-
-pub(crate) fn json_field_numbers(json: &str, key: &str) -> Option<Vec<f64>> {
-    let needle = format!("\"{key}\"");
-    let at = find_key(json, key)? + needle.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('[')?;
-    let end = rest.find(']')?;
-    rest[..end]
-        .split(',')
-        .map(|part| part.trim().parse::<f64>().ok())
-        .collect()
+    field_number(&parse_request(json), key)
 }
 
 pub(crate) fn json_handle(json: &str) -> Option<u64> {
@@ -175,8 +139,9 @@ pub(crate) fn json_handle(json: &str) -> Option<u64> {
 
 /// The range a request asks for, as `((x0, x1), (y0, y1))`.
 pub(crate) fn json_view(json: &str) -> Option<((f64, f64), (f64, f64))> {
-    let x = json_field_numbers(json, "x")?;
-    let y = json_field_numbers(json, "y")?;
+    let request = parse_request(json);
+    let x = field_numbers(&request, "x")?;
+    let y = field_numbers(&request, "y")?;
     if x.len() != 2 || y.len() != 2 {
         return None;
     }
@@ -208,55 +173,12 @@ pub(crate) fn reply_error(msg_type: &str, ename: &str, evalue: &str) -> String {
 /// A JSON array of strings under `key`. The notebook queries send arrays of entry
 /// texts, which is the only array shape they need.
 pub(crate) fn json_string_array(json: &str, key: &str) -> Vec<String> {
-    let needle = format!("\"{key}\"");
-    let Some(at) = find_key(json, key) else {
-        return Vec::new();
-    };
-    let rest = &json[at + needle.len()..];
-    let Some(start) = rest.find('[') else {
-        return Vec::new();
-    };
-    let mut chars = rest[start + 1..].chars().peekable();
-    let mut out = Vec::new();
-    while let Some(ch) = chars.next() {
-        if ch == ']' {
-            break;
-        }
-        if ch != '"' {
-            continue;
-        }
-        let mut value = String::new();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '"' => break,
-                '\\' => match chars.next() {
-                    Some('n') => value.push('\n'),
-                    Some('t') => value.push('\t'),
-                    Some('r') => value.push('\r'),
-                    Some('b') => value.push('\u{8}'),
-                    Some('f') => value.push('\u{c}'),
-                    Some('u') => {
-                        let hex: String = chars.by_ref().take(4).collect();
-                        if let Some(ch) =
-                            u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
-                        {
-                            value.push(ch);
-                        }
-                    }
-                    Some(other) => value.push(other),
-                    None => break,
-                },
-                other => value.push(other),
-            }
-        }
-        out.push(value);
-    }
-    out
+    field_string_array(&parse_request(json), key)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{json_field_number, json_field_text, json_string_array};
+    use super::{field_text, json_field_number, json_field_text, json_string_array, parse_request};
 
     #[test]
     fn a_code_string_that_names_a_field_does_not_win_over_the_real_field() {
@@ -283,5 +205,22 @@ mod tests {
     fn unicode_escapes_in_an_array_are_decoded() {
         let json = r#"{"codes":["a\u0000b","c\u00e9"]}"#;
         assert_eq!(json_string_array(json, "codes"), vec!["a\0b", "c\u{e9}"]);
+    }
+
+    #[test]
+    fn utf16_surrogate_pairs_are_decoded() {
+        // JavaScript JSON.stringify writes astral characters as surrogate pairs.
+        let json = r#"{"content":{"code":"\"\ud83d\ude00\"","cursor_pos":2}}"#;
+        let request = parse_request(json);
+        assert_eq!(
+            field_text(&request, "code").as_deref(),
+            Some("\"\u{1f600}\"")
+        );
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_reads_as_empty() {
+        assert_eq!(json_field_text("not json", "code"), None);
+        assert_eq!(json_field_number("not json", "cursor_pos"), None);
     }
 }

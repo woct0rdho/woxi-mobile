@@ -103,7 +103,7 @@ export function boxCorners(box) {
 // The half-extents of the box's projected rectangle at one camera, in projection
 // units (what `projectPoint` returns before its division by the scale). The
 // projection is not symmetric under perspective, so this takes the larger of the
-// two sides: the box is drawn centred on the box centre, which is what the fit
+// two sides: the box is drawn centered on the box center, which is what the fit
 // must fit.
 export function projectedExtent(box, camera) {
   const corners = boxCorners(box);
@@ -167,7 +167,7 @@ export function envelopeAspect(envelope) {
 // the tick labels. The scale is the same in both directions in pixels, so the box
 // keeps its shape: the caller's `scaleY` is `scaleX * height / width`.
 //
-// The box stays centred on the card - the centre is the pivot a pinch zooms
+// The box stays centered on the card - the center is the pivot a pinch zooms
 // about - so a pad on one side has to be matched on the other.
 export function fitScale(halfX, halfY, width, height, pads) {
   const pad = pads || {};
@@ -187,7 +187,7 @@ export function depthRange(distance, box) {
   return [near, far];
 }
 
-// The point on the viewport-parallel plane through the box centre under a client
+// The point on the viewport-parallel plane through the box center under a client
 // coordinate. At depth zero the perspective factor is one, so this is a plain
 // right/up displacement in box coordinates.
 export function viewportPlanePoint(x, y, width, height, basis, scaleX, scaleY) {
@@ -201,7 +201,7 @@ export function viewportPlanePoint(x, y, width, height, basis, scaleX, scaleY) {
 }
 
 // The data view whose box coordinates satisfy `b' = scale * b + translate` per
-// axis. A screen-space similarity about the box-centre plane is exactly this
+// axis. A screen-space similarity about the box-center plane is exactly this
 // transform, so points on that plane follow the fingers.
 export function transformView(view, box, scale, translate) {
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
@@ -259,7 +259,7 @@ export function zoomCeiling(view, minimums) {
   return Number.isFinite(ceiling) ? Math.max(1, ceiling) : 1;
 }
 
-// A uniform zoom about the box-centre plane. `factor > 1` zooms in.
+// A uniform zoom about the box-center plane. `factor > 1` zooms in.
 export function zoomView(view, box, factor) {
   const scale = Number.isFinite(factor) && factor > 0 ? factor : 1;
   return transformView(view, box, scale, [0, 0, 0]);

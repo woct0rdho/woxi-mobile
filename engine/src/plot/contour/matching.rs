@@ -284,8 +284,8 @@ fn zone_point(zone: &Zone, arms: &[ProvisionalArm], pairs: &[(usize, usize)]) ->
         matrix[0][1] += normal.0 * normal.1;
         matrix[1][1] += normal.1 * normal.1;
         let origin = (
-            (line.origin.0 - zone.centre.0) / scale,
-            (line.origin.1 - zone.centre.1) / scale,
+            (line.origin.0 - zone.center.0) / scale,
+            (line.origin.1 - zone.center.1) / scale,
         );
         let dot = dot(normal, origin);
         rhs[0] += normal.0 * dot;
@@ -297,10 +297,10 @@ fn zone_point(zone: &Zone, arms: &[ProvisionalArm], pairs: &[(usize, usize)]) ->
         return mean_tip(arms, pairs);
     }
     let point = (
-        zone.centre.0 + scale * (rhs[0] * matrix[1][1] - rhs[1] * matrix[0][1]) / det,
-        zone.centre.1 + scale * (matrix[0][0] * rhs[1] - matrix[1][0] * rhs[0]) / det,
+        zone.center.0 + scale * (rhs[0] * matrix[1][1] - rhs[1] * matrix[0][1]) / det,
+        zone.center.1 + scale * (matrix[0][0] * rhs[1] - matrix[1][0] * rhs[0]) / det,
     );
-    if distance(point, zone.centre) > MAX_JUNCTION_RADIUS_STEPS {
+    if distance(point, zone.center) > MAX_JUNCTION_RADIUS_STEPS {
         return mean_tip(arms, pairs);
     }
     point

@@ -63,7 +63,7 @@ function thinLabels(axis, project) {
     const a = project(kept[i - 1].at);
     const b = project(kept[i].at);
     if (Math.hypot(b.x - a.x, b.y - a.y) < LABEL_MIN_ALONG) {
-      // Drop the neighbour that is not an end label (the earlier one of the two
+      // Drop the neighbor that is not an end label (the earlier one of the two
       // when both are interior, so the set stays evenly spread).
       kept.splice(i === kept.length - 1 ? i - 1 : i, 1);
       i = Math.max(0, i - 2);
@@ -73,7 +73,7 @@ function thinLabels(axis, project) {
 }
 
 // How coarsely the camera orientations are sampled when measuring the room the
-// labels need. They are at most a few pixels apart from their neighbours.
+// labels need. They are at most a few pixels apart from their neighbors.
 const PAD_AZIMUTHS = 8;
 const PAD_ELEVATIONS = 5;
 
@@ -148,7 +148,7 @@ export function buildAxes(scene, view, camera, theme) {
     const yEnd = [nearX * scene.box[0], scene.box[1], low[2]];
     // The z edge is the leftmost or rightmost vertical edge, so its labels sit beside
     // the silhouette rather than over the surface (Woxi's rule). Of the two, the one
-    // farther from the box centre's projection is taken.
+    // farther from the box center's projection is taken.
     let minX = Infinity;
     let maxX = -Infinity;
     let minIndex = 0;
@@ -218,7 +218,7 @@ function axisFrames(axes, camera, scaleX, scaleY, width, height) {
     const length = Math.hypot(dx, dy);
     if (!(length > 1)) continue;
     // Woxi fixes the mark side to the projected axis direction and sends
-    // only the labels away from the box centre.
+    // only the labels away from the box center.
     const markX = -dy / length;
     const markY = dx / length;
     let perpX = markX;

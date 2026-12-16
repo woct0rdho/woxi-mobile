@@ -35,7 +35,7 @@
 //! coordinates. Re-evaluating the entry produces a fresh handle, i.e. the original view.
 //!
 //! A 3D plot carries a `plot3d` field instead of an SVG: its data-space vertices,
-//! triangle indices, face colours, line segments and per-endpoint line colours, camera,
+//! triangle indices, face colors, line segments and per-endpoint line colors, camera,
 //! current `PlotRange` view, sampled coverage and card size are a scene the client draws
 //! at display rate (`engine/src/scene3d`). The client owns the camera and data-view
 //! gestures. No plot request is made for a rotate, pan or uniform zoom while the view
@@ -64,7 +64,7 @@
 //! {"msg_type":"complete_reply","status":"ok","content":{
 //!   "matches":["Plot","Plot3D"],"cursor_start":0,"cursor_end":3,
 //!   "metadata":{"_jupyter_types_experimental":[{"text":"Plot",...}],
-//!               "_woxi":[{"status":"implemented","category":"plotting","arity":[1,2],"option":false,"callOption":false}]}}}
+//!               "_woxi":[{"status":"implemented","category":"plotting","arity":[1,2],"option":false,"callOption":false,"value":false}]}}}
 //! ```
 //!
 //! `catalog_request` is a Woxi extension (Jupyter has no message for the whole

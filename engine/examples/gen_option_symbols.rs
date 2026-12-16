@@ -7,7 +7,7 @@
 //!
 //! Run from `engine/`:
 //!
-//! ```text
+//! ```sh
 //! cargo run --profile fast --example gen_option_symbols -- data/option_symbols.txt
 //! ```
 

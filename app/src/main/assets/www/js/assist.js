@@ -8,10 +8,9 @@
 // The engine answers over Jupyter-shaped messages: `complete_request`,
 // `inspect_request`, `is_complete_request`, `diagnostics_request`,
 // `prototypes_request`, `definitions_request`, plus the `catalog_request` extension.
-// None of them evaluates the entry. Slot names and roles are the one thing the engine
-// cannot know (Wolfram has no usage patterns in Woxi's registry), so they live in
-// `prototypes.js` and are enriched with what `prototypes_request` learns from the
-// shipped examples.
+// None of them evaluates the entry. Call forms and slot names come from the generated
+// docs data (`engine/data/help.json`), loaded through `prototypes_request`. The app's
+// own option/value policy tables live in `prototypes.js`.
 //
 // This file is the controller and the state schema. The feature modules install their
 // methods on `Assist.prototype` (the same pattern as `assist-sheet.js`), so they never
@@ -29,7 +28,7 @@ import { installSheet } from "./assist-sheet.js";
 import { installSkeleton } from "./assist-skeleton.js";
 
 function Assist(sink) {
-  this.sink = sink; // {read, replace, setCaret, select, evaluate, templates, entryId, entryKey, codes}
+  this.sink = sink; // {read, replace, setCaret, select, evaluate, entryId, entryKey, codes}
   this.keyboard = null;
   this.query = null;
   this.seq = 0;
@@ -49,14 +48,16 @@ function Assist(sink) {
   this.catalogAsked = false;
   this.dom = null;
   this.keysSignature = "";
-  this.learned = Object.create(null); // head -> [variant] from the engine
-  this.variantCache = Object.create(null); // head -> merged variants
-  this.learnedAsked = false;
+  this.forms = Object.create(null); // head -> [variant] from the generated docs data
+  this.variantCache = Object.create(null); // head -> resolved variants (docs or fallback)
+  this.formsAsked = false;
   this.definitions = []; // [{entry, name, params, start, end, full}]
   this.definitionsAsked = "";
   this.definitionsEntries = 0;
   this.definitionsGeneration = 0;
   this.definitionsTimer = null;
+  this.definitionsCodes = null; // last notebook snapshot seen by scheduleDefinitions
+  this.definitionsRevision = 0;
   this.issues = { code: "", items: [] };
   this.diagnosticsTimer = null;
   this.variantChoice = Object.create(null); // head@entry -> index chosen in the call card
@@ -92,11 +93,12 @@ Assist.prototype.ensureCatalog = function () {
 Assist.prototype.action = function (data) {
   if (!data) return;
   if (data.kind === "accept") this.apply(data.name, data.type, data);
+  else if (data.kind === "value") this.apply(data.name, undefined, data);
   else if (data.kind === "option") this.apply(data.name, undefined, { callOption: true });
   else if (data.kind === "next") this.nextSlot();
-  else if (data.kind === "call") this.openSheet("call");
-  else if (data.kind === "issues") this.openSheet("issues");
-  else if (data.kind === "more") this.openSheet("matches");
+  else if (data.kind === "call") this.toggleSheet("call");
+  else if (data.kind === "issues") this.toggleSheet("issues");
+  else if (data.kind === "more") this.toggleSheet("matches");
 };
 
 // Session symbols change when an entry runs, so the ranked answers are stale.
@@ -110,11 +112,13 @@ Assist.prototype.invalidate = function () {
   }
   this.definitionsGeneration += 1;
   this.clearMatchCache();
+  this.variantCache = Object.create(null);
   this.candidates = null;
   this.about = null;
   this.definitions = [];
   this.definitionsAsked = "";
   this.definitionsEntries = 0;
+  this.definitionsCodes = null;
   if (this.definitionsTimer) {
     window.clearTimeout(this.definitionsTimer);
     this.definitionsTimer = null;

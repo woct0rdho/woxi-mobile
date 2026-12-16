@@ -12,9 +12,9 @@ The renderer keeps one WebGL2 context per plot and does not impose a context cap
 
 ## Tests now and the option gap
 
-The 3D path now has a statement-level option matrix, a scene fingerprint fixture, a geometry-invariant test and the evaluation-path test. The engine tests assert that a supported head produces a scene and that an option the scene does not model leaves the picture as an SVG. They also cover the per-head `PlotRange` matrix, `Boxed`/`Axes` policy, Spherical's `Graphics3D` padding and data-shaped box, explicit Spherical/Parametric view boxes, the one-axis-empty `Plot3D` rule, the RegionPlot3D cube, ParametricPlot3D mesh and palette, the empty `MeshStyle`/`BoundaryStyle` forms, the f32-precision fallback, the explicit-default-color sentinel, the standalone quad diagonal, the corrected Woxi camera distance, the default Plot3D boundary, per-line colours and a Spherical z-only range.
+The 3D path now has a statement-level option matrix, a scene fingerprint fixture, a geometry-invariant test and the evaluation-path test. The engine tests assert that a supported head produces a scene and that an option the scene does not model leaves the picture as an SVG. They also cover the per-head `PlotRange` matrix, `Boxed`/`Axes` policy, Spherical's `Graphics3D` padding and data-shaped box, explicit Spherical/Parametric view boxes, the one-axis-empty `Plot3D` rule, the RegionPlot3D cube, ParametricPlot3D mesh and palette, the empty `MeshStyle`/`BoundaryStyle` forms, the f32-precision fallback, the explicit-default-color sentinel, the standalone quad diagonal, the corrected Woxi camera distance, the default Plot3D boundary, per-line colors and a Spherical z-only range.
 
-A malformed line, a custom `MeshShading`, an invalid `BoxRatios`, and a `GraphicsComplex` vertex-colour or texture directive make the scene static rather than silently changing the picture. The JS tests cover camera basis (including the pole), perspective and orthographic projection, depth range, data-to-box mapping, view transforms, viewport-plane mapping, range zoom, tick formatting, adaptive axis selection, unboxed axis buffers, geometry decoding and rejection of inconsistent buffers, and the no-WebGL card.
+A malformed line, a custom `MeshShading`, an invalid `BoxRatios`, and a `GraphicsComplex` vertex-color or texture directive make the scene static rather than silently changing the picture. The JS tests cover camera basis (including the pole), perspective and orthographic projection, depth range, data-to-box mapping, view transforms, viewport-plane mapping, range zoom, tick formatting, adaptive axis selection, unboxed axis buffers, geometry decoding and rejection of inconsistent buffers, and the no-WebGL card.
 
 The render tests cover the card, its ImageSize style, its theme, its scene index, SVG absence and malformed-scene rejection. The notebook test covers the custom MIME round trip. It still lacks a golden comparison against Woxi's SVG, a recorded real-gesture test that asserts no plot request is sent, and a non-default-camera notebook test. The 2D path has the scene grammar fixture, picture/option rejection (`unmodeled_options`), layout fingerprints, sample/refine tests and device frame tests.
 
@@ -24,8 +24,8 @@ The render tests cover the card, its ImageSize style, its theme, its scene index
 | `BoxRatios`, `Axes`, `Boxed`, `PlotRange`, `ImageSize` | yes | `Boxed`, `PlotRange`, `ImageSize`, `Axes -> True`, `SphericalPlot3D` `Axes -> False`, `SphericalPlot3D` `Boxed -> False` unboxed axes, and `ParametricPlot3D`/`SphericalPlot3D` `BoxRatios`. Other heads' `Axes -> False`/`BoxRatios` stay static | yes: parse head-specific flags and the fixed card |
 | `AxesEdge`, `Ticks`, `AxesLabel`, `PlotLabel`, `PlotLegends`, `PlotLabels` | `Graphics3D`, some plot heads | ignored. Default ticks and no labels | yes: engine tick/box scene plus the 2D label overlay |
 | `AspectRatio`, `Background` | yes | `AspectRatio`, including its `Automatic` form, and `Background` stay static | yes: layout from the scene. Background needs a clear-color pass |
-| `PlotStyle`, `Opacity`, `ColorFunction`, `ColorFunctionScaling` | yes | colour/opacity from the structure. Thick/dash/specular forms stay static | yes: material/colour buffer. Exact specular needs Woxi's lighting model |
-| `Mesh`, `MeshFunctions`, `MeshShading`, `MeshStyle`, `BoundaryStyle` | yes | default and Parametric mesh lines, per-face colours where the structure carries them. Custom `Mesh`, `MeshFunctions`, `MeshShading` (including Parametric), `MeshStyle` and `BoundaryStyle` stay static | yes after extracting custom line styles and boundaries |
+| `PlotStyle`, `Opacity`, `ColorFunction`, `ColorFunctionScaling` | yes | color/opacity from the structure. Thick/dash/specular forms stay static | yes: material/color buffer. Exact specular needs Woxi's lighting model |
+| `Mesh`, `MeshFunctions`, `MeshShading`, `MeshStyle`, `BoundaryStyle` | yes | default and Parametric mesh lines, per-face colors where the structure carries them. Custom `Mesh`, `MeshFunctions`, `MeshShading` (including Parametric), `MeshStyle` and `BoundaryStyle` stay static | yes after extracting custom line styles and boundaries |
 | `RegionFunction`, `Contours`, `ContourStyle` | yes | `RegionFunction` stays static (a clipped grid is not a shape the extractor models). `Contours`/`ContourStyle` are modeled for `ContourPlot3D` | yes |
 | `Filling` | `Plot3D` | not in the symbolic structure. The walls are missing | yes after adding the fill geometry |
 | `Lighting`, `Specularity`, `Glow` | yes | fixed two-sided light. Options ignored | yes, by porting the lighting model |
@@ -34,7 +34,7 @@ The render tests cover the card, its ImageSize style, its theme, its scene index
 | `Texture`, `TextureCoordinateFunction` | yes | ignored | possible with UVs and a texture atlas, but not the first version |
 | `Sphere`, `Cuboid`, `Cylinder`, `Cone`, `Tube`, 3D text, vector/stream plots | yes | static SVG | yes after engine tessellation. Not now |
 
-Woxi's own support is uneven. `Plot3D` reads `PlotStyle`, `ImageSize`, `Mesh*`, `RegionFunction`, `Filling`, `BoundaryStyle`, `PlotRange`, `Boxed`, `AxesLabel`, `ColorFunction` and `ColorFunctionScaling`. It writes a fixed `BoxRatios` and a default camera, and its sampler uses a fixed 50x50 grid regardless of `PlotPoints`. `ParametricPlot3D`, `ContourPlot3D`, `RegionPlot3D` and `SphericalPlot3D` have their own option loops. `Graphics3D` carries the complete camera, tick, box, lighting and background set, but the plot heads do not all forward or honour the same subset.
+Woxi's own support is uneven. `Plot3D` reads `PlotStyle`, `ImageSize`, `Mesh*`, `RegionFunction`, `Filling`, `BoundaryStyle`, `PlotRange`, `Boxed`, `AxesLabel`, `ColorFunction` and `ColorFunctionScaling`. It writes a fixed `BoxRatios` and a default camera, and its sampler uses a fixed 50x50 grid regardless of `PlotPoints`. `ParametricPlot3D`, `ContourPlot3D`, `RegionPlot3D` and `SphericalPlot3D` have their own option loops. `Graphics3D` carries the complete camera, tick, box, lighting and background set, but the plot heads do not all forward or honor the same subset.
 
 ## Plot range, box ratios and the card
 
@@ -43,25 +43,25 @@ Three different things are often confused:
 - `BoxRatios -> {rx, ry, rz}` fixes the shape of the normalized box. It does not fix the data interval. With data spans `sx, sy, sz`, the screen length of one data unit on each axis is proportional to `rx/sx : ry/sy : rz/sz` (the common factor is the camera/fit scale). So once `PlotRange` fixes the spans, choosing `BoxRatios` proportional to the desired unit lengths times the spans gives a chosen ratio of unit lengths. Equal data-unit lengths need `BoxRatios` proportional to the data spans.
 - `ImageSize` and `AspectRatio` size the outer card. They do not change the box ratios or the data-unit ratio. The whole projection is scaled into the card.
 
-Measured Woxi behaviour (host, before the JNI/WebView overhead. The SVG root is the card):
+Measured Woxi behavior (host, before the JNI/WebView overhead. The SVG root is the card):
 
 | Statement | Woxi SVG card | Meaning |
 |---|---:|---|
-| `Plot3D[Sin[x] Cos[y], ..., BoxRatios -> {1,2,3}]` | 360x273, same as default | `Plot3D` does not honour `BoxRatios` in its standalone SVG |
-| `ParametricPlot3D[torus, ..., BoxRatios -> {1,2,3}]` | 253x432 | `ParametricPlot3D` honours `BoxRatios` |
-| `SphericalPlot3D[..., BoxRatios -> {1,2,3}]` | 239x432 | `SphericalPlot3D` honours `BoxRatios` |
-| `ContourPlot3D[..., BoxRatios -> {1,2,3}]` | 360x387, same as default | `ContourPlot3D` does not honour it |
-| `RegionPlot3D[..., BoxRatios -> {1,2,3}]` | 360x380, same as default | `RegionPlot3D` does not honour it |
-| `ListPlot3D[..., BoxRatios -> {1,2,3}]` | 360x270, same as default | `ListPlot3D` does not honour it |
-| `Graphics3D[{Sphere[]}, BoxRatios -> {1,2,3}]` | 235x432 | `Graphics3D` honours it |
+| `Plot3D[Sin[x] Cos[y], ..., BoxRatios -> {1,2,3}]` | 360x273, same as default | `Plot3D` does not honor `BoxRatios` in its standalone SVG |
+| `ParametricPlot3D[torus, ..., BoxRatios -> {1,2,3}]` | 253x432 | `ParametricPlot3D` honors `BoxRatios` |
+| `SphericalPlot3D[..., BoxRatios -> {1,2,3}]` | 239x432 | `SphericalPlot3D` honors `BoxRatios` |
+| `ContourPlot3D[..., BoxRatios -> {1,2,3}]` | 360x387, same as default | `ContourPlot3D` does not honor it |
+| `RegionPlot3D[..., BoxRatios -> {1,2,3}]` | 360x380, same as default | `RegionPlot3D` does not honor it |
+| `ListPlot3D[..., BoxRatios -> {1,2,3}]` | 360x270, same as default | `ListPlot3D` does not honor it |
+| `Graphics3D[{Sphere[]}, BoxRatios -> {1,2,3}]` | 235x432 | `Graphics3D` honors it |
 | `Plot3D[..., ImageSize -> {300,200}]` | 300x200 | Exact outer card |
 | `Plot3D[..., ImageSize -> 300]` | 300 wide, height from the box's envelope | Width fixed, height follows the box |
 | `Plot3D[..., ImageSize -> Full]` | width 100%, viewBox 720x720 | Full-width form |
 | `Plot3D[..., AspectRatio -> 1/2]` | 360x360 | `Plot3D` forces a square card and ignores the value |
-| `Graphics3D[{Sphere[]}, AspectRatio -> 1/2]` | 360x180 | `Graphics3D` honours `AspectRatio` (2 gives 360x720) |
+| `Graphics3D[{Sphere[]}, AspectRatio -> 1/2]` | 360x180 | `Graphics3D` honors `AspectRatio` (2 gives 360x720) |
 | Default `Plot3D` | 360x273 | Auto height follows the projected box, including its labels |
 
-So the exact answer is: Woxi supports the data range everywhere the head reads `PlotRange`. Supports a meaningful box shape through `BoxRatios` only on `ParametricPlot3D`, `SphericalPlot3D` and `Graphics3D`. Supports a fixed outer card through `ImageSize` on the plot heads, and supports a meaningful outer `AspectRatio` only on `Graphics3D`. The plot-head `AspectRatio` behaviour is a square card at the default height, not a ratio. With no explicit height, Woxi re-fits the card to the projected box for every view, so a rotated view changes the card's shape. `ImageSize -> {w,h}` pins it.
+So the exact answer is: Woxi supports the data range everywhere the head reads `PlotRange`. Supports a meaningful box shape through `BoxRatios` only on `ParametricPlot3D`, `SphericalPlot3D` and `Graphics3D`. Supports a fixed outer card through `ImageSize` on the plot heads, and supports a meaningful outer `AspectRatio` only on `Graphics3D`. The plot-head `AspectRatio` behavior is a square card at the default height, not a ratio. With no explicit height, Woxi re-fits the card to the projected box for every view, so a rotated view changes the card's shape. `ImageSize -> {w,h}` pins it.
 
 Our current path: the scene takes explicit `PlotRange` from the source or structure options, uses the source iterators for the initial view (`Plot3D` x/y, `ContourPlot3D`/`RegionPlot3D` all three), keeps the sampled point extents as `coverage`, sends data-space vertices, and generates ticks from the current view. `Plot3D` x/y ranges are intersected with the caller's iterators, as Woxi does. Both intersections must be non-empty before either domain is narrowed. `Plot3D` also reconstructs Woxi's default black boundary from the grid edges (`BoundaryStyle -> None` removes it). `ParametricPlot3D`'s default mesh lines, and since Woxi 0.5.0 the `ContourPlot3D` mesh lines as well, are `Line` primitives in the structure itself and are read from there. The `Plot3D` boundary is the one 3D line still reconstructed.
 
@@ -77,7 +77,7 @@ The 3D policy is an allowlist keyed by the direct plot head. `Filling`, `AxesLab
 
 The policy is implemented in `scene3d`: direct supported heads only, known no-op forms allowed, and unsupported options returning the SVG path. `ImageSize` accepts a positive width, `{w}`, `{w,h}`, `{w,Automatic}`, `{Automatic,h}`, `{Automatic,Automatic}`, one-element named or numeric lists, the `{{wmin,wmax},{hmin,hmax}}` range form, `UpTo` in a dimension slot, named sizes (`Tiny`/`Small`/`Medium`/`Large`), `Full`, `Automatic`, and arithmetic forms that round-trip through Woxi's evaluator.
 
-`BoxRatios` is limited to the two heads Woxi honours. `AxesLabel`, `PlotLabel`, `PlotLegends` and `PlotLabels` in their `Automatic` forms stay static because the scene has no label representation. `Filling -> Automatic` is safe because it is a no-op. `Mesh -> All`, `MeshFunctions`, custom `MeshShading` (including on `ParametricPlot3D`), custom `MeshStyle` and custom `BoundaryStyle` stay static. The mesh lines come from the structure, so `Mesh -> None`, `Mesh -> False` (which turns the mesh off since Woxi 0.5.0) and `MeshStyle -> None` draw no lines, a positive `Mesh -> n` on `ParametricPlot3D` draws the `n` levels Woxi sampled, a negative count keeps the default, and `MeshStyle -> False` / `{}` keep the default mesh (Woxi keeps `False` as a style directive its renderer ignores).
+`BoxRatios` is limited to the two heads Woxi honors. `AxesLabel`, `PlotLabel`, `PlotLegends` and `PlotLabels` in their `Automatic` forms stay static because the scene has no label representation. `Filling -> Automatic` is safe because it is a no-op. `Mesh -> All`, `MeshFunctions`, custom `MeshShading` (including on `ParametricPlot3D`), custom `MeshStyle` and custom `BoundaryStyle` stay static. The mesh lines come from the structure, so `Mesh -> None`, `Mesh -> False` (which turns the mesh off since Woxi 0.5.0) and `MeshStyle -> None` draw no lines, a positive `Mesh -> n` on `ParametricPlot3D` draws the `n` levels Woxi sampled, a negative count keeps the default, and `MeshStyle -> False` / `{}` keep the default mesh (Woxi keeps `False` as a style directive its renderer ignores).
 
 `BoundaryStyle -> None` removes the default Plot3D boundary. `False` and `{}` keep it. The scene fixture is `tests/fixtures/scenes3d.txt`. regenerate it with `WOXI_UPDATE_SCENES3D=1 cargo test --profile fast the_scene_fingerprint_matches_the_fixture`. The remaining parity work is a golden comparison of the projected box, ticks and labels against the Woxi SVG at the default and a rotated camera. Golden frame images for the supported heads. A recorded real-gesture test that asserts no plot request is sent, and a notebook round trip with a non-default camera. Until that exists, the implementation is a working interactive path, not a full visual parity guarantee.
 
@@ -87,7 +87,7 @@ The policy is implemented in `scene3d`: direct supported heads only, known no-op
 
 The SVG path is not fast enough for interactive use. Woxi renders a 3D plot to SVG with a CPU painter's algorithm and the frontend used to show that SVG. A basic `Plot3D` takes about 50 ms on the host, 238 ms in the engine and another 233 ms in the WebView, and ships 1.83 MB of JSON (1.67 MB of SVG). A modest `ContourPlot3D` takes about 1.2 s on the device and ships 4.89 MB. Re-rendering that per gesture would be 1-4 FPS, far from the 60 FPS the 2D plots meet.
 
-It is fast enough to render once and interact on the client. Woxi already keeps the symbolic picture in `Expr::Graphics.structure` as a `Graphics3D` with a `GraphicsComplex` of indexed points and polygons. Extracting that geometry gives 2,601 points / 2,500 quads for the basic surface, 6,301 points / 11,244 cells for the sphere contour and 8,790 points / 15,928 cells for the region. Indexed `f32` vertices, `u32` indices and `u8` colours are roughly 100-450 KB raw (130-600 KB base64), 10-20 times smaller than the SVG, and the client can draw them with WebGL2 at the display rate.
+It is fast enough to render once and interact on the client. Woxi already keeps the symbolic picture in `Expr::Graphics.structure` as a `Graphics3D` with a `GraphicsComplex` of indexed points and polygons. Extracting that geometry gives 2,601 points / 2,500 quads for the basic surface, 6,301 points / 11,244 cells for the sphere contour and 8,790 points / 15,928 cells for the region. Indexed `f32` vertices, `u32` indices and `u8` colors are roughly 100-450 KB raw (130-600 KB base64), 10-20 times smaller than the SVG, and the client can draw them with WebGL2 at the display rate.
 
 WebGL2 benchmark in Chrome 133 on the emulator (one draw, depth and a simple light, with a read-back stall): 5k-200k triangles took 2.0-2.7 ms of CPU per frame. Canvas 2D took 6.8 ms at 5k triangles and 31 ms at 20k. The benchmark used the emulator's host GPU. A SwiftShader AVD is much slower and is not a representative device number. The order is right: a GPU renderer is required for nontrivial meshes, while the default 2.5k quads are easy.
 
@@ -104,17 +104,17 @@ With data spans `sx, sy, sz`, the screen length of one data unit is proportional
 
 ### One-finger rotation
 
-The default should be a turntable/orbit about the box centre: yaw and elevation change, the centre stays fixed on screen, and the initial card is not re-fitted. This is what Blender's default MMB orbit, Maya's Alt+MMB tumble, Fusion 360, Sketchfab and Three.js `OrbitControls` effectively do. The touched point does not stay under the finger, but the motion is predictable, the camera keeps its up direction, and the box centre remains fixed.
+The default should be a turntable/orbit about the box center: yaw and elevation change, the center stays fixed on screen, and the initial card is not re-fitted. This is what Blender's default MMB orbit, Maya's Alt+MMB tumble, Fusion 360, Sketchfab and Three.js `OrbitControls` effectively do. The touched point does not stay under the finger, but the motion is predictable, the camera keeps its up direction, and the box center remains fixed.
 
-Exact tracking of the picked surface point is possible but not a turntable. Raycast the finger onto the front-most surface point `P`, keep `p = P - C`, intersect the new finger ray with the sphere of radius `|p|` at `Q`, and rotate the camera by the minimal rotation that maps `p` to `Q`. The projection of `P` then lands exactly under the new finger and the centre stays fixed. This is a full 3D rotation: it can roll the camera, its axis is unstable when `P` is near the centre or nearly antipodal, and a small movement near the centre can cause a pathologically large rotation. It is closer to a trackball with the sphere radius set to the picked point's radius. It should not be the default.
+Exact tracking of the picked surface point is possible but not a turntable. Raycast the finger onto the front-most surface point `P`, keep `p = P - C`, intersect the new finger ray with the sphere of radius `|p|` at `Q`, and rotate the camera by the minimal rotation that maps `p` to `Q`. The projection of `P` then lands exactly under the new finger and the center stays fixed. This is a full 3D rotation: it can roll the camera, its axis is unstable when `P` is near the center or nearly antipodal, and a small movement near the center can cause a pathologically large rotation. It is closer to a trackball with the sphere radius set to the picked point's radius. It should not be the default.
 
-A trackball with a fixed virtual sphere is the natural middle ground: map the pointer to the sphere, apply the quaternion, and accept that only points on that sphere track exactly. The box centre stays fixed and the camera can roll. It is a reasonable optional mode, not the default orbit.
+A trackball with a fixed virtual sphere is the natural middle ground: map the pointer to the sphere, apply the quaternion, and accept that only points on that sphere track exactly. The box center stays fixed and the camera can roll. It is a reasonable optional mode, not the default orbit.
 
 ### Two-finger pan and uniform zoom
 
 A plane parallel to the viewport gives an exact, standard solution for translation plus uniform scale. A screen point maps to one point on that plane by intersecting the camera ray with it. A two-finger translation plus scale is a 2D similarity on the plane: translation is the midpoint movement, scale is the finger-distance ratio, and finger twist is ignored. If the data view is translated/scaled about a pivot on that plane, every point on the plane follows the fingers exactly. Points at other depths show the normal perspective parallax. No single plane can make two fingers at different depths exact.
 
-The default plane should be the box-centre plane. It needs no hit-testing, is robust, and makes the box centre the natural anchor. If the first touch hits a visible point, the plane can optionally be taken at that point's depth, making that point exact. For two fingers, the midpoint depth is a compromise. Two different depths cannot both be exact. A camera-distance dolly is a different operation and is not mixed with range zoom under the same gesture.
+The default plane should be the box-center plane. It needs no hit-testing, is robust, and makes the box center the natural anchor. If the first touch hits a visible point, the plane can optionally be taken at that point's depth, making that point exact. For two fingers, the midpoint depth is a compromise. Two different depths cannot both be exact. A camera-distance dolly is a different operation and is not mixed with range zoom under the same gesture.
 
 With data spans `sx, sy, sz` and `BoxRatios {rx, ry, rz}`, a data unit is displayed in the ratio `rx/sx : ry/sy : rz/sz`. Uniform zoom scales all three spans by the same factor and keeps that ratio. Single-axis zoom changes it. Panning translates the intervals without changing their spans. Ticks are generated locally from the new spans at display rate, so the box does not move and no engine request is needed for a tick update.
 
@@ -131,15 +131,15 @@ The client does the third. `projectedEnvelope` samples the turntable (azimuth al
 
 The card's own aspect follows the envelope as well (`envelopeAspect`), which is Woxi's "the height follows the box" rule made safe for rotation, capped at Woxi's 1.2 height-to-width limit. A card shaped like the envelope is the only shape in which the box can fill it and still fit at every orientation. `ImageSize -> {w,h}` pins both dimensions instead, and the fit letterboxes inside it.
 
-The tick labels also need room, and they sit a fixed number of pixels out from their ticks, so they are not part of the projection. `labelPads` measures the labels at the trial scale over the reachable orientations (the z labels swap sides and the x/y labels move between edges as the camera turns) and returns how far past the box's rectangle they reach on each side. The box stays centred on the card - the centre is the pivot a pinch zooms about - so the room on one side is taken on both. `fitProjection` measures and re-fits twice, which is enough for a fixed pixel offset. The result is that the box and its labels fill the card and nothing is cut at any angle.
+The tick labels also need room, and they sit a fixed number of pixels out from their ticks, so they are not part of the projection. `labelPads` measures the labels at the trial scale over the reachable orientations (the z labels swap sides and the x/y labels move between edges as the camera turns) and returns how far past the box's rectangle they reach on each side. The box stays centered on the card - the center is the pivot a pinch zooms about - so the room on one side is taken on both. `fitProjection` measures and re-fits twice, which is enough for a fixed pixel offset. The result is that the box and its labels fill the card and nothing is cut at any angle.
 
-`ImageSize -> {w,h}` pins both dimensions. A bare width lets the height follow the box's envelope, while `{Automatic,h}` is `h x h`, `{w,Automatic}` is `w x w`, and `{Automatic,Automatic}` is Woxi's 360 x 360 pair. `AspectRatio` is a square-card quirk on the plot heads and is not a usable ratio there. `Graphics3D` would honour it if that scene path is added later.
+`ImageSize -> {w,h}` pins both dimensions. A bare width lets the height follow the box's envelope, while `{Automatic,h}` is `h x h`, `{w,Automatic}` is `w x w`, and `{Automatic,Automatic}` is Woxi's 360 x 360 pair. `AspectRatio` is a square-card quirk on the plot heads and is not a usable ratio there. `Graphics3D` would honor it if that scene path is added later.
 
 The hard part is coverage, not the mapping. A 3D margin beyond the view is a domain margin in x/y (surface), u/v (parametric) or x/y/z (contour/region), not a 1D pad. `Plot3D` has a fixed 50x50 sampler and ignores `PlotPoints`, so it needs an engine sampler or an upstream change before a data-range pan can reveal new points. `ParametricPlot3D`, `SphericalPlot3D` and the contour/region heads can be re-evaluated with a new range and `PlotPoints`, but that is expensive and belongs on the idle path. The client must keep drawing the old coverage while a new one is in flight, as 2D does.
 
 The geometry is now data-space from extraction onward. The client maps it into the fixed box with the current view uniforms, clips it against the view in the fragment shader, and keeps the surface buffers uploaded while a gesture changes only the camera, the view uniforms and the local tick geometry. `ImageSize`/card aspect are part of the fixed layout: `{w,h}` pins both dimensions, `{Automatic,Automatic}` is 360 x 360, `{Automatic,h}` is `h x h`, `{w,Automatic}` is `w x w`, a one-element list unwraps to its named or numeric size, the min/max range form uses 360-square defaults, a bare width takes the box's rotation envelope as its height, and Woxi's plot-head `AspectRatio` is a square-card quirk rather than a usable ratio.
 
-The interaction is implemented as designed: turntable orbit about the box centre for one finger, and viewport-plane translation plus uniform range zoom about the box-centre plane for two fingers. Exact arbitrary surface-point tracking during rotation remains an optional trackball, not the default. The first two phases are done: (1) explicit `PlotRange`, head-specific `BoxRatios`, `ImageSize` and data-space geometry with local ticks. (2) turntable rotation with a fixed card, plus two-finger centre-plane pan/uniform zoom inside the gesture bounds. The remaining phases are (3) asynchronous re-sampling and margins for the heads that support it, (4) range gestures for `Plot3D` only after it has a sampler that can extend the domain, and (5) golden projection, gesture and coverage-boundary tests.
+The interaction is implemented as designed: turntable orbit about the box center for one finger, and viewport-plane translation plus uniform range zoom about the box-center plane for two fingers. Exact arbitrary surface-point tracking during rotation remains an optional trackball, not the default. The first two phases are done: (1) explicit `PlotRange`, head-specific `BoxRatios`, `ImageSize` and data-space geometry with local ticks. (2) turntable rotation with a fixed card, plus two-finger center-plane pan/uniform zoom inside the gesture bounds. The remaining phases are (3) asynchronous re-sampling and margins for the heads that support it, (4) range gestures for `Plot3D` only after it has a sampler that can extend the domain, and (5) golden projection, gesture and coverage-boundary tests.
 
 ## Architecture
 
@@ -148,7 +148,7 @@ One evaluation produces one `plot3d` item:
 ```
 Woxi evaluation
   -> Expr::Graphics { is_3d, structure: Graphics3D[GraphicsComplex] }
-  -> engine scene3d extraction (vertices, cells, colours, lines, camera, ranges)
+  -> engine scene3d extraction (vertices, cells, colors, lines, camera, ranges)
   -> compact JSON item (base64 typed arrays)
   -> client WebGL2 renderer + 2D label overlay
 ```
@@ -163,7 +163,7 @@ A new `engine/src/scene3d` module takes the `Graphics` expression after evaluati
 - `ContourPlot3D`, `RegionPlot3D`,
 - `SphericalPlot3D`.
 
-`Polygon` may be one indexed cell or a multipolygon (a list of cells). Contour and region plots use the latter. A quadrilateral is split on its b-d diagonal, matching Woxi's standalone surface triangulation. `Line` becomes line segments. Colours and opacities are taken from the `RGBColor`/`Opacity` directives that wrap the faces (a `ColorFunction` wraps each cell. A default surface has one style). Mesh and default-boundary line colours are sent per endpoint. Normals are computed on the client.
+`Polygon` may be one indexed cell or a multipolygon (a list of cells). Contour and region plots use the latter. A quadrilateral is split on its b-d diagonal, matching Woxi's standalone surface triangulation. `Line` becomes line segments. Colors and opacities are taken from the `RGBColor`/`Opacity` directives that wrap the faces (a `ColorFunction` wraps each cell. A default surface has one style). Mesh and default-boundary line colors are sent per endpoint. Normals are computed on the client.
 
 Any picture with a primitive the scene cannot express - `Sphere`, `Cuboid`, `Tube`, textures, raster/volume data - is left as the existing static SVG. That includes `Graphics3D` primitives, `VectorPlot3D`, `StreamPlot3D`, `DensityPlot3D`, `Image3D`, charts and `ListLinePlot3D` (which has no structure). There is no second interaction path and no placeholder.
 
@@ -198,8 +198,8 @@ WebGL2 is required. A missing context hides the card. A lost context hides it un
 
 ### Interaction
 
-- one-finger drag: turntable orbit (azimuth/elevation, elevation clamped away from the poles). The box centre stays fixed,
-- two-finger pinch/drag: a screen-space translation plus uniform scale on the viewport-parallel plane through the box centre, applied as a uniform range zoom/pan. Points on that plane follow the fingers exactly, while other depths show the usual projective parallax under a perspective camera,
+- one-finger drag: turntable orbit (azimuth/elevation, elevation clamped away from the poles). The box center stays fixed,
+- two-finger pinch/drag: a screen-space translation plus uniform scale on the viewport-parallel plane through the box center, applied as a uniform range zoom/pan. Points on that plane follow the fingers exactly, while other depths show the usual projective parallax under a perspective camera,
 - finger twist: ignored, because a pure range pan/zoom cannot represent it,
 - range gestures: clamped to the scene's gesture bounds (the sampled coverage plus the initial view). At the initial full view a pinch can zoom in and then pan, but cannot zoom out past those bounds. Zooming in is also limited to `MIN_SPAN_FRACTION` (5%) of the initial span, so repeated pinches cannot collapse the view.
 - double tap: reset the camera and the initial data view.
@@ -233,7 +233,7 @@ The work order below is what was done:
 - Engine extraction, tests and payload measurements. Supported heads and SVG refusal for unsupported pictures.
 - `plot3d` output item, HTML rendering, notebook persistence and client attach.
 - WebGL2 renderer, camera, box, mesh and labels. Compare the default view with Woxi.
-- Data-space geometry, explicit `PlotRange`/`ImageSize`/head-specific `BoxRatios`, local ticks, turntable rotation, centre-plane range pan/uniform zoom and reset. `plot3dstate`/`plot3dperf` and device tests.
+- Data-space geometry, explicit `PlotRange`/`ImageSize`/head-specific `BoxRatios`, local ticks, turntable rotation, center-plane range pan/uniform zoom and reset. `plot3dstate`/`plot3dperf` and device tests.
 - CSS, docs, and the final static checks.
 
 Known gaps in this version: `coverage` is not expanded after a range gesture, so a plot whose initial coverage is the full domain cannot pan or zoom out beyond it. `Plot3D` still needs an engine sampler or an upstream change before that can happen. A structure line the extractor cannot represent makes the whole scene static instead of dropping that geometry silently. `RegionPlot3D` carries no default mesh in the symbolic structure (`ContourPlot3D` does since Woxi 0.5.0). Custom `Mesh -> All`, `MeshFunctions` and custom `MeshStyle` are deliberately static.

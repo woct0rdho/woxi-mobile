@@ -1,7 +1,8 @@
 // Completion requests and their cache: the debounced engine call, reply parsing, the
 // LRU keyed by prefix/entry/definitions/options context, and parameter ranking.
 
-import { PROTOCOL } from "./assist-shared.js";
+import { isIdentifier, PROTOCOL } from "./assist-shared.js";
+import { curatedOptionValues } from "./prototypes.js";
 
 const MATCH_LIMIT = PROTOCOL.defaultMatches;
 const SHEET_LIMIT = PROTOCOL.maxMatches;
@@ -44,15 +45,11 @@ function requestMatches(prefix, options, read) {
   const key = this.matchesKey(prefix, limit, options);
   const cached = this.cache.get(key);
   if (cached) {
-    cached.key = key;
-    cached.prefix = prefix;
-    if (!cached.names.length) {
-      this.renderNoMatches(prefix, key);
-      return;
-    }
-    this.candidates = cached;
-    if (this.sheetOpen) this.renderSheet();
-    this.setKeys(this.chipKeys(cached.names, cached.details, cached.total));
+    // The cached row list is stored unranked. Parameters of the definition under the
+    // caret and option values depend on WHERE the caret is, not on the prefix, so they
+    // are applied to a fresh copy for every request (a cache hit at another caret in
+    // the same entry must still rank that caret's parameters first).
+    this.presentMatches(cached, this.sink.read() || read);
     return;
   }
   // The reply must describe the text the prefix came from. A caret drag moves the
@@ -107,11 +104,12 @@ function fetchMatches(prefix, limit, code, caret, options, key, seq) {
           arity: (extra[i] && extra[i].arity) || null,
           // An option symbol (`Axes`) is a name, not a call. `callOption` says it is an
           // option of the call the request was made in, so a chip can add the `->` too.
+          // `value` says the name is a value/directive (`Red`, `Dashed`), never a call.
           option: !!(extra[i] && extra[i].option),
           callOption: !!(extra[i] && extra[i].callOption),
+          value: !!(extra[i] && extra[i].value),
         });
       }
-      self.rankParameters(names, details, prefix, now);
       const result = {
         key: key,
         prefix: prefix,
@@ -120,13 +118,7 @@ function fetchMatches(prefix, limit, code, caret, options, key, seq) {
         total: typeof meta.total === "number" ? meta.total : names.length,
       };
       self.storeMatches(key, result);
-      if (!result.names.length) {
-        self.renderNoMatches(prefix, key);
-        return;
-      }
-      self.candidates = result;
-      if (self.sheetOpen) self.renderSheet();
-      self.setKeys(self.chipKeys(result.names, result.details, result.total));
+      self.presentMatches(result, now);
     },
     function () {
       // The next keystroke retries. Do not leave a list for the previous prefix on the
@@ -163,6 +155,7 @@ function rankParameters(names, details, prefix, read) {
             arity: null,
             option: false,
             callOption: false,
+            value: false,
           };
     if (at >= 0) {
       names.splice(at, 1);
@@ -173,6 +166,100 @@ function rankParameters(names, details, prefix, read) {
     names.unshift(name);
     details.unshift(detail);
   }
+}
+
+// Values an option accepts in the rule-value position (`Frame -> |`). The declared
+// default comes from `Options[f]`. A boolean default also offers its counterpart, and
+// the curated table contributes the safe common values (colors, `Automatic`, ...).
+function optionValuesFor(head, option) {
+  const values = [];
+  const add = function (value) {
+    if (!value || values.indexOf(value) >= 0) return;
+    values.push(value);
+  };
+  const defaults = head ? this.optionsOf(head) : null;
+  const declared = defaults
+    ? defaults.find(function (entry) {
+        return entry.name === option;
+      })
+    : null;
+  if (declared && declared.value) {
+    if (isIdentifier(declared.value)) add(declared.value);
+    if (declared.value === "True") add("False");
+    if (declared.value === "False") add("True");
+  }
+  curatedOptionValues(option).forEach(add);
+  return values;
+}
+
+// In a rule value (`Frame -> T`) the option's own values are what the user is typing.
+// They rank ahead of unrelated built-ins of the same match tier, just as parameters do
+// inside a definition, without lifting a weaker match over a better one.
+function rankOptionValues(names, details, prefix, read) {
+  if (!read) return;
+  const info = this.contextFor(read);
+  if (info.state !== "candidates" || !info.ruleOption) return;
+  const values = this.optionValuesFor(info.ctx.head, info.ruleOption);
+  if (!values.length) return;
+  const wanted = (prefix || "").toLowerCase();
+  const ranked = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const name = values[i];
+    if (!isIdentifier(name)) continue;
+    if (wanted && name.toLowerCase().indexOf(wanted) !== 0) continue;
+    ranked.push(name);
+  }
+  for (let i = ranked.length - 1; i >= 0; i -= 1) {
+    const name = ranked[i];
+    const at = names.indexOf(name);
+    const detail =
+      at >= 0
+        ? details[at]
+        : {
+            description: "value of " + info.ruleOption,
+            status: "implemented",
+            category: "",
+            type: "variable",
+            arity: null,
+            option: false,
+            callOption: false,
+            value: true,
+          };
+    if (at >= 0) {
+      names.splice(at, 1);
+      details.splice(at, 1);
+    }
+    detail.value = true;
+    detail.type = "variable";
+    if (!detail.description) detail.description = "value of " + info.ruleOption;
+    names.unshift(name);
+    details.unshift(detail);
+  }
+}
+
+// Build the row shown on the bar and in the sheet from a cached base answer. The base
+// lists are never mutated, so ranking for one caret cannot leak into another.
+function presentMatches(base, read) {
+  const names = base.names.slice();
+  const details = base.details.map(function (detail) {
+    return Object.assign({}, detail);
+  });
+  this.rankParameters(names, details, base.prefix, read);
+  this.rankOptionValues(names, details, base.prefix, read);
+  const shown = {
+    key: base.key,
+    prefix: base.prefix,
+    names: names,
+    details: details,
+    total: base.total,
+  };
+  if (!shown.names.length) {
+    this.renderNoMatches(shown.prefix, shown.key);
+    return;
+  }
+  this.candidates = shown;
+  if (this.sheetOpen) this.renderSheet();
+  this.setKeys(this.chipKeys(shown.names, shown.details, shown.total));
 }
 
 // Ask for the candidates of the caret's current prefix again. Used when new metadata
@@ -194,6 +281,9 @@ export function installCompletion(Assist) {
     matchLimit,
     fetchMatches,
     rankParameters,
+    optionValuesFor,
+    rankOptionValues,
+    presentMatches,
     requestCurrentMatches,
   });
 }
