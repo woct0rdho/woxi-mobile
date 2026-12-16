@@ -283,7 +283,8 @@ export function autoGrowAll() {
 
 export function updateTitle() {
   const dirty = runtime.isDirty ? runtime.isDirty() : false;
-  els.title.textContent = (dirty ? "\u2022 " : "") + displayTitle(state.fileName);
+  els.title.textContent = displayTitle(state.fileName);
+  els.title.classList.toggle("woxi-dirty", dirty);
 }
 
 export function showBusy(entry, busy) {

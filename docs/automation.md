@@ -76,7 +76,7 @@ Get-WoxiLog 'plotperf'
 - `assistsheet <matches|call|about|issues>` opens the help sheet on that section. The default is Matches. `assistclose` closes it.
 - `slider [fraction]` nudges the first `Manipulate` slider to that fraction of its range (default 0.75), which checks live re-rendering.
 - `scrollto <n>` scrolls entry `n` to the top.
-- `metrics` logs the input box geometry (wrapped lines must not be clipped) and the keyboard geometry (a swipe must not resize it).
+- `metrics` logs the input box geometry (wrapped lines must not be clipped), the keyboard geometry (a swipe must not resize it) and the title's text start (it must not move when the unsaved dot appears or clears).
 
 ### Notebooks
 
@@ -95,7 +95,7 @@ Get-WoxiLog 'plotperf'
 - `kbkeys` logs the device-pixel center of every visible bar and pad key (labels escaped with `encodeURIComponent`) and every key whose label overflows its button, for real-touch tests and clipping checks.
 - `history` logs the entry's undo/redo stack depths.
 - `diag` logs the issues the help found: their codes, which have a fix, and the text they were found in.
-- `metrics` reports the input box geometry, keyboard geometry and the current `--woxi-ime-height` in CSS px.
+- `metrics` reports the input box geometry, keyboard geometry, the current `--woxi-ime-height` in CSS px and the title's text start with its dirty flag.
 
 ### Plots
 

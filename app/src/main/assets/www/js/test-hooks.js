@@ -796,6 +796,24 @@ export function createTestAction(menu) {
             " bar=" +
             Math.round(bar.height)
         );
+        // The title's text start does not depend on the unsaved dot: the dot sits in the
+        // title's reserved gutter and the text itself is measured with a range.
+        const title = document.getElementById("woxi-title");
+        const range = document.createRange();
+        if (title.firstChild && title.firstChild.nodeType === 3) {
+          range.setStart(title.firstChild, 0);
+          range.setEnd(title.firstChild, 1);
+        } else {
+          range.selectNodeContents(title);
+        }
+        log(
+          "metrics title: x=" +
+            Math.round(range.getBoundingClientRect().left) +
+            " text=" +
+            JSON.stringify(title.textContent) +
+            " dirty=" +
+            title.classList.contains("woxi-dirty")
+        );
         break;
       }
       case "kb":

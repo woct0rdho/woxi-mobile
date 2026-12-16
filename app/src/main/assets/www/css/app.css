@@ -149,14 +149,30 @@ html, body {
   border-bottom: 1px solid var(--woxi-border);
 }
 #woxi-title {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
+  /* The unsaved dot lives in this reserved gutter, so showing it never moves the title. */
+  padding-left: 12px;
   font-size: 15px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#woxi-title::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--woxi-text-dim);
+  visibility: hidden;
+}
+#woxi-title.woxi-dirty::before { visibility: visible; }
 .woxi-topbar-actions { flex: 0 0 auto; display: flex; gap: 4px; }
 .woxi-tabbtn {
   background: transparent;
