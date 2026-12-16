@@ -466,6 +466,6 @@ fn completion_prefers_a_short_name_inside_the_same_band() {
 #[test]
 fn catalog_reports_the_interpreter_version() {
     let reply = query("catalog_request", "{}");
-    assert!(reply.contains("\"version\":\"0.4.0\""), "{reply}");
+    assert!(reply.contains("\"version\":\"0.5.0\""), "{reply}");
     assert!(reply.contains("\"total\":"), "{reply}");
 }

@@ -5,7 +5,7 @@ param(
   [switch]$Reload
 )
 
-# Records the screen while a *finger-like* gesture runs, and prints the video's path for
+# Records the screen while a finger-like gesture runs, and prints the video's path for
 # tools/check-pan-frames.py. Unlike record-pan.ps1 (which drives the app's synthetic pointer
 # hooks), this can inject real touch input, so the app sees the same event stream a hand
 # produces:

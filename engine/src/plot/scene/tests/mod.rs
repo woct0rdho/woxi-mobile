@@ -49,6 +49,11 @@ pub(super) fn scene_obj_at(statement: &str, view: ((f64, f64), (f64, f64))) -> O
                 pattern: Box::new(Expr::Identifier("PlotRange".to_string())),
                 replacement: Box::new(Expr::List(vec![axis(view.0), axis(view.1)].into())),
             },
+            // A crop is drawn at exactly the range asked for (see `render_at`).
+            Expr::Rule {
+                pattern: Box::new(Expr::Identifier("PlotRangePadding".to_string())),
+                replacement: Box::new(Expr::Identifier("None".to_string())),
+            },
         ]
         .into(),
     };

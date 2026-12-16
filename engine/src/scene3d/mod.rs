@@ -38,10 +38,6 @@ const MIN_RANGE_SPAN: f64 = 1e-12;
 const DEGENERATE_RANGE_PAD: f64 = 0.5;
 const DEFAULT_COLOR: [u8; 3] = SURFACE_COLORS[0];
 const DEFAULT_LINE_COLOR: [u8; 3] = [0, 0, 0];
-/// Woxi's default `Mesh` count for a parameter grid (`plot3d.rs`, 15).
-const PARAMETRIC_MESH_LEVELS: usize = 15;
-/// Woxi writes the default parameter mesh with `Opacity[0.63]`.
-const MESH_OPACITY: f64 = 0.63;
 /// `Graphics3D`'s automatic display region pads each side by 2%.
 const SPHERICAL_PADDING: f64 = 0.02;
 /// Woxi's `theme_surface` colors, quantized to 8-bit channels.
@@ -271,6 +267,9 @@ impl Extract {
                 | "VertexColors" | "Texture" | "CapForm" | "JoinForm" => false,
                 _ => false,
             },
+            // `MeshStyle -> False` keeps `False` as a directive of the mesh style list.
+            // Woxi's own renderer ignores it and draws the default mesh.
+            Expr::Identifier(name) if name == "False" => true,
             _ => false,
         }
     }
@@ -451,108 +450,6 @@ impl Extract {
         true
     }
 
-    /// ParametricPlot3D's symbolic structure omits its default mesh lines.
-    /// Reconstruct Woxi's 15 interior levels (17 lines including edges) from
-    /// the indexed quad grid. The structure carries the same samples the
-    /// standalone SVG uses.
-    fn add_parametric_mesh(&mut self, levels: usize) -> bool {
-        let mut lines = Vec::new();
-        for grid in &self.grids {
-            let Some(first) = grid.quads.first() else {
-                return false;
-            };
-            let Some(stride) = first[1].checked_sub(first[0]) else {
-                return false;
-            };
-            if stride < 2
-                || first[3] != first[0] + 1
-                || first[2] != first[1] + 1
-                || grid.points == 0
-            {
-                return false;
-            }
-            let Some(max_local) = grid.quads.iter().flat_map(|quad| quad.iter()).max() else {
-                return false;
-            };
-            let rows = max_local / stride;
-            let cols = stride - 1;
-            if rows == 0
-                || grid.quads.len() != rows as usize * cols as usize
-                || grid.points < (rows as usize + 1) * stride as usize
-            {
-                // A grid with undefined samples leaves cells out of the
-                // structure. The inferred grid is then incomplete, so its
-                // default mesh cannot be reconstructed faithfully.
-                return false;
-            }
-            let point = |row: u32, col: u32| -> Option<[f64; 3]> {
-                let local = row as usize * stride as usize + col as usize;
-                if row > rows || col > cols || local >= grid.points {
-                    return None;
-                }
-                Some(self.points[grid.base + local])
-            };
-            let mut push = |a: [f64; 3], b: [f64; 3]| {
-                lines.push(a);
-                lines.push(b);
-            };
-            let lerp = |a: [f64; 3], b: [f64; 3], f: f64| {
-                [
-                    a[0] + (b[0] - a[0]) * f,
-                    a[1] + (b[1] - a[1]) * f,
-                    a[2] + (b[2] - a[2]) * f,
-                ]
-            };
-            for m in 0..=levels + 1 {
-                for axis in 0..2 {
-                    let (across, along) = if axis == 0 {
-                        (rows, cols)
-                    } else {
-                        (cols, rows)
-                    };
-                    if across == 0 {
-                        continue;
-                    }
-                    let level = across as f64 * m as f64 / (levels + 1) as f64;
-                    let low = (level.floor() as u32).min(across - 1);
-                    let fraction = level - low as f64;
-                    let at = |along: u32| -> Option<[f64; 3]> {
-                        let a = if axis == 0 {
-                            point(low, along)
-                        } else {
-                            point(along, low)
-                        }?;
-                        if fraction == 0.0 {
-                            return Some(a);
-                        }
-                        let b = if axis == 0 {
-                            point(low + 1, along)
-                        } else {
-                            point(along, low + 1)
-                        }?;
-                        Some(lerp(a, b, fraction))
-                    };
-                    for j in 0..along {
-                        if let (Some(a), Some(b)) = (at(j), at(j + 1)) {
-                            push(a, b);
-                        }
-                    }
-                }
-            }
-        }
-        if lines.is_empty() {
-            return true;
-        }
-        let style = Style {
-            color: Some(DEFAULT_LINE_COLOR),
-            opacity: MESH_OPACITY,
-        };
-        for pair in lines.as_chunks::<2>().0 {
-            self.push_line(pair[0], pair[1], style);
-        }
-        true
-    }
-
     /// `Plot3D`'s default `BoundaryStyle` is not carried by the symbolic
     /// structure. Reconstruct it from the quad grid's one-use edges.
     fn add_boundary_lines(&mut self, style: Style) -> bool {
@@ -653,7 +550,9 @@ pub(super) fn point3(expr: &Expr) -> Option<[f64; 3]> {
     let Expr::List(items) = expr else {
         return None;
     };
-    if items.len() < 3 {
+    // Exactly three numbers: a longer list is a polyline of indices or of points, and
+    // reading its first three entries as a point would draw the wrong thing.
+    if items.len() != 3 {
         return None;
     }
     Some([
@@ -802,15 +701,6 @@ pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
 
     let mut extract = Extract::new(matches!(head, "ParametricPlot3D" | "Plot3D"));
     if !extract.walk(&args[0]) || extract.faces.is_empty() {
-        return None;
-    }
-
-    if head == "ParametricPlot3D"
-        && !parsed.mesh_disabled
-        && !parsed.mesh_custom
-        && !parsed.mesh_style_none
-        && !extract.add_parametric_mesh(PARAMETRIC_MESH_LEVELS)
-    {
         return None;
     }
 

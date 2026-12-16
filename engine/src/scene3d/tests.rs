@@ -421,7 +421,9 @@ fn parametric_default_mesh_can_be_suppressed() {
     assert_eq!(segment_count(&without_mesh), 0, "{without_mesh}");
     assert!(segment_count(&styled_mesh) > 0, "{styled_mesh}");
     assert_eq!(segment_count(&hidden_mesh), 0, "{hidden_mesh}");
-    assert_eq!(segment_count(&false_mesh), 1700, "{false_mesh}");
+    // Woxi 0.5.0 turns the mesh off for `False`, where a negative count still draws the
+    // default mesh.
+    assert_eq!(segment_count(&false_mesh), 0, "{false_mesh}");
     assert_eq!(segment_count(&negative_mesh), 1700, "{negative_mesh}");
 }
 

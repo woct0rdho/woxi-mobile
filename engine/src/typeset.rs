@@ -52,7 +52,6 @@ const THIN_SPACE_RATIO: f64 = 0.32;
 const RULE_MARGIN: f64 = 0.60;
 const EQUALITY_MARGIN: f64 = 0.44;
 const LOGICAL_MARGIN: f64 = 0.34;
-const ALTERNATIVES_MARGIN: f64 = 0.2;
 
 /// The step of the layout's numbers (`translate(8.8,0.0)`, `x2="30.5"`) and of the gaps a
 /// text run is placed with: it writes one decimal, so a smaller difference is the rounding
@@ -422,9 +421,8 @@ fn relation_tier(token: &str) -> Option<f64> {
         "==" | "!=" | "<=" | ">=" | "<>" | "===" | "=!=" | "+=" | "-=" | "*=" | "/=" | "^="
         | ":=" => Some(EQUALITY_MARGIN),
         // `&&`/`||` are `And`/`Or` (the `∧`/`∨` tier). `|` is `Alternatives`, which the
-        // table names `VerticalSeparator` and spaces at 0.2.
-        "&&" | "||" => Some(LOGICAL_MARGIN),
-        "|" => Some(ALTERNATIVES_MARGIN),
+        // table spaces at the logical tier too. Woxi 0.5.0 draws it that way itself.
+        "&&" | "||" | "|" => Some(LOGICAL_MARGIN),
         _ => None,
     }
 }
@@ -1011,12 +1009,11 @@ mod tests {
 
     #[test]
     fn logical_operators_get_their_own_margins() {
-        // `&&`/`||` are the `∧`/`∨` tier. `|` is `Alternatives`, whose glyph the table
-        // calls `VerticalSeparator` and spaces at 0.2.
+        // `&&`/`||` are the `∧`/`∨` tier. `|` is `Alternatives`, spaced at the same tier.
         for (statement, tier) in [
             ("Hold[a && b]", LOGICAL_MARGIN),
             ("Hold[a || b]", LOGICAL_MARGIN),
-            ("Hold[a | b]", ALTERNATIVES_MARGIN),
+            ("Hold[a | b]", LOGICAL_MARGIN),
         ] {
             let runs = runs(&respaced(statement));
             let operator = runs
@@ -1276,13 +1273,11 @@ mod tests {
     #[test]
     fn traditional_form_keeps_its_own_spacing() {
         assert!(unchanged("TraditionalForm[45 x^8 y^2]"));
+        // Woxi 0.5.0 spaces the rule arrows in both spellings itself (`→` and `⧴`), so
+        // the pass leaves TraditionalForm alone entirely.
         assert!(unchanged("TraditionalForm[x -> 1]"));
-        // Its box formatter writes the delayed rule as the private-use codepoint the
-        // operator table does not list, so that one is still spaced (at the rule tier).
-        let before = svg_of("TraditionalForm[x :> 1]");
-        let after = respace_svg(&before);
-        assert_ne!(after, before);
-        let runs = runs(&after);
+        assert!(unchanged("TraditionalForm[x :> 1]"));
+        let runs = runs(&respaced("TraditionalForm[x :> 1]"));
         assert!(close(runs[1].0 - runs[0].0, cell() + margin(RULE_MARGIN)));
     }
 
@@ -1300,23 +1295,31 @@ mod tests {
 
     #[test]
     fn only_the_rule_inside_an_association_is_spaced() {
+        // Woxi 0.5.0 spaces the rule itself. The pass must leave an already-spaced
+        // operator alone, which is what keeps a second pass a no-op.
         let before = svg_of("Hold[<|a -> 1|>]");
         let after = respace_svg(&before);
         let before_runs = runs(&before);
         let after_runs = runs(&after);
-        // The association brackets stay put. Everything from the rule's margin on
-        // moves right by it, so the arrow is where the shift starts.
         assert!(close(before_runs[2].0, after_runs[2].0), "{after_runs:?}");
-        let first_moved = before_runs
+        let moved = before_runs
             .iter()
             .zip(&after_runs)
-            .position(|((x, _), (y, _))| !close(*x, *y))
-            .expect("something moved");
-        assert_eq!(after_runs[first_moved].1, "→", "{after_runs:?}");
-        assert!(close(
-            after_runs[first_moved].0 - before_runs[first_moved].0,
-            margin(RULE_MARGIN)
-        ));
+            .filter(|((x, _), (y, _))| !close(*x, *y))
+            .count();
+        assert_eq!(moved, 0, "{after_runs:?}");
+        // The rule still has its margin on each side: one cell for the operand, one for
+        // the arrow, and the rule margin beside each.
+        let arrow = after_runs
+            .iter()
+            .position(|(_, text)| text == "→")
+            .expect("the arrow");
+        let (origin, _) = after_runs[arrow - 1];
+        let (x, _) = after_runs[arrow];
+        assert!(
+            close(x - origin, cell() + margin(RULE_MARGIN)),
+            "{after_runs:?}"
+        );
     }
 
     #[test]

@@ -36,15 +36,15 @@ fn a_plot_inside_a_module_is_cached_only() {
 #[test]
 fn a_plot_the_statement_does_not_classify_stays_a_picture() {
     reset();
-    // A field plot is re-rendered by evaluating its call. `Show` re-renders the primitives
-    // Woxi stored, and those are mirrored, so a crop of one comes back upside down.
+    // A field plot is re-rendered by evaluating its call: `Show` re-lays the picture out
+    // and its merged source still carries the original plot's ranges and points.
     // Without the call there is nothing to evaluate, so the picture keeps its own view.
     let items = evaluate_all("Module[{}, ContourPlot[y - x^2 == 0, {x, -3, 3}, {y, -3, 3}]]");
     assert!(!items.contains("\"plot\""), "{items}");
     assert!(items.contains("\"svg\":\"<svg"), "{items}");
 
-    // The same goes for a picture no plot head mentions: nothing says whether its points
-    // are mirrored, or which way a crop would draw them.
+    // The same goes for a picture no plot head mentions: nothing says how a gesture
+    // would re-render it, or which range a crop would report.
     reset();
     evaluate_all("f[] := Plot[Sin[x], {x, -5, 5}]");
     let items = evaluate_all("f[]");

@@ -5,8 +5,8 @@
 use super::contour::{repair_graphic, repair_graphic_source};
 use super::frame::{layer_drawable, plot_layer, plot_source};
 use super::sample::{
-    aspect_rule, densify_head, densify_points, padded_range, plot_range_rule, rewrite_sampling,
-    with_plot_points, Capture, PlotCall, Sampling, SAMPLE_PAD,
+    aspect_rule, densify_head, densify_points, no_padding_rule, padded_range, plot_range_rule,
+    rewrite_sampling, with_plot_points, Capture, PlotCall, Sampling, SAMPLE_PAD,
 };
 use super::scene::{scene, unmodeled_options};
 use crate::json::{
@@ -43,32 +43,27 @@ pub(crate) struct PlotView {
 }
 
 /// How a plot's samples relate to the picture that shows them, as far as the statement that
-/// produced it says. This is the one place that answers "one axis or two": whether the points
-/// are y-mirrored, whether there is a `dy` to check, and whether a view re-evaluates the call
-/// or crops the picture. Every decision that depends on it reads it here instead of comparing
-/// a range against `None`.
+/// produced it says. This is the one place that answers "one axis or two": whether there is a
+/// `dy` to check, and whether a view re-evaluates the call or crops the picture. Every decision
+/// that depends on it reads it here instead of comparing a range against `None`.
 ///
-/// The statement is the only witness. Woxi's `PlotSource` says nothing about it, and a
-/// contour's points are generated in the renderer's mirrored space, which is
-/// indistinguishable from data once it is in a `PlotSeriesData`.
+/// The statement is the only witness. Woxi's `PlotSource` says nothing about it.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Samples {
     /// One axis (`Plot`, `ListPlot`, the parametric family): the points are in data space, and
     /// a view is a `Show` crop of the picture, which draws the same curve at any range.
     X((f64, f64)),
-    /// Two axes (`ContourPlot`): the producer reports y mirrored about the picture's y range
-    /// and lays the picture out at its own range, so the points are un-mirrored on the way out
-    /// and a view re-evaluates the call.
+    /// Two axes (`ContourPlot`): the picture is laid out at its own range, so a view
+    /// re-evaluates the call instead of cropping the picture.
     XY { x: (f64, f64), y: (f64, f64) },
 }
 
 impl Samples {
     /// The layout of a plot from what its statement says, or `None` when a gesture cannot
     /// serve it. A field plot is re-rendered by evaluating its call: `Show` re-renders the
-    /// primitives Woxi stored, and those are in the same mirrored y space, so a crop of a
-    /// field picture comes back upside down as well as re-laid out. And a picture no plot head
-    /// mentions cannot be told from one, so it is not panned either. Both stay still pictures,
-    /// as rasters and user `Graphics[...]` do.
+    /// primitives Woxi stored, which were laid out at the plot's own range. And a picture no
+    /// plot head mentions cannot be told from one, so it is not panned either. Both stay
+    /// still pictures, as rasters and user `Graphics[...]` do.
     fn of(
         sampling: Sampling,
         coverage: ((f64, f64), (f64, f64)),
@@ -100,8 +95,8 @@ impl Samples {
         }
     }
 
-    /// Whether the samples are in the producer's mirrored y space.
-    fn mirrored(self) -> bool {
+    /// Whether the plot samples two axes (a field plot such as `ContourPlot`).
+    fn two_axis(self) -> bool {
         matches!(self, Samples::XY { .. })
     }
 
@@ -176,7 +171,7 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
     // Interactive plots are drawn by the client from a scene (see `scene`): the series from the
     // samples, the axes and labels from the scene. A picture the scene cannot express is not
     // interactive - it stays a still picture, and no handle is registered for it.
-    let scene = scene(svg, source, view, samples.mirrored())?.json();
+    let scene = scene(svg, source, view, samples.two_axis())?.json();
     PLOT_VIEWS.with(|views| {
         let mut views = views.borrow_mut();
         if views.len() >= MAX_PLOT_VIEWS {
@@ -246,7 +241,7 @@ fn without_svg(mut graphic: Expr) -> Expr {
 /// trusted to draw, and saying so at registration is what keeps the client from spending a
 /// round trip, and a re-evaluation, to find out.
 fn layer_of(entry: &PlotView) -> String {
-    plot_layer(&entry.graphic, entry.samples.mirrored())
+    plot_layer(&entry.graphic)
 }
 
 /// Drops the handle: the controller that showed it is gone (its node was replaced, or the
@@ -344,7 +339,7 @@ pub(crate) fn render_view(
     want_picture: bool,
 ) -> Result<String, PlotFailure> {
     let (two_axis, stored, stored_aspect, logs, contour) = with_view(id, |entry| {
-        let two_axis = entry.samples.mirrored();
+        let two_axis = entry.samples.two_axis();
         // A two-axis view re-evaluates the captured call. The stored graphic is not read, and for
         // a big contour its source points are large. Clone it only for a one-axis crop.
         let stored = (!two_axis).then(|| entry.graphic.clone());
@@ -428,12 +423,11 @@ fn render_at(
     range: ((f64, f64), (f64, f64)),
     aspect: Option<f64>,
 ) -> Result<Expr, PlotFailure> {
-    // `Show` re-lays the crop out at the range asked for, and Woxi's `PlotRangePadding` can put
-    // the axes a percent outside it. The merged renderer ignores a `PlotRangePadding` option
-    // (checked: the same curve in every variant). The crop clips the curve to its axes and draws
-    // the ticks at the requested range, so the payload reports that range and the client maps it
-    // onto the frame.
-    let mut args = vec![stored.clone(), plot_range_rule(range)];
+    // `Show` re-lays the crop out at the range asked for. Since Woxi 0.5.0 it also keeps the
+    // plot's `PlotRangePadding`, which puts the frame a few percent outside the range. The
+    // client maps the range it asked for onto the frame, so the padding is turned off for the
+    // crop: the frame is the view, and the ticks are drawn at the values inside it.
+    let mut args = vec![stored.clone(), plot_range_rule(range), no_padding_rule()];
     if let Some(aspect) = aspect {
         args.push(aspect_rule(aspect));
     }
@@ -565,7 +559,7 @@ pub(crate) fn render_refine(
     view: ((f64, f64), (f64, f64)),
     pad: f64,
 ) -> Result<String, PlotFailure> {
-    let (logs, two_axis) = with_view(id, |entry| (log_axes(entry), entry.samples.mirrored()))?;
+    let (logs, two_axis) = with_view(id, |entry| (log_axes(entry), entry.samples.two_axis()))?;
     let view = drawable_view(view, logs);
     // A two-axis re-sample evaluates the call over an area, so its margin is capped lower. A
     // wider one would multiply the work. The clamp also protects against a bad request.

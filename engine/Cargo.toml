@@ -15,7 +15,7 @@ base64 = "0.23"
 jni = "0.22"
 # The interpreter core. `default-features = false` drops the CLI (tokio, zeromq,
 # rustyline, jupyter) which an embedded engine does not need.
-woxi = { version = "0.4.0", default-features = false }
+woxi = { version = "0.5.0", default-features = false }
 
 [profile.release]
 # Built with all cores. fat LTO + a single codegen unit made the (very large)

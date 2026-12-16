@@ -29,7 +29,7 @@ Plot[Sin[x], {x, -5, 5}, AxesStyle -> {Red, Blue}, TicksStyle -> 14]
 LogPlot[Exp[x], {x, -3, 3}]
   box=0.0,0.0,3600.0,2370.0 frame=5.0,5.0,3580.0,2213.0 rect=5.0,2218.0,3585.0,5.0 bg=#FFFFFF fs=none lines=2 ticks=59 labeled=13 texts=0 dashed=0 rotated=0 anchors=end:6,middle:7,start:0 labels=-1|-2|-3|0|0.05|0.10|0.50|1|1|10|2|3|5
 ContourPlot[x^2 + y^2 == 4, {x, -3, 3}, {y, -3, 3}]
-  box=0.0,0.0,3600.0,3590.0 frame=148.6,5.0,3436.4,3436.4 rect=217.4,3372.6,3516.2,73.8 bg=#FFFFFF fs=set lines=0 ticks=124 labeled=14 texts=0 dashed=0 rotated=0 anchors=end:7,middle:7,start:0 labels=-1|-1|-2|-2|-3|-3|0|0|1|1|2|2|3|3
+  box=0.0,0.0,3600.0,3590.0 frame=148.6,5.0,3436.4,3436.4 rect=217.3,3372.7,3516.3,73.7 bg=#FFFFFF fs=set lines=0 ticks=124 labeled=14 texts=0 dashed=0 rotated=0 anchors=end:7,middle:7,start:0 labels=-1|-1|-2|-2|-3|-3|0|0|1|1|2|2|3|3
 DensityPlot[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]
   none
 Plot[Sin[x], {x, -5, 5}, Epilog -> {Red, Disk[{0, 0}, 0.2]}]

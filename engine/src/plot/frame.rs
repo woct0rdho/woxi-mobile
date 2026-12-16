@@ -151,7 +151,7 @@ fn filling_json(
     source: &woxi::syntax::PlotSource,
 ) -> Option<String> {
     // The fill's reference level. `Axis` is zero. `Value` is the user's value in the drawing
-    // space. `Bottom`/`Top` are the *render's* y low/high. Woxi recomputes the last two from the
+    // space. `Bottom`/`Top` are the render's y low/high. Woxi recomputes the last two from the
     // range it draws (`reference_y(y_min, y_max)`), so the payload carries the kind and the
     // client resolves it against the view it is drawing: a frozen value would leave the fill
     // short of the frame edge after a pan. A log axis has no drawing-space value at or below
@@ -194,27 +194,22 @@ fn filling_json(
 }
 
 /// The payload's data space, mapped to the renderer's drawing space: the logarithm of a
-/// coordinate on a log axis, and the y correction a two-axis plot needs, because it
-/// reports its points mirrored about the range it sampled. One place, so the extent the
-/// grid is measured from and the points that are quantized against it always agree.
+/// coordinate on a log axis. One place, so the extent the grid is measured from and the
+/// points that are quantized against it always agree.
 struct Draw {
     log_x: bool,
     log_y: bool,
-    /// `y_min + y_max` for a two-axis plot, `None` to leave y alone.
-    mirror: Option<f64>,
 }
 
 impl Draw {
-    fn new(source: &woxi::syntax::PlotSource, two_axis: bool) -> Self {
+    fn new(source: &woxi::syntax::PlotSource) -> Self {
         Draw {
             log_x: source.log_x,
             log_y: source.log_y,
-            mirror: two_axis.then_some(source.y_range.0 + source.y_range.1),
         }
     }
 
     fn point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let y = self.mirror.map_or(y, |sum| sum - y);
         let dx = if self.log_x { x.log10() } else { x };
         let dy = if self.log_y { y.log10() } else { y };
         (dx.is_finite() && dy.is_finite()).then_some((dx, dy))
@@ -283,8 +278,8 @@ fn series_layer_json(
 fn refusal_flags(log_x: bool, log_y: bool) -> String {
     format!("{{\"ok\":false,\"lx\":{log_x},\"ly\":{log_y}}}")
 }
-/// The extent of every series point in the space the payload sends them in, after the two-axis
-/// mirror and the logarithms: `[x_min, y_min, x_max, y_max]`. One measurement, because the grid
+/// The extent of every series point in the space the payload sends them in, after the
+/// logarithms: `[x_min, y_min, x_max, y_max]`. One measurement, because the grid
 /// the points are quantized against (`plot_layer`) and the data rectangle the client maps
 /// through (`picture_mapping`) have to be the same rectangle or the curve lands where the
 /// picture did not draw it.
@@ -311,25 +306,23 @@ fn point_extent(source: &woxi::syntax::PlotSource, draw: &Draw) -> Option<[f64; 
 
 /// The series of a rendered plot as the canvas needs them: points on a shared 16-bit
 /// grid over the drawing range, plus color, width, dashing, opacity, filling and
-/// markers. `two_axis` says the points are in the producer's mirrored y space, which this
-/// undoes before they are sent.
+/// markers.
 ///
 /// `{"ok":false,"lx":..,"ly":..}` when there is nothing to draw: no plot source at all, a
 /// graphic with no series (`RegionPlot`, user `Graphics[...]`), or series the canvas cannot
 /// reproduce. The client reads one payload shape either way.
 ///
-/// The grid is measured after the two-axis y correction, or the corrected points would
-/// fall outside it, and it is in the renderer's drawing space - plain data coordinates,
-/// or their logarithm on a log axis - so the frontend can invert a point without knowing
-/// the axis type.
-pub(crate) fn plot_layer(graphic: &Expr, two_axis: bool) -> String {
+/// The grid is measured in the renderer's drawing space - plain data coordinates, or their
+/// logarithm on a log axis - so the frontend can invert a point without knowing the axis
+/// type.
+pub(crate) fn plot_layer(graphic: &Expr) -> String {
     let Some(source) = plot_source(graphic) else {
         return refusal_flags(false, false);
     };
     if source.series.is_empty() || !layer_drawable(source) {
         return refusal_flags(source.log_x, source.log_y);
     }
-    let draw = Draw::new(source, two_axis);
+    let draw = Draw::new(source);
     let Some(extent) = point_extent(source, &draw) else {
         return refusal_flags(source.log_x, source.log_y);
     };
@@ -370,15 +363,14 @@ pub(crate) fn plot_layer(graphic: &Expr, two_axis: bool) -> String {
 /// span by. A log axis would need the payload's grid to convert back, and no two-axis plot
 /// Woxi draws has one (checked, not assumed).
 ///
-/// The points are the ones `plot_layer` sends, mirror undone, so the rect and the samples
-/// cannot disagree about the mirror.
+/// The points are the ones `plot_layer` sends, so the rect and the samples cannot disagree.
 fn picture_mapping(source: &woxi::syntax::PlotSource, svg: &str) -> Option<[f64; 4]> {
     if source.log_x || source.log_y {
         return None;
     }
     // Data units: the extent of the points the payload carries, in the space `plot_layer`
     // sends them in.
-    let data = point_extent(source, &Draw::new(source, true))?;
+    let data = point_extent(source, &Draw::new(source))?;
     let user = polyline_extent(svg)?;
     let span = |lo: f64, hi: f64| hi - lo;
     if span(data[0], data[2]) <= 0.0 || span(data[1], data[3]) <= 0.0 {

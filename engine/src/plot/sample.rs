@@ -587,6 +587,14 @@ pub(super) fn plot_range_rule(view: ((f64, f64), (f64, f64))) -> Expr {
     option_rule("PlotRange", range_expr(view.0, view.1))
 }
 
+/// Woxi 0.5.0's `Show` keeps a plot's `PlotRangePadding` when it crops a picture, which
+/// puts the frame `PlotRangePadding` outside the requested range (2% in x and 5% in y for
+/// `Plot`). The client maps the range it asked for onto the frame, so a crop has to draw
+/// the requested range itself: `PlotRangePadding -> None` makes the frame the view again.
+pub(super) fn no_padding_rule() -> Expr {
+    option_rule("PlotRangePadding", Expr::Identifier("None".to_string()))
+}
+
 /// The frame's height over width, which a `Show` re-render has to be told: without it, `Show`
 /// lays the graphic out at its own default shape, and a square picture comes back 1.6:1.
 /// The value is measured from the picture being cropped (see `PlotView::aspect`), so it

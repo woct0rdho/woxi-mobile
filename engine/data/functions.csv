@@ -135,7 +135,7 @@ Collect,"Collects terms with the same powers of a variable",✅,pure,1.0,339
 Together,"Puts terms over a common denominator",✅,pure,1.0,455
 Apart,"Decomposes a rational expression into partial fractions",✅,pure,1.0,683
 Cancel,"Cancels common factors in a rational expression",✅,pure,1.0,1229
-CityData,"Returns matching city entities or properties from a bundled static table; latitude and longitude carry angular units",✅,pure,6.0,69
+CityData,"Returns matching city entities (incl. CityData[{All country}]) or properties from a bundled table of verified cities plus GeoNames cities of at least 100000 people (U.S. towns of at least 500); latitude and longitude carry angular units",✅,pure,6.0,69
 ImageSize,"Option specifying the display size of graphics and other objects",✅,none,3.0,70
 AxesLabel,"Option specifying labels for the axes of a plot",✅,pure,1.0,71
 Graphics,"Creates a 2D graphics object",✅,pure,1.0,72
@@ -172,6 +172,7 @@ FontSize,"Option specifying the default font size in printer's points",✅,none,
 Frame,"Option specifying whether a frame is drawn around a plot",✅,none,2.0,97
 With,"Substitutes local constants into an expression",✅,pure,2.0,99
 PlotLegends,"Option for adding legends to plots identifying each series",✅,pure,9.0,100
+PlotLegends`ShowLegend,"Legacy package function: places boxed {icon, label} or color-gradient legends over or beside a graphic (bare ShowLegend after loading the package)",✅,pure,1.0,
 BlankNullSequence,"Pattern object matching zero or more expressions (___)",✅,pure,1.0,101
 Reals,"The domain of real numbers used with Element and related functions",✅,none,4.0,102
 FontFamily,"Option specifying the font family for text rendering",✅,none,3.0,103
@@ -223,11 +224,11 @@ Total,"Sums the elements of a list down to a level spec — AllowedHeads -> All 
 ColorFunction,"Option specifying the color function for visualization",✅,none,2.0,152
 ContourPlot,"Creates a contour plot of a function",✅,pure,1.0,155
 RandomInteger,"Generate random integers — RandomInteger[n] draws from 0 through n so a negative n draws downwards",✅,contextual,6.0,156
-NDSolve,"Solves ordinary differential equations numerically (including vector-valued unknowns solved component-wise and delay equations with constant history and coupled systems compound unknowns and EventLocator events) and 1-D PDEs (unknowns given bare or applied to the domain variables) via the method of lines (systems may mix parabolic groups with groups that only differentiate in the evolution variable): parabolic (single or coupled reaction-diffusion-convection systems) and hyperbolic (single second-order-in-time wave-type equations even with an implicit mixed space/time derivative on the right) with Dirichlet Neumann or (hyperbolic-only) periodic boundaries; and complex-valued first-order-in-time 1-D PDEs with periodic boundaries (e.g. nonlinear Schroedinger) via a Fourier pseudospectral discretization; and implicit curves given by algebraic equations plus a unit-speed condition on the derivatives traced by arclength continuation",✅,contextual,2.0,157
+NDSolve,"Solves ordinary differential equations numerically (including vector-valued unknowns solved component-wise and delay equations with constant history and coupled systems compound unknowns and EventLocator events) and 1-D PDEs (unknowns given bare or applied to the domain variables) via the method of lines (piecewise diffusion coefficients in flux form keeping the flux continuous across a jump and removable singularities such as the axis of a radial Laplacian taken in the limit) (systems may mix parabolic groups with groups that only differentiate in the evolution variable) (a second variable that is never differentiated is a parameter sampled on a grid: an ODE family whose equations and initial conditions may depend on it): parabolic (single or coupled reaction-diffusion-convection systems) and hyperbolic (single second-order-in-time wave-type equations even with an implicit mixed space/time derivative on the right) with Dirichlet Neumann or (hyperbolic-only) periodic boundaries; and complex-valued first-order-in-time 1-D PDEs with periodic boundaries (e.g. nonlinear Schroedinger) via a Fourier pseudospectral discretization; and implicit curves given by algebraic equations plus a unit-speed condition on the derivatives traced by arclength continuation; and stationary linear second-order PDE systems on a planar region (Element[{x, y}, region]) by finite elements with Lagrange elements of each unknown's InterpolationOrder (e.g. Taylor-Hood Stokes flow) and DirichletCondition boundaries",✅,contextual,2.0,157
 Integers,"Domain symbol representing the set of integers",✅,pure,4.0,158
 Large,"Named size symbol used as option value for ImageSize and Style",✅,pure,6.0,159
 Limit,"Computes the limit of an expression",✅,pure,1.0,160
-CountryData,"Returns properties (e.g. Population or FullName or Polygon or language flags or a projected map via the Shape property) or the list of countries or the members of a class (EU or Europe) from a bundled static dataset",✅,pure,6.0,161
+CountryData,"Returns properties (Population/GDP/Area/FullName/Continent/BorderingCountries/Polygon/yearly series as TimeSeries, plus demographic, health, social and economic indicators like BirthRateFraction/LifeExpectancy/PovertyFraction) of countries or the members of a class (continents or EU) from bundled World Bank and Natural Earth data",✅,pure,6.0,161
 AstronomicalData,"Classic (pre-Entity) solar-system data: an index 1-9 names a major body Mercury..Pluto; the ""Position"" property (with an optional date) gives its heliocentric position from two-body Keplerian elements",✅,pure,6.0,161
 Sequence,"Represents a sequence of arguments that are automatically spliced into any function",✅,pure,3.0,162
 Optional,"Represents a pattern with an optional default value — present arguments fill the slots from the left",✅,pure,1.0,164
@@ -347,7 +348,7 @@ IdentityMatrix,"Creates an identity matrix of given size",✅,pure,1.0,295
 IntegerDigits,"Returns list of digits of an integer",✅,pure,2.0,296
 StringExpression,"Represents a string pattern formed by concatenating string pattern objects",✅,pure,5.1,298
 Repeated,"Pattern that matches one or more repetitions",✅,pure,1.0,299
-ChemicalData,"",🚫,,6.0,300
+ChemicalData,"Returns structure (VertexTypes/EdgeRules/AtomPositions) names formulas MoleculePlot and structure diagrams of a bundled slice of PubChem compounds",✅,pure,6.0,300
 RandomVariate,"Generates pseudorandom variates from a distribution as a scalar list or array of given dimensions",✅,contextual,8.0,301
 Cylinder,"3D cylinder graphics primitive",✅,none,6.0,302
 Graph,"Yields a graph with vertices and edges rendered as SVG",✅,effectful,8.0,303
@@ -431,7 +432,7 @@ Most,"Returns the list without its last element",✅,pure,5.0,379
 StringReplace,"Replaces occurrences of substrings in a string; RegularExpression backreferences expand before a delayed replacement is evaluated",✅,pure,2.0,380
 ControlType,"Option for specifying the type of control in Manipulate",✅,pure,6.0,381
 Pick,"Picks elements from a list based on a selector",✅,pure,5.1,382
-Interpolation,"Constructs an interpolation of data — 1-D {x y} pairs/values or {{x} f f' ...} rows with derivatives (Hermite) or n-D {x1 ... xn f} rows or {{x1 ... xn} f} pairs tiling a complete grid (scalar complex or vector values) and Method -> ""Spline"" interpolating B-splines (an exact query point over exact data gives an exact value; outside the data range the boundary piece is extrapolated)",✅,pure,2.0,383
+Interpolation,"Constructs an interpolation of data — 1-D {x y} pairs/values or {{x} f f' ...} rows with derivatives (Hermite) or n-D {x1 ... xn f} rows or {{x1 ... xn} f} pairs tiling a complete grid (scalar complex or vector values), Method -> ""Spline"" interpolating B-splines and PeriodicInterpolation -> True periodic data (an exact query point over exact data gives an exact value; outside the data range the boundary piece is extrapolated)",✅,pure,2.0,383
 HoldPattern,"Keeps a pattern from evaluating while staying transparent to matching and to replacement rules",✅,pure,3.0,384
 Top,"Symbol for top alignment",✅,pure,1.0,385
 HypergeometricPFQ,"Generalized hypergeometric function pFq",✅,pure,3.0,386
@@ -465,7 +466,7 @@ WorkingPrecision,"Option for numerical precision",✅,pure,1.0,412
 Hypergeometric2F1,"Gauss hypergeometric function 2F1",✅,pure,1.0,413
 Complement,"Returns elements in first list or association not in the others",✅,pure,1.0,414
 Dashing,"Sets line dashing in graphics; Dashing[None] and Dashing[{}] go back to solid strokes",✅,pure,1.0,416
-StreamPlot,"Creates a streamline plot of a vector field",✅,pure,7.0,416
+StreamPlot,"Creates a streamline plot of a vector field (over ranges or a region Element[{x, y}, region]; BoundaryStyle outlines the region)",✅,pure,7.0,416
 Animate,"Animated version of an expression (stays symbolic in script mode)",✅,unevaluated,6.0,417
 Contours,"Option specifying contour levels in contour plots",✅,none,2.0,418
 ColorSpace,"Option for specifying the color space of images",✅,pure,7.0,419
@@ -632,7 +633,7 @@ Specularity,"Specifies the specular highlight of 3D surfaces",✅,pure,6.0,576
 Minimize,"Global symbolic minimization of a function over variables with optional constraints and an optional Reals or Integers domain",✅,pure,5.0,577
 Begin,"Switches $Context so names read afterwards belong to that context",✅,effectful,1.0,578
 RepeatedTiming,"Time expression evaluation with repeated sampling",✅,effectful,10.1,579
-GraphData,"Self-contained slice of the named-graph knowledge base backing GraphData[] (known names) GraphData[spec] (the Graph[...] object) and GraphData[spec property] (VertexCount/EdgeCount/VertexList/EdgeList/EdgeRules/AdjacencyMatrix/Graph/Name/StandardName) for both the named entities and the parametrized specs {Complete n} {Cycle n} {Path n} {Star n} {Wheel n} {CompleteBipartite {m k}} -- not the full Wolfram Knowledgebase graph atlas",✅,pure,6.0,580
+GraphData,"Self-contained slice of the named-graph knowledge base: named entities (incl. the skeletons of PolyhedronData solids) and the parametrized specs {Complete n} {Cycle n} {Path n} {Star n} {Wheel n} {CompleteBipartite {m k}} {MoebiusLadder n} {Prism n} {Antiprism n} with structural properties and classes (Polyhedral/Bipartite/Planar/...) -- not the full Wolfram Knowledgebase graph atlas",✅,pure,6.0,580
 FileNameJoin,"Join file path components",✅,pure,7.0,582
 ToFileName,"Join directory path components into a file name string",✅,pure,1.0,
 InverseFunction,"Represents the inverse of a function or geometric transform",✅,pure,2.0,584
@@ -649,9 +650,11 @@ PlotLabels,"Option for labeling plot curves",✅,none,10.4,597
 Scale,"Scales a graphics object",✅,pure,6.0,597
 Log10,"Returns the base-10 logarithm of a number",✅,pure,7.0,598
 EndPackage,"Ends a package and puts its context on $ContextPath so its exports become visible",✅,effectful,1.0,599
-PolyhedronData,"Properties of named polyhedra (PolyhedronData[] and PolyhedronData[n] or PolyhedronData[i;;j] list entities) including the vertex-edge skeleton graph and the unfolded planar net (NetFaces; NetCoordinates and NetFaceIndices) (Platonic solids; the golden rhombohedra and rhombic icosahedron; the Bilinski dodecahedron; the icosahedral and cubic Archimedean solids (including the cuboctahedron) and their duals; the great and small stellated dodecahedra and rhombic hexecontahedron stellations; the triangular orthobicupola; the gyroelongated square dipyramid; MathematicaSpikey also named Spikey; and the stella octangula; the right n-gonal prisms and uniform n-gonal antiprisms; the unit-edge square and pentagonal pyramids; and the triangular or square or pentagonal dipyramids)",🚧,pure,6.0,601
+PolyhedronData,"Properties of named polyhedra (PolyhedronData[] and PolyhedronData[n] or PolyhedronData[i;;j] list entities) including the vertex-edge skeleton graph and the unfolded planar net (NetFaces; NetCoordinates and NetFaceIndices) and the dual solid (Dual) and pictures (Image; SkeletonImage; NetImage) (Platonic solids; the golden rhombohedra and rhombic icosahedron; the Bilinski dodecahedron; the icosahedral and cubic Archimedean solids (including the cuboctahedron) and their duals; the great and small stellated dodecahedra and rhombic hexecontahedron stellations; the triangular orthobicupola; the gyroelongated square dipyramid; MathematicaSpikey also named Spikey; and the stella octangula; the right n-gonal prisms and uniform n-gonal antiprisms; the unit-edge square and pentagonal pyramids; and the triangular or square or pentagonal dipyramids)",🚧,pure,6.0,601
 PolyhedronOperations`Truncate,"Corner-cuts each Polygon face of a graphics expression to a ratio (default 3/10) of its edge length; resolves Rotate/Translate-wrapped faces first",✅,pure,3.0,
 PolyhedronOperations`Stellate,"Replaces each Polygon face of a graphics expression with a pyramid to a ratio (default 2) of the face's centroid distance; resolves Rotate/Translate-wrapped faces first",✅,pure,3.0,
+PolyhedronOperations`OpenTruncate,"Corner-cuts each Polygon face of a graphics expression to a ratio (default 3/10) of its edge length without capping the cut-off corners; resolves Rotate/Translate-wrapped faces first",✅,pure,3.0,
+PolyhedronOperations`Geodesate,"Replaces each Polygon face of a graphics expression with its order-n regular triangle tessellation projected onto a sphere (default: unit sphere at the origin)",✅,pure,3.0,
 Nearest,"Find the nearest elements in a list to a given value (numbers/vectors by Euclidean distance; strings by edit distance) — DistanceFunction supplies another metric; empty or non-list data reports ::near1",✅,pure,6.0,602
 RegionPlot3D,"plots the 3D region where a condition is true",✅,pure,6.0,603
 IntervalMemberQ,"Tests if a point or sub-interval is contained in an interval",✅,pure,3.0,605
@@ -680,7 +683,7 @@ DownValues,"Returns the downvalues of a symbol",✅,pure,2.0,627
 Sound,"Represents a sound object",✅,none,2.0,629
 Binarize,"Converts an image to black and white using a threshold (number; range; function or Method option)",✅,pure,7.0,630
 ImageScaled,"Coordinates scaled to image dimensions",✅,none,6.0,631
-DirichletCondition,"Dirichlet boundary condition for PDEs",✅,none,10.0,632
+DirichletCondition,"Dirichlet boundary condition for PDEs; NDSolve also accepts it added into the equation (next to NeumannValue terms) and reads one on the start of the evolution variable as the initial condition",✅,none,10.0,632
 ChartStyle,"Style specification for chart elements",✅,pure,7.0,634
 SelectionMove,"Move the selection in a notebook",✅,none,3.0,636
 RotateLeft,"Rotates list elements to the left",✅,pure,1.0,637
@@ -787,7 +790,7 @@ GeoGraphics,"Creates geographic maps and visualizations",✅,pure,10.0,741
 Annotation,"Attach an annotation to an expression",✅,none,6.0,742
 Short,"Short output format",✅,pure,1.0,743
 SphericalPlot3D,"3D plot in spherical coordinates",✅,pure,6.0,744
-ProteinData,"",🚫,,7.0,745
+ProteinData,"Returns names, amino acid sequences and Gene Ontology classes of a bundled slice of human proteins (UniProtKB, HGNC, GO)",✅,pure,7.0,745
 CompanyData,"",🚫,,10.0,746
 Raster,"Graphics primitive representing raster image data",✅,none,2.0,747
 VertexSize,"Option for vertex size in graphs",✅,none,8.0,748
@@ -837,7 +840,7 @@ PopupMenu,"Interactive popup menu control",✅,none,6.0,792
 CharacteristicPolynomial,"Compute the characteristic polynomial of a matrix",✅,pure,5.0,793
 MatrixMinimalPolynomial,"Monic polynomial of least degree that annihilates a matrix",✅,pure,14.3,
 NMaximize,"Numerical global maximization with constraints using sampling and gradient refinement",✅,pure,5.0,794
-IsotopeData,"Self-contained slice of NIST's isotope table backing IsotopeData[] (bundled isotopes) IsotopeData[element] (its isotopes) and IsotopeData[isotope property] (MassNumber/AtomicNumber/NeutronNumber/AtomicMass/IsotopeAbundance/BindingEnergy/StandardName) -- one or two naturally occurring isotopes per element plus the longest-lived known isotope where there are none not the full ~3000-nuclide chart Wolfram answers for",✅,pure,6.0,795
+IsotopeData,"The NUBASE2020 nuclide chart (3557 ground states) with NIST atomic masses and abundances: IsotopeData[] IsotopeData[element] and IsotopeData[isotope property] (MassNumber/AtomicNumber/NeutronNumber/AtomicMass/IsotopeAbundance/BindingEnergy/HalfLife/Lifetime/DecayModes/BranchingRatios/DaughterNuclides/Stable/Symbol/StandardName)",✅,pure,6.0,795
 CharacterRange,"Returns a list of characters in a range given by single-character strings or by integer character codes (both endpoints must be the same kind)",✅,pure,3.0,796
 TensorProduct,"Tensor product of arrays and symbolic factors",✅,pure,9.0,797
 Sinc,"Sinc function (Sin[x]/x with Sinc[0]=1)",✅,pure,6.0,798
@@ -872,7 +875,7 @@ ConvexHullMesh,"Convex hull of a 2D or 3D point set as a BoundaryMeshRegion",✅
 RevolutionAxis,"Option for axis of revolution",✅,none,7.0,815
 Above,"Placement symbol representing above position",✅,pure,1.0,816
 DifferentialD,"Differential d notation symbol",✅,none,3.0,819
-Image3D,"Three-dimensional image — ImageQ; ImageDimensions; ImageType; ImageColorSpace; ImageData and Image3DSlices work on arrays and stacks of images; visual hosts show a clipped flat projection; no volume rendering",🚧,io,9.0,819
+Image3D,"Three-dimensional image — ImageQ; ImageDimensions; ImageType; ImageColorSpace; ImageData and Image3DSlices work on arrays and stacks of images; visual hosts show an approximate perspective volume rendering at the ImageSize, honoring ClipRange",🚧,io,9.0,819
 FractionalPart,"Returns the fractional part of a number",✅,pure,3.0,820
 CloudDeploy,"Requires external services or GUI infrastructure",🚫,io,10.0,821
 HighlightGraph,"Returns a graph with the given vertices/edges/subgraphs drawn in the highlight style (red by default; a Style wrapper picks the style per part) expressed as VertexStyle/EdgeStyle rules so the graph itself is unchanged",✅,pure,8.0,822
@@ -891,7 +894,7 @@ ResourceData,"",🚫,,11.0,836
 Subdivide,"Divides a range into equal parts",✅,pure,10.1,837
 FindSequenceFunction,"Finds a formula for an integer sequence using polynomials exponentials and factorials",✅,pure,7.0,839
 ListDensityPlot,"Creates a density plot from a list of values or {x y z} triples",✅,pure,1.0,839
-Play,"Creates a sound object whose amplitude is given by a function of time",✅,None,2.0,840
+Play,"Creates a sound object whose amplitude is given by a function of time (a list of functions gives one channel each, e.g. stereo)",✅,None,2.0,840
 DiscretizeRegion,"Triangle MeshRegion of a planar region (Rectangle/Triangle/Polygon/RegularPolygon/Disk/Annulus/DiskSegment/Parallelepiped)",✅,pure,10.0,841
 ImageMargins,"Option for margins around an image",✅,none,3.0,842
 ContourLabels,"Option for labeling contour lines",✅,none,6.0,843
@@ -936,10 +939,10 @@ AircraftData,"",🚫,,10.0,883
 IntegerPartitions,"Returns the integer partitions of n optionally constrained by part count (including Infinity and step forms) and allowed parts",✅,pure,6.0,884
 MinMax,"Returns the minimum and maximum of a list an association values or an interval",✅,pure,10.1,885
 MachinePrecision,"Machine-precision number (~15.95 digits)",✅,pure,5.0,886
-AbsoluteOptions,"Effective option values of a 2D or 3D graphic: the computed PlotRange (before padding) and the values of options it was given",🚧,pure,4.0,888
+AbsoluteOptions,"Effective option values of a 2D or 3D graphic (the computed PlotRange, before padding) or of a graph (its layout as VertexCoordinates), and the values of options it was given",🚧,pure,4.0,888
 GraphLayout,"Option specifying the layout used to position graph vertices",✅,none,8.0,888
 Names,"Lists symbol names matching a string pattern whose context part selects the context",✅,pure,1.0,889
-RotateLabel,"",🚫,,2.0,890
+RotateLabel,"Option for whether the left and right frame labels are turned along their edge",✅,pure,2.0,890
 TimeZone,"",🚫,,2.0,892
 InfiniteLine,"Geometric primitive representing an infinite line; drawn in Graphics and Graphics3D clipped to the plot range",✅,none,10.0,893
 GegenbauerC,"Gegenbauer (ultraspherical) polynomial C_n^lambda(x); two-arg form GegenbauerC[n;x] is the renormalized (2/n) ChebyshevT[n;x]",✅,pure,1.0,894
@@ -954,15 +957,15 @@ ListContourPlot,"Creates a contour plot from a list of values or {x y z} triples
 StringFreeQ,"Tests if a string is free of a pattern",✅,pure,5.1,903
 Log2,"Returns the base-2 logarithm of a number",✅,pure,7.0,904
 ProductLog,"Lambert W function; principal branch and the real branch k=-1 (two-argument form)",✅,pure,3.0,905
-KnotData,"Knots of the Rolfsen table by {n k} or standard name and torus knots by winding numbers {p q}: CrossingNumber / AlexanderBriggsList / AlexanderBriggsNotation / StandardName / Name; SpaceCurve / Image / ImageData for the trefoil and torus knots only",🚧,pure,6.0,906
+KnotData,"Knots of the Rolfsen table by {n k} or standard name, torus knots by winding numbers {p q} and pretzel knots by twist counts: CrossingNumber / AlexanderBriggsList / AlexanderBriggsNotation / StandardName / Name; SpaceCurve for the trefoil and torus knots; Image / ImageData / KnotDiagram also for pretzel knots; BraidWord / BraidImage / BraidDiagram for torus knots, two-column pretzels, 4_1 and 5_2",🚧,pure,6.0,906
 Invisible,"Displays as blank space with the same size as its content",✅,unevaluated,6.0,907
-StyleData,"",🚫,,3.0,908
+StyleData,"Style definition cell content of a notebook stylesheet (stays symbolic)",✅,unevaluated,3.0,908
 NestWhile,"Applies a function repeatedly while a condition holds",✅,pure,4.0,909
 Depth,"Returns the depth of an expression",✅,pure,1.0,911
 LogLinearPlot,"Plots with logarithmic x-axis",✅,pure,6.0,912
 NumberLinePlot,"Plots values or intervals on a number line",✅,pure,10.0,913
 RuntimeAttributes,"",🚫,,8.0,914
-Notebook,"Requires external services or GUI infrastructure",🚫,io,3.0,915
+Notebook,"A notebook as a symbolic expression of cells (stays symbolic)",✅,unevaluated,3.0,915
 WordCloud,"Creates a word cloud from a list of words",✅,pure,10.1,917
 CellPrint,"Requires external services or GUI infrastructure",🚫,io,3.0,918
 NestWhileList,"Returns intermediate results from NestWhile",✅,pure,4.0,920
@@ -1005,7 +1008,7 @@ DisplayForm,"Wrapper that causes box expressions to be rendered visually",✅,pu
 TransferFunctionModel,"Transfer-function model of a linear system (continuous; delays)",✅,pure,8.0,957
 Shortest,"Pattern wrapper that tries the shortest match first — the default for both string and expression sequences",✅,pure,6.0,958
 Region,"Represents a geometric region and renders it as a plot (Point/Line/Circle/Disk/Rectangle/Triangle/Polygon/RegularPolygon/MeshRegion/BoundaryMeshRegion/ImplicitRegion/BooleanRegion/TransformedRegion in 2D; Ball/Sphere/Cuboid/Cylinder/Cone/Polygon in 3D; Style[reg + directives] applies styling)",✅,pure,11.1,959
-EdgeDetect,"Detects edges by thinning the derivative-of-Gaussian gradient to single-pixel ridges",✅,pure,8.0,962
+EdgeDetect,"Detects edges by thinning a gradient (Gaussian, Sobel or Shen-Castan) to single-pixel ridges, optionally keeping only straight ones",✅,pure,8.0,962
 JacobiP,"Jacobi polynomial",✅,pure,1.0,962
 VectorAngle,"Angle between two vectors",✅,pure,6.0,962
 CoefficientArrays,"Returns sparse arrays of polynomial coefficients indexed by total degree in the given variables or forms",✅,pure,5.0,964
@@ -1033,7 +1036,7 @@ ViewVertical,"Option for 3D up direction on screen",✅,pure,2.0,986
 StyleDefinitions,"",🚫,,3.0,987
 RoundingRadius,"",🚫,,7.0,988
 Ball,"Geometric primitive representing a ball (filled sphere); drawn in Graphics and Graphics3D; a list of centers draws one ball per center",✅,none,10.0,989
-FormBox,"",🚫,,3.0,991
+FormBox,"Low-level box tagging content with a form such as TraditionalForm (stays symbolic)",✅,unevaluated,3.0,991
 RegionDifference,"Region left after removing one region from another",✅,pure,10.0,991
 UpSetDelayed,"Assign delayed upvalues to symbols appearing in the LHS",✅,side_effect,1.0,992
 Hypergeometric1F1,"Kummer confluent hypergeometric function 1F1(a; b; z)",✅,pure,1.0,993
@@ -1128,7 +1131,7 @@ FourierTrigSeries,"",🚫,,7.0,1085
 LabelingFunction,"Option specifying how chart and plot elements are labeled",✅,pure,7.0,1085
 MaxMemoryUsed,"Peak memory usage in the current session, or the bytes used while evaluating an expression",✅,pure,1.0,1085
 TextData,"Text content of a cell (stays symbolic)",✅,unevaluated,8.0,1086
-Classify,"",🚫,,10.0,1087
+Classify,"Train a classifier on labeled numeric examples (Method: LogisticRegression, NaiveBayes, NearestNeighbors, NeuralNetwork, RandomForest, SupportVectorMachine, DecisionTree); deterministic training",✅,pure,10.0,1087
 Whitespace,"Represents whitespace characters in string patterns",✅,1,5.1,1088
 PatternSequence,"Represents a sequence of patterns spliced into the enclosing arguments (also as a named or repeated group)",✅,pure,6.0,1089
 PiecewiseExpand,"Expands functions and nested cases to a single Piecewise",✅,pure,5.1,1090
@@ -1166,7 +1169,7 @@ HoldAllComplete,"Attribute that prevents all evaluation",✅,1,3.0,1122
 Blur,"Applies Gaussian blur to an image",✅,pure,7.0,1124
 CirclePoints,"Gives equally spaced points on a circle",✅,pure,10.1,1126
 NetChain,"",🚫,,11.0,1126
-FiniteGroupData,"",🚫,,7.0,1127
+FiniteGroupData,"The 32 crystallographic point groups {CrystallographicPointGroup n}: Name / StandardName / Order / Elements / CrystalSystem / CrystalForm / PointGroupType / MultiplicationTable / CayleyGraph; no other finite groups and no ElementNames",🚧,pure,7.0,1127
 Factorial2,"Returns the double factorial",✅,pure,1.0,1128
 ListCorrelate,"Discrete cross-correlation of two lists with optional overhang cyclic or list padding and generalized operations",✅,pure,4.0,1129
 After,"",🚫,,3.0,1130
@@ -1181,7 +1184,7 @@ EmpiricalDistribution,"Empirical distribution from data (exact weights via DataD
 NotebookSelection,"",🚫,,3.0,1141
 CellTags,"",🚫,,3.0,1142
 FractionBox,"Low-level box construct for fraction display",✅,pure,3.0,1143
-Magnification,"",🚫,,3.0,1145
+Magnification,"Magnification option and ImageSize magnification spec (stays symbolic)",✅,unevaluated,3.0,1145
 Refresh,"Returns its first argument evaluated; the update-interval options only matter in a Dynamic FrontEnd context",✅,pure,6.0,1145
 KelvinBer,"Kelvin ber function (real part of BesselJ on a rotated argument)",✅,pure,6.0,1146
 NetTrain,"",🚫,,11.0,1147
@@ -1219,8 +1222,8 @@ CosIntegral,"Cosine integral Ci(z)",✅,pure,2.0,1178
 VertexRenderingFunction,"Option giving the function that draws each vertex of a graph plot",✅,none,6.0,1179
 GeoListPlot,"",🚫,,10.0,1180
 Volume,"Volume (3-dimensional measure) of a solid region",✅,pure,2.0,1180
-TimeConstrained,"Runs computation with time limit (no-op in Woxi)",✅,effectful,1.0,1182
-VectorStyle,"",🚫,,7.0,1182
+TimeConstrained,"Evaluates an expression with a time limit and aborts it when the limit runs out",✅,effectful,1.0,1182
+VectorStyle,"Option for the style of vectors in vector plots",✅,none,7.0,1182
 Monitor,"Evaluates an expression and returns it — the monitored display needs a front end so only FrontEndObject::notavail is reported",✅,effectful,6.0,1183
 ImagePad,"Pads an image on each side with a constant fill or edge extension",✅,pure,7.0,1184
 ChiSquareDistribution,"Represents a chi-square distribution",✅,1,6.0,1186
@@ -1313,7 +1316,7 @@ PodStates,"",🚫,,8.0,1274
 HypergeometricU,"Confluent hypergeometric function of the second kind",✅,pure,1.0,1275
 NetPort,"",🚫,,11.0,1278
 OpenRead,"Opens a file for reading",✅,effectful,1.0,1278
-StreamScale,"",🚫,,7.0,1278
+StreamScale,"Option for the segmentation of stream lines in stream and vector plots",✅,none,7.0,1278
 GammaRegularized,"Regularized upper incomplete gamma function Q(a z)",✅,pure,2.0,1279
 FrontEndTokenExecute,"",🚫,,4.0,1280
 GeoNearest,"Nearest country containing or closest to a geo position",✅,pure,10.0,1281
@@ -1321,7 +1324,7 @@ GenerateConditions,"Option for generating conditions in results",✅,1,3.0,1282
 SingularValueDecomposition,"Computes the singular value decomposition of a matrix",✅,None,5.0,1283
 CloudGet,"",🚫,,10.0,1284
 ImageTake,"Takes a rectangular region from an image",✅,pure,7.0,1285
-CanonicalName,"",🚫,,10.0,1286
+CanonicalName,"Gives the standard name of an Entity, EntityClass, EntityProperty or EntityPropertyClass",✅,pure,10.0,1286
 VertexDegree,"Returns the degree of vertices in a graph",✅,1,8.0,1287
 OverTilde,"Displays expression with tilde above",✅,1,6.0,1288
 ReliefPlot,"Shaded relief plot of a matrix of heights",✅,pure,6.0,1289
@@ -1336,7 +1339,7 @@ CurrentImage,"",🚫,,8.0,1298
 Equivalent,"Logical equivalence",✅,pure,7.0,1298
 Dilation,"Morphological dilation by a scalar radius or a structuring-element matrix",✅,pure,7.0,1299
 JacobiAmplitude,"Amplitude for Jacobi elliptic functions",✅,pure,1.0,1300
-RegionBoundary,"",🚫,,10.0,1301
+RegionBoundary,"Boundary of a primitive region (polygons rectangles triangles disks balls cuboids)",🚧,pure,10.0,1301
 FormFunction,"",🚫,,10.0,1303
 GeneratedCell,"",🚫,,3.0,1303
 StreamStyle,"",🚫,,7.0,1304
@@ -1348,7 +1351,7 @@ SinhIntegral,"Hyperbolic sine integral Shi(z)",✅,pure,3.0,1309
 KelvinKer,"Kelvin ker function (real part of e^(-Pi I/2) BesselK on a rotated argument)",✅,pure,6.0,1310
 ComplexPlot3D,"Plot the modulus of a complex function as a 3D surface over the complex plane",✅,pure,12.0,1311
 ControlActive,"Represents an object displayed differently while a control is actively manipulated",✅,pure,6.0,1312
-ButtonBox,"",🚫,,3.0,1313
+ButtonBox,"Low-level box construct for a button (stays symbolic)",✅,unevaluated,3.0,1313
 RegionDistance,"Shortest distance from a point to a region (Point/Line/Disk/Ball/Circle/Sphere/Rectangle/Triangle/Polygon; numeric ImplicitRegion)",✅,pure,10.0,1314
 FirstPosition,"First position Position reports for a pattern; the head of an expression sits at position {0}",✅,pure,10.0,1317
 FourierSeries,"",🚫,,7.0,1317
@@ -1436,7 +1439,7 @@ ParametricRegion,"Represent a parametric region",✅,pure,10.0,1400
 DialogReturn,"Return from a dialog",🚫,io,6.0,1401
 Skewness,"Computes the skewness of a list or distribution",✅,pure,6.0,1402
 Speak,"Text-to-speech output",🚫,io,7.0,1405
-StreamColorFunction,"Color function for stream plots",🚫,pure,7.0,1405
+StreamColorFunction,"Color function for stream plots",✅,none,7.0,1405
 TreePlot,"Draws a tree in layers by distance from its roots",✅,pure,6.0,1405
 Audio,"Audio object from sample data or files (symbolic in the CLI; visual hosts render a graphical audio player)",✅,unevaluated,11.0,1406
 ColorSeparate,"Separate color channels of an image",✅,io,7.0,1409
@@ -1463,7 +1466,7 @@ MinimalPolynomial,"Computes the minimal polynomial of an algebraic number over t
 SynchronousInitialization,"Notebook synchronous initialization",🚫,io,6.0,1429
 GeoBackground,"Background for geographic plots",✅,pure,10.0,1430
 ItemStyle,"Style specification for items (text colors of Grid rows and columns)",✅,pure,6.0,1431
-GeoStyling,"Styling for geographic regions",🚫,pure,10.0,1432
+GeoStyling,"Inert geographic styling directive (kept as written, e.g. in a saved GeoGraphics GeoBackground)",✅,pure,10.0,1432
 CharacterEncoding,"Character encoding specification",🚫,io,3.0,1434
 InfinitePlane,"Infinite plane geometric region; symbolic region consumed by region functions and rendered in Graphics; drawn in Graphics3D clipped to the plot range",✅,unevaluated,10.0,1434
 ProgressIndicator,"Progress indicator control (stays symbolic in script mode)",✅,unevaluated,6.0,1435
@@ -1592,7 +1595,7 @@ Visible,"Visibility option",✅,pure,3.0,1563
 TruncatedDistribution,"Distribution restricted to an interval and renormalized (RandomVariate by rejection sampling)",✅,pure,8.0,1564
 NotebookFind,"Search in a notebook",,unevaluated,3.0,1565
 ElementwiseLayer,"Neural net elementwise layer",,unevaluated,11.0,1566
-ClassifierMeasurements,"Classifier performance measurements",,unevaluated,10.0,1569
+ClassifierMeasurements,"Classifier performance measurements on a test set (Accuracy, Error, ConfusionMatrix, Precision, Recall, F1Score, MeanCrossEntropy, AccuracyBaseline)",✅,pure,10.0,1569
 CreateDirectory,"Creates a directory including intermediate directories",✅,filesystem,2.0,1569
 ImageSubtract,"Subtracts pixel values of two images pointwise",✅,pure,7.0,1569
 CopyFile,"Copies a file to a new location",✅,filesystem,2.0,1571
@@ -1607,12 +1610,12 @@ TextSentences,"Splits a string into a list of sentences",✅,pure,10.1,1578
 CreatePalette,"Create a palette notebook",,unevaluated,6.0,1579
 Erosion,"Morphological erosion by a scalar radius or a structuring-element matrix",✅,pure,7.0,1582
 NetDecoder,"Neural net decoder",,unevaluated,11.0,1582
-Thinning,"Morphological thinning",,unevaluated,8.0,1582
+Thinning,"Morphological thinning of a binary image",✅,pure,8.0,1582
 Tolerance,"Tolerance specification",,unevaluated,2.0,1583
 NetInitialize,"Initialize a neural net",,unevaluated,11.0,1584
 BoundaryMeshRegion,"Region given by the mesh of its boundary; measured and read like any other region",✅,pure,10.0,1586
 Cumulant,"Computes the r-th cumulant of a list or distribution",✅,pure,8.0,1586
-BooleanConvert,"Convert Boolean expressions to the DNF/SOP CNF/POS AND OR NAND NOR ANF or IF form; a normal form carries no clause the others already say and an expression with one value collapses to it",✅,pure,7.0,1588
+BooleanConvert,"Convert Boolean expressions to the DNF/SOP CNF/POS AND OR NAND NOR IMPLIES ANF IF/BDT or BFF form; a normal form carries no clause the others already say and an expression with one value collapses to it",✅,pure,7.0,1588
 GeometricBrownianMotionProcess,"Geometric Brownian motion process with LogNormal time slices",✅,unevaluated,9.0,1588
 DiscreteUniformDistribution,"Discrete uniform distribution over integers",✅,computation,6.0,1593
 MeshCellStyle,"Style mesh cells",,unevaluated,10.0,1593
@@ -1657,7 +1660,7 @@ DiscreteDelta,"Discrete delta function",✅,computation,4.0,1632
 LinearRecurrence,"Generates a linear recurrence sequence",✅,pure,7.0,1632
 WindowMargins,"Window margin specification",,unevaluated,3.0,1632
 AffineTransform,"Build a TransformationFunction for an affine map x -> m.x + v",✅,none,6.0,1633
-CellGroupData,"",🚫,,3.0,1635
+CellGroupData,"Group of notebook cells (stays symbolic)",✅,unevaluated,3.0,1635
 RadioButton,"Radio button control (stays symbolic in script mode)",✅,unevaluated,6.0,1635
 LegendMarkers,"Legend marker specification",,unevaluated,9.0,1637
 PowersRepresentations,"Gives all representations of n as a sum of k non-negative p-th powers",✅,pure,6.0,1637
@@ -1743,7 +1746,7 @@ WeierstrassPPrime,"Derivative of the Weierstrass elliptic function",✅,pure,1.0
 FeatureExtractor,"Feature extractor",,unevaluated,11.0,1719
 ArgMax,"Exact argument that maximizes an expression (optionally subject to constraints and over a Reals or Integers domain)",✅,pure,7.0,1721
 VertexNormals,"Vertex normal vectors",,unevaluated,6.0,1721
-CorrelationFunction,"Sample autocorrelation of data at a given lag",✅,pure,9.0,1723
+CorrelationFunction,"Autocorrelation at a lag; estimated from data or of an ARMA-family process",✅,pure,9.0,1723
 RandomImage,"Generates a random image with given pixel range and dimensions",✅,contextual,8.0,1723
 BellY,"Partial Bell polynomial (Bell Y polynomial)",✅,pure,8.0,1725
 ParallelDo,"Parallel version of Do (evaluated sequentially)",✅,pure,7.0,1725
@@ -1759,7 +1762,7 @@ RandomInstance,"Random geometric instance",,unevaluated,12.0,1736
 TrigFactor,"Factor trig expressions (Sin+Cos and half-angle and double-angle and Sin sum-to-product and hyperbolic Sinh/Cosh families)",✅,pure,3.0,1736
 PoolingLayer,"Neural net pooling layer",,unevaluated,11.0,1737
 FindFormula,"Find formula fitting data",,unevaluated,10.2,1740
-Graph3D,"3D graph drawn at its VertexCoordinates when shown with Show",✅,pure,10.0,1740
+Graph3D,"3D graph drawn as spheres and lines at its VertexCoordinates or a spring embedding",✅,pure,10.0,1740
 NotebookDelete,"Delete notebook cells",,unevaluated,3.0,1740
 WhittakerW,"Whittaker W function E^(-z/2) z^(m+1/2) HypergeometricU[m-k+1/2 2m+1 z]",✅,pure,6.0,1741
 GeometricScene,"Geometric scene",✅,pure,12.0,1743
@@ -1837,7 +1840,7 @@ FindCycle,"Find cycles in a graph or list of edges returning each cycle as a lis
 TimeSeriesForecast,"Time series forecast",,unevaluated,9.0,1815
 WordFrequencyData,"",🚫,,10.4,1815
 CharacteristicFunction,"Characteristic function E[e^(itX)] of a probability distribution",✅,pure,6.0,1817
-DiscreteVariables,"Discrete variables option",,unevaluated,9.0,1819
+DiscreteVariables,"Option for NDSolve naming variables that change only at WhenEvent actions",✅,none,9.0,1819
 PermutationReplace,"Replaces each point in an expression by its image under a permutation or list of permutations",✅,pure,8.0,1819
 Standardize,"Standardizes data by subtracting the mean and dividing by the standard deviation",✅,pure,7.0,1822
 StripOnInput,"Strip on input option",,unevaluated,6.0,1822
@@ -1978,7 +1981,7 @@ URLBuild,"Builds a URL from a path list or from an association of URLParse compo
 CellGroup,"Notebook structure element for grouping cells",🚫,,6.0,1954
 MultinomialDistribution,"Multivariate discrete distribution for modeling outcomes of n independent trials with m categories",✅,none,8.0,1954
 NonConstants,"Option for Simplify specifying which symbols are not constants",✅,pure,1.0,1954
-BooleanFunction,"Integer-indexed Boolean function; BooleanFunction[k n] is the opaque BooleanFunction[""BDD"" -> ...] object and BooleanFunction[k n vars] writes it out in those variables",✅,pure,7.0,1956
+BooleanFunction,"Integer-indexed Boolean function; BooleanFunction[k n] is the opaque BooleanFunction[""BDD"" -> ...] object and BooleanFunction[k n vars] writes it out in those variables; BooleanFunction[{lhs -> v ...}] builds one from rules",✅,pure,7.0,1956
 ViewVector,"3D graphics option placing a perspective camera at a position and optionally its target",✅,pure,6.0,1956
 MathieuS,"Odd Mathieu function (also for imaginary z; Floquet ODE integration; Woxi's q-to-zero normalization differs from wolframscript's for q != 0)",✅,pure,3.0,1960
 NumberFormat,"Option for NumberForm specifying how mantissa/base/exponent are assembled",🚫,,2.0,1960
@@ -2187,7 +2190,7 @@ StringStartsQ,"Checks if a string starts with a specific substring; supports the
 BubbleChart3D,"Creates a 3D bubble chart visualization",✅,pure,7.0,2170
 OverwriteTarget,"Option specifying whether to overwrite an existing target file",🚫,None,11.0,2170
 EdgeDelete,"Delete one or more edges from a graph while keeping all vertices",✅,pure,8.0,2172
-ImageValuePositions,"Returns positions of pixels with a specified value in an image",🚫,None,9.0,2172
+ImageValuePositions,"Returns positions of pixels with a specified value in an image",✅,pure,9.0,2172
 ImageHistogram,"Plots the histogram of pixel values in an image",✅,pure,7.0,2174
 PasteButton,"Represents a button that pastes content when clicked",🚫,None,6.0,2174
 FindGraphCommunities,"Finds community structure in a graph",✅,pure,9.0,2179
@@ -2197,7 +2200,7 @@ NotebookLocate,"Locates and selects a cell or object in an open notebook",🚫,N
 SunPosition,"Azimuth/altitude of the Sun for a location and time (equatorial via CelestialSystem option)",✅,contextual,10.0,2179
 MAProcess,"Moving-average time series process",✅,unevaluated,9.0,2181
 QRDecomposition,"Computes the QR decomposition of a matrix",✅,None,2.0,2181
-QuantityArray,"Represents an array of quantities with units",🚫,None,10.1,2184
+QuantityArray,"Represents an array of quantities with units; the canonical single-unit structured form supports Normal, Length and TimeSeries values",🚧,pure,10.1,2184
 SetStreamPosition,"Sets the current position in an open stream",✅,io,2.0,2184
 VertexShape,"Option specifying the shape used to render graph vertices",✅,none,8.0,2184
 DawsonF,"Returns the Dawson integral exp(-x^2) times integral of exp(t^2)",✅,pure,7.0,2187
@@ -2315,11 +2318,11 @@ RandomSeeding,"random options",🚫,None,11.2,2305
 SemanticInterpretation,"natural language processing",🚫,None,10.0,2305
 ShowCellLabel,"notebook UI option",🚫,None,3.0,2305
 WordSeparators,"text processing option",🚫,None,2.0,2305
-ClockGauge,"Analog clock face showing a time of day as a Graphics gauge",✅,pure,9.0,2311
+ClockGauge,"Analog clock face showing a time of day as a Graphics gauge (with GaugeStyle, GaugeFaceStyle, GaugeFrameStyle, ScaleDivisions and ScaleRanges)",✅,pure,9.0,2311
 DeleteDirectory,"file system operation",✅,None,2.0,2311
 FunctionPeriod,"symbolic period analysis (complex)",🚫,None,10.0,2311
 MathieuCPrime,"Derivative of the even Mathieu function with characteristic value a and parameter q",✅,pure,3.0,2311
-PartialCorrelationFunction,"time series",🚫,None,9.0,2311
+PartialCorrelationFunction,"Partial autocorrelation at a lag; estimated from data or of an ARMA-family process",✅,pure,9.0,2311
 Skip,"Skip n values from a stream while reading",✅,None,2.0,2311
 DocumentNotebook,"notebook creation",🚫,None,6.0,2317
 FindClique,"Finds maximal cliques (largest by default; size spec and count/All forms)",✅,pure,8.0,2317
@@ -2353,7 +2356,7 @@ ImageCorrelate,"Correlate image with kernel",✅,pure,7.0,2344
 ParameterEstimator,"statistical estimation",🚫,None,8.0,2344
 TransformationMatrix,"Gives the homogeneous matrix of a transformation function",✅,pure,6.0,2344
 VectorAspectRatio,"visualization option",🚫,None,12.1,2344
-CylindricalDecomposition,"algebraic geometry",🚫,None,5.0,2350
+CylindricalDecomposition,"Gives a cylindrical decomposition of the real solution set of a formula in the given variable order; exact affine formulas use Fourier-Motzkin elimination and other real formulas go through Reduce over the reals",✅,pure,5.0,2350
 FindMinValue,"Finds the value at a local minimum of a function numerically",✅,pure,7.0,2350
 FromContinuedFraction,"Converts a continued fraction to a number",✅,pure,4.0,2350
 InverseSurvivalFunction,"Inverse survival function giving x where the survival probability equals q",✅,pure,8.0,2350
@@ -2378,7 +2381,7 @@ RegionEmbeddingDimension,"Dimension of the space a region is embedded in",✅,pu
 TriangulateMesh,"Ear-clips a planar mesh region or boundary mesh into triangles or re-meshes it under MaxCellMeasure",✅,pure,10.0,2367
 CloseKernels,"parallel computing",🚫,None,7.0,2371
 DefaultBaseStyle,"styling option",🚫,None,7.0,2371
-ImageDeconvolve,"Restores an image blurred by a point spread function (spectral methods DampedLS/Tikhonov/Wiener; iterative methods TSVD/Hybrid/RichardsonLucy/SteepestDescent/TotalVariation not implemented)",🚧,pure,8.0,2371
+ImageDeconvolve,"Restores an image blurred by a point spread function (spectral methods DampedLS/Tikhonov/TSVD/Wiener via ListDeconvolve; iterative methods not implemented)",🚧,pure,8.0,2371
 WaveletPhi,"Scaling function phi of a wavelet family evaluated at a point",✅,pure,8.0,2371
 FrameBox,"Low-level box construct for framed content display",✅,pure,3.0,2374
 IrreduciblePolynomialQ,"Tests whether a polynomial is irreducible over the rationals",✅,pure,1.0,2374
@@ -2398,7 +2401,7 @@ FromSphericalCoordinates,"Converts spherical coordinates to Cartesian",✅,None,
 IntervalSlider,"Interval slider control (stays symbolic in script mode)",✅,unevaluated,10.0,2389
 PunctuationCharacter,"String pattern matching a single punctuation character",✅,pure,10.3,2389
 TransformedProcess,"stochastic process",🚫,None,10.0,2389
-CayleyGraph,"Directed graph of a group: an edge per generator multiplying each element",✅,pure,8.0,2394
+CayleyGraph,"Directed graph of a group: an edge per generator multiplying each element, colored by generator",✅,pure,8.0,2394
 CellFrameMargins,"notebook styling",🚫,None,3.0,2394
 ChromaticityPlot,"color visualization",🚫,None,10.0,2394
 GeoPositionXYZ,"geographic coordinates",🚫,None,7.0,2394
@@ -2422,7 +2425,7 @@ KernelMixtureDistribution,"Gaussian kernel mixture of univariate data (DataDistr
 WordCounts,"Counts word occurrences in a string (surrounding punctuation stripped); two-arg form counts word n-grams keyed by word lists",✅,None,10.1,2413
 AutoAction,"UI interaction",🚫,None,6.0,2421
 ByteOrdering,"binary data option",🚫,None,5.2,2421
-ChartElements,"chart customization",🚫,None,7.0,2421
+ChartElements,"Draws BarChart bars as tiled copies of given pictures (Graphics or Image), cycled over the bars",✅,none,7.0,2421
 DeleteObject,"Delete a socket listener or other session object",✅,effectful,11.2,2421
 GeoDestination,"Geodesic destination point given distance and azimuth",✅,pure,7.0,2421
 LaplacianGaussianFilter,"image filtering",🚫,None,7.0,2421
@@ -2451,7 +2454,7 @@ TimeSeriesThread,"Applies a function to the values several series share at each 
 ArithmeticGeometricMean,"Arithmetic-geometric mean of two numbers",✅,pure,1.0,2449
 CellLabel,"",🚫,,3.0,2449
 Infix,"Symbol for infix display formatting",✅,pure,1.0,2449
-MoleculePlot3D,"",🚫,,12.0,2449
+MoleculePlot3D,"Draws a 3-D ball-and-stick model of a molecule as a Graphics3D object",✅,pure,12.0,2449
 PreserveImageOptions,"",🚫,,6.0,2449
 ReverseSort,"Sorts a list in reverse order (on an association sorts pairs descending by value)",✅,pure,11.1,2449
 TimeSeriesResample,"Resamples a time series at an even step or on a given weekday",✅,pure,10.0,2449
@@ -2469,7 +2472,7 @@ Sharpen,"Sharpens an image using unsharp mask",✅,pure,7.0,2462
 SystemsModelSeriesConnect,"",🚫,,8.0,2462
 VerticalGauge,"Display one or more values on a vertical scale as a Graphics gauge",✅,pure,9.0,2462
 Algebraics,"",🚫,,4.0,2468
-Beep,"",🚫,,6.0,2468
+Beep,"Sounds the alert tone (captured as playable audio for visual hosts; returns Null)",✅,io,6.0,2468
 GaussianIntegers,"",🚫,,2.0,2468
 HalfPlane,"Half-plane geometric region; symbolic region consumed by region functions and rendered in Graphics; drawn in Graphics3D clipped to the plot range",✅,unevaluated,10.0,2468
 MantissaExponent,"Decompose a number into mantissa and exponent",✅,pure,2.0,2468
@@ -2477,7 +2480,7 @@ SelectedCells,"",🚫,,10.0,2468
 CellID,"",🚫,,6.0,2469
 FormulaData,"",🚫,,10.0,2473
 GaugeLabels,"",🚫,,9.0,2473
-MemoryConstrained,"Symbol for memory-constrained evaluation",✅,pure,1.0,2473
+MemoryConstrained,"Evaluates an expression with a memory budget and aborts it when the budget is exceeded",✅,effectful,1.0,2473
 PrincipalComponents,"gives the principal component scores of a data matrix",✅,none,8.0,2473
 NMinValue,"Numerical minimum value of a function",✅,none,7.0,2475
 ScreenStyleEnvironment,"",🚫,,3.0,2475
@@ -2568,7 +2571,7 @@ CellFrameLabels,"",🚫,,4.0,2565
 DeleteContents,"option for DeleteDirectory",✅,Symbolic,2.0,2565
 PaletteNotebook,"",🚫,,6.0,2565
 ValueDimensions,"Option symbol specifying the number of value dimensions in temporal data",✅,pure,10.0,2565
-AdjustmentBox,"",🚫,,3.0,2570
+AdjustmentBox,"Low-level box construct for adjusted spacing (stays symbolic)",✅,unevaluated,3.0,2570
 ButtonBar,"Row of buttons with held actions (stays symbolic in script mode)",✅,unevaluated,7.0,2570
 ColumnSpacings,"option for column spacing in grids",✅,Symbolic,3.0,2570
 DiagonalizableMatrixQ,"Test whether a matrix is diagonalizable",✅,none,10.0,2570
@@ -2618,7 +2621,7 @@ DistributionParameterQ,"Tests whether the parameters of a distribution are valid
 PlanarAngle,"Planar angle at a vertex from the list form {q1 p q2} or the vertex-rule form p -> {q1 q2} (2-D only)",✅,pure,12.0,2617
 PrivateFontOptions,"",🚫,,3.0,2617
 StarGraph,"Star graph with n vertices",✅,1,8.0,2617
-Toggler,"Toggler control element (stays symbolic in script mode)",✅,unevaluated,6.0,2617
+Toggler,"Toggler control element cycling a variable through its states (stays symbolic in script mode)",✅,unevaluated,6.0,2617
 GraphDiameter,"Maximum shortest path distance",✅,1,8.0,2625
 ImageCorners,"",🚫,,9.0,2625
 Inpaint,"Fill masked image pixels from their surroundings by diffusion",✅,pure,8.0,2625
@@ -3090,7 +3093,7 @@ GeoVariant,"",🚫,,10.0,3108
 KCoreComponents,"Connected components of the k-core as vertex lists",✅,pure,8.0,3108
 MaxStableDistribution,"Max-stable (GEV) distribution with shape-cased forms",✅,pure,8.0,3108
 PacletFind,"",🚫,,12.1,3108
-PlayRange,"",🚫,,2.0,3108
+PlayRange,"Option specifying the range of amplitudes a sound is scaled to",✅,none,2.0,3108
 PreviousCell,"",🚫,,10.0,3108
 RadialAxisPlot,"",🚫,,12.2,3108
 SatisfiabilityInstances,"Satisfying assignments of a Boolean expression in BDD path order (a single instance may differ from WL)",✅,pure,7.0,3108
@@ -3105,7 +3108,7 @@ CurvatureFlowFilter,"",🚫,,8.0,3121
 CyclicGroup,"Symbolic cyclic group of order n; consumed by GroupOrder/GroupGenerators/GroupElements/CycleIndexPolynomial",✅,unevaluated,8.0,3121
 DimensionReduce,"",🚫,,10.1,3121
 Dithering,"",🚫,,8.0,3121
-DynamicModuleBox,"",🚫,,6.0,3121
+DynamicModuleBox,"Low-level box form of a DynamicModule (stays symbolic)",✅,unevaluated,6.0,3121
 FARIMAProcess,"",🚫,,9.0,3121
 ImageLevels,"Counts the pixel values of each channel of an image",✅,pure,8.0,3121
 InverseFourierSinTransform,"Inverse Fourier sine transform (the sine transform is an involution)",✅,pure,4.0,3121
@@ -3280,10 +3283,10 @@ AggregationLayer,"",🚫,,11.1,3306
 AlgebraicNumberNorm,"Norm of an algebraic number (product of its conjugates over the rationals)",✅,pure,6.0,3306
 LightingAngle,"",🚫,,6.0,3306
 LineIntegralConvolutionScale,"",,,7.0,3306
-MannWhitneyTest,"",,,8.0,3306
+MannWhitneyTest,"Mann-Whitney U test of the median difference of two samples (exact up to 40 values then normal approximation)",✅,pure,8.0,3306
 PageRankCentrality,"PageRank centrality of graph vertices with damping factor alpha",✅,pure,8.0,3306
 PowerModList,"List of successive power-mod values",✅,none,6.0,3306
-StreamColorFunctionScaling,"",,,7.0,3306
+StreamColorFunctionScaling,"Option for rescaling the arguments of StreamColorFunction",✅,none,7.0,3306
 CentralMomentGeneratingFunction,"Expected value E[e^(t(X-mean))] of a distribution",✅,pure,8.0,3317
 CorrelationTest,"",,,9.0,3317
 FindGraphPartition,"",,,9.0,3317
@@ -3514,8 +3517,8 @@ KeyDropFrom,"Removes a key-value pair from an association",✅,stateful,10.0,356
 LayerSizeFunction,"",,,6.0,3566
 LegendAppearance,"",🚫,,7.0,3566
 LineBreakChart,"",🚫,,8.0,3566
-ListDeconvolve,"",,,8.0,3566
-QuantityForm,"",,,9.0,3566
+ListDeconvolve,"Deconvolves a numeric array (spectral methods DampedLS/Tikhonov/TSVD/Wiener; iterative methods not implemented)",🚧,pure,8.0,3566
+QuantityForm,"Inert display wrapper for quantities",✅,pure,9.0,3566
 RandomPolygon,"",,,12.0,3566
 RowAlignments,"",,,3.0,3566
 ScaleRanges,"",,,9.0,3566
@@ -3679,7 +3682,7 @@ ContourDetect,"",,,8.0,3737
 Databins,"",🚫,,10.0,3737
 DependentVariables,"",,,5.0,3737
 DiagonalMatrixQ,"True if a (possibly rectangular) matrix has nonzeros only on the k-th diagonal",✅,pure,12.0,3737
-DirichletL,"Dirichlet L-function (Zeta and exact integer-s values)",✅,pure,7.0,3737
+DirichletL,"Dirichlet L-function (exact integer-s values, machine-precision numerics)",✅,pure,7.0,3737
 GeoImage,"",🚫,,11.2,3737
 HatchShading,"",,,12.1,3737
 LongLeftRightArrow,"Operator without built-in meaning displayed infix",✅,pure,3.0,3737
@@ -3953,7 +3956,7 @@ AnimatedImage,"",🚫,,12.2,4027
 BioSequenceTranslate,"",🚫,,12.2,4027
 CompoundRenewalProcess,"",🚫,,9.0,4027
 EnterExpressionPacket,"",🚫,,3.0,4027
-EntityInstance,"",🚫,,10.3,4027
+EntityInstance,"Represents a specified amount of an entity",✅,pure,10.3,4027
 FindFundamentalCycles,"Fundamental cycle basis from a BFS spanning forest in reverse edge order",✅,pure,10.0,4027
 HalftoneShading,"",,,12.1,4027
 LibraryDataType,"",,,10.0,4027
@@ -4437,7 +4440,7 @@ Antonyms,"",🚫,,12.0,4567
 AskTemplateDisplay,"",🚫,,10.4,4567
 AudioSpectralMap,"",🚫,,11.1,4567
 AudioType,"Sample type an audio object is held as",✅,pure,11.0,4567
-ClassifierFunction,"",🚫,,10.0,4567
+ClassifierFunction,"A trained classifier; applied to an example it returns the class, Probabilities, {Probability, c}, Decision or TopProbabilities",✅,pure,10.0,4567
 ContrastiveLossLayer,"",🚫,,11.1,4567
 DefaultNaturalLanguage,"",,,4.0,4567
 DimensionalCombinations,"",,,10.0,4567
@@ -5493,7 +5496,7 @@ ChemicalInstance,"",🚫,,13.1,
 ChemicalReaction,"",🚫,,13.0,
 CircularArcThrough,"Arc of the circle through the given points as a Circle running from the smallest of their angles about the center to the largest",✅,pure,13.1,
 CircumscribedBall,"Ball of minimal radius enclosing a set of points or a vertex-based region",✅,pure,13.3,
-ClassifierMeasurementsObject,"",🚫,,10.1,
+ClassifierMeasurementsObject,"The result of ClassifierMeasurements; applied to a measure name it returns that measure",✅,pure,10.1,
 ClearDistributedDefinitions,"",🚫,,14.1,
 ClickToCopy,"",🚫,,12.2,
 CloudUnshare,"",🚫,,11.3,
@@ -6090,7 +6093,7 @@ TickLabels,"",,,12.3,
 TickLengths,"",,,12.3,
 TickPositions,"",,,12.3,
 TimeDistribution,"",,,14.1,
-TimeRemaining,"Returns the time remaining in a TimeConstrained evaluation",✅,contextual,12.1,
+TimeRemaining,"Returns the seconds left before the innermost TimeConstrained limit runs out",✅,contextual,12.1,
 TimeSeriesModel,"",🚫,,10.0,
 TimeSystem,"",,,13.0,
 TimeSystemConvert,"",,,13.0,
@@ -6361,10 +6364,10 @@ $MachineEpsilon,"",,stateful,2.0,
 $MachinePrecision,"The precision of machine-precision numbers",✅,stateful,2.0,
 $MaxMachineNumber,"",,stateful,2.0,
 $MaxNumber,"",🚫,stateful,3.0,
-$MaxPrecision,"",,stateful,3.0,
+$MaxPrecision,"Maximum precision allowed in arbitrary-precision numbers",✅,stateful,3.0,
 $MinMachineNumber,"",,stateful,2.0,
 $MinNumber,"",🚫,stateful,3.0,
-$MinPrecision,"",,stateful,3.0,
+$MinPrecision,"Minimum precision allowed in arbitrary-precision numbers",✅,stateful,3.0,
 $Messages,"",🚫,stateful,1.0,
 $Output,"",🚫,stateful,1.0,
 $Path,"The list of directories to search",✅,stateful,1.0,
@@ -6378,18 +6381,27 @@ $Version,"The version of the Woxi kernel",✅,pure,1.0,
 $VersionNumber,"The version number of the Woxi kernel",✅,pure,2.0,
 EdgeRenderingFunction,"Option giving the function that draws each edge of a GraphPlot (GraphPlot's older name for EdgeShapeFunction)",✅,none,6.0,
 InterpolatingFunctionDomain,"Gives the domain over which an InterpolatingFunction is defined (same as its ""Domain"" property)",✅,pure,12.0,
+InterpolatingFunctionCoordinates,"Gives the grid coordinates of an InterpolatingFunction in each dimension (same as its ""Coordinates"" property)",✅,pure,12.0,
+InterpolatingFunctionGrid,"Gives the grid points of an InterpolatingFunction (same as its ""Grid"" property)",✅,pure,12.0,
+InterpolatingFunctionValuesOnGrid,"Gives the function values of an InterpolatingFunction at its grid points (same as its ""ValuesOnGrid"" property)",✅,pure,12.0,
 VertexLabeling,"GraphPlot's legacy option for turning each vertex's name into a label (predates Graph's VertexLabels)",✅,none,6.0,
-GraphUtilities`ExpressionTreePlot,"Plots an expression tree as Graphics with one Line segment per parent-child edge",✅,pure,6.0,
+GraphUtilities`ExpressionTreePlot,"Plots the tree of an expression with labeled vertices, honoring VertexLabeling and the vertex and edge rendering functions",✅,pure,6.0,
 GraphUtilities`PageRanks,"PageRank of every vertex of a graph given as a list of rules as vertex -> rank rules",✅,pure,8.0,
-GraphUtilities`VertexList,"Vertices of a graph given as a list of rules",✅,pure,6.0,
+GraphUtilities`VertexList,"Vertices of a graph given as a list of (optionally labeled) rules",✅,pure,6.0,
+GraphUtilities`CommunityStructurePartition,"Communities of maximal modularity of a graph given as a list of rules",✅,pure,6.0,
+GraphUtilities`CommunityStructureAssignment,"Community number of every vertex of a graph given as a list of rules",✅,pure,6.0,
 GraphUtilities`ClosenessCentrality,"Closeness centrality of every vertex of a graph given as a list of rules",✅,pure,8.0,
 GraphUtilities`GraphCoordinates,"Vertex coordinates of a graph given as a list of rules in a 2D force-directed layout",✅,pure,8.0,
 GraphUtilities`GraphCoordinates3D,"Vertex coordinates of a graph given as a list of rules in a 3D force-directed layout",✅,pure,8.0,
 GraphUtilities`GraphPath,"Shortest path between two vertices of a graph given as a list of rules",✅,pure,8.0,
 GraphUtilities`HamiltonianCycles,"Up to n (or All) Hamiltonian cycles of a rule list or Graph or Combinatorica graph or adjacency matrix in the package search order",✅,pure,8.0,
+GraphUtilities`AdjacencyMatrix,"Adjacency matrix of a graph given as a list of (optionally labeled) rules",✅,pure,6.0,
 MultivariateStatistics`EllipsoidQuantile,"Ellipsoid holding probability p of a multinormal distribution as Ellipsoid[mean; c Covariance]",✅,pure,8.0,
 Combinatorica`FromUnorderedPairs,"Builds a Combinatorica graph with one edge per (sorted) vertex pair on a circular embedding",✅,pure,6.0,
 Combinatorica`FromOrderedPairs,"Builds a directed Combinatorica graph with one edge per ordered vertex pair on a circular embedding",✅,pure,6.0,
+Combinatorica`IncidenceMatrix,"(0; 1) vertex-by-edge matrix of a Combinatorica graph; a directed edge marks the vertex it leaves",✅,pure,6.0,
+Combinatorica`Cofactor,"Signed minor (-1)^(i+j) Det of a matrix without row i and column j",✅,pure,6.0,
+Combinatorica`Cycle,"The n-cycle (or with Directed the directed n-cycle) as a Combinatorica graph on a circular embedding",✅,pure,6.0,
 Combinatorica`SetGraphOptions,"Sets options on vertices or edges or the whole of a Combinatorica graph",✅,pure,6.0,
 Combinatorica`StableMarriage,"Man-optimal stable matching from men's and women's preference lists (Gale-Shapley)",✅,pure,6.0,
 Combinatorica`NextPermutation,"The permutation following a list in lexicographic order (the last wraps to the sorted list)",✅,pure,6.0,
@@ -6449,6 +6461,8 @@ VectorFieldPlots`PolyaFieldPlot,"Legacy package function: the Polya field {Re[f]
 Combinatorica`FromCycles,"The permutation sending each element of a cycle to the next one",✅,pure,6.0,
 Combinatorica`PermutationWithCycle,"The size-n permutation with one given cycle and every other point fixed",✅,pure,6.0,
 Combinatorica`CompleteGraph,"The complete Combinatorica graph on n vertices on the circular embedding",✅,pure,6.0,
+Combinatorica`EmptyGraph,"The Combinatorica graph on n vertices with no edges on the circular embedding",✅,pure,6.0,
+Combinatorica`AddEdges,"A Combinatorica graph with the named vertex pairs appended as edges",✅,pure,6.0,
 Combinatorica`GridGraph,"The n by m grid graph as the product of two paths with vertex k at its grid point",✅,pure,6.0,
 Combinatorica`BooleanAlgebra,"The Hasse diagram of the subsets of an n-set as a Combinatorica graph with one row per subset size",✅,pure,6.0,
 Combinatorica`InduceSubgraph,"The subgraph of a Combinatorica graph induced by a vertex set with its vertices renumbered",✅,pure,6.0,
@@ -6457,3 +6471,12 @@ Combinatorica`CodeToLabeledTree,"The labeled tree with a given Pruefer code",✅
 Combinatorica`RadialEmbedding,"A Combinatorica graph with its vertices laid out breadth first around a center",✅,pure,6.0,
 Combinatorica`ConnectedQ,"Whether a Combinatorica graph is (weakly or strongly) connected",✅,pure,6.0,
 Combinatorica`Vertices,"The vertex coordinates of a Combinatorica graph (with All the vertices with their options)",✅,pure,6.0,
+TetGenLink`TetGenConvexHull,"Convex hull of a 3D point set as the points and the inward-wound boundary triangles (after Get[TetGenLink`])",✅,pure,8.0,
+GraphicsArray,"Arranges graphics in a row or grid (superseded by GraphicsGrid)",✅,pure,1.0,
+NDSolve`ProcessEquations,"Sets up a differential-equation problem as an NDSolve`StateData object without solving it",✅,stateful,5.0,
+NDSolve`Reinitialize,"Gives a new NDSolve`StateData for the same equations started from other initial conditions",✅,stateful,5.0,
+NDSolve`Iterate,"Integrates an NDSolve`StateData in place up to a given time (forward or backward)",✅,stateful,5.0,
+NDSolve`ProcessSolutions,"Gives the solution rules computed so far for an NDSolve`StateData",✅,contextual,5.0,
+NDSolve`StateData,"Represents the state of a step-wise NDSolve problem set up by NDSolve`ProcessEquations",✅,none,5.0,
+ChartElementData,"Lists the built-in ChartElementFunction names of a chart function",✅,pure,7.0,
+PolynomialForm,"Typesets a polynomial with its terms in standard (ascending) order, or in traditional (descending) order with TraditionalOrder -> True",🚧,pure,2.0,

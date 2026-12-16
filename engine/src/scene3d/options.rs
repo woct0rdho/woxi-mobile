@@ -7,13 +7,6 @@ use crate::json::json_number;
 
 pub(super) type AxisRange = Option<(f64, f64)>;
 
-#[derive(Clone, Copy)]
-enum MeshValue {
-    Off,
-    Auto,
-    Custom,
-}
-
 pub(super) struct ParsedOptions {
     pub plot_range: Option<[AxisRange; 3]>,
     pub card: Option<Card>,
@@ -26,9 +19,6 @@ pub(super) struct ParsedOptions {
     pub camera_el: Option<f64>,
     pub view_point_finite: bool,
     pub orthographic: bool,
-    pub mesh_disabled: bool,
-    pub mesh_custom: bool,
-    pub mesh_style_none: bool,
     pub boundary_off: bool,
 }
 
@@ -44,10 +34,6 @@ struct SourceOptions {
     view_projection_seen: bool,
     orthographic: bool,
     view_point_infinity: bool,
-    mesh_seen: bool,
-    mesh: Option<MeshValue>,
-    mesh_style_seen: bool,
-    mesh_style_none: bool,
     boundary_seen: bool,
     boundary_off: bool,
 }
@@ -66,8 +52,6 @@ struct SceneOptions {
     view_point_finite: bool,
     view_projection_seen: bool,
     orthographic: bool,
-    mesh: Option<MeshValue>,
-    mesh_style_none: bool,
     boundary_off: bool,
 }
 
@@ -92,16 +76,6 @@ pub(super) fn parse_options(
         scene_options.plot_range
     } else {
         source_options.plot_range
-    };
-    let mesh = if source_options.mesh_seen {
-        source_options.mesh
-    } else {
-        scene_options.mesh
-    };
-    let mesh_style_none = if source_options.mesh_style_seen {
-        source_options.mesh_style_none
-    } else {
-        scene_options.mesh_style_none
     };
     let boundary_off = if source_options.boundary_seen {
         source_options.boundary_off
@@ -133,9 +107,6 @@ pub(super) fn parse_options(
         camera_el,
         view_point_finite: source_options.view_point_finite || scene_options.view_point_finite,
         orthographic,
-        mesh_disabled: matches!(mesh, Some(MeshValue::Off)),
-        mesh_custom: matches!(mesh, Some(MeshValue::Custom)),
-        mesh_style_none,
         boundary_off,
     })
 }
@@ -158,17 +129,15 @@ fn vector_value(value: &Expr) -> Option<[f64; 3]> {
     ])
 }
 
-fn mesh_value(value: &Expr, source: bool, head: &str) -> Option<MeshValue> {
+/// Whether a `Mesh` value is one the structure carries: the mesh lines themselves
+/// come from the structure, so this only keeps the forms Woxi draws in the SVG
+/// alone (or not at all) from silently turning into a different picture.
+fn mesh_supported(value: &Expr, source: bool, head: &str) -> bool {
     match value {
-        Expr::Identifier(name) if name == "None" => Some(MeshValue::Off),
-        // Woxi's mesh parser falls back to the default for `False` and for a
-        // negative count. Neither turns the mesh off.
-        Expr::Identifier(name) if name == "False" => Some(MeshValue::Auto),
-        Expr::Identifier(name) if name == "Automatic" => Some(MeshValue::Auto),
-        Expr::Integer(n) if *n < 0 => Some(MeshValue::Auto),
-        Expr::Integer(_) if !source || head == "ParametricPlot3D" => Some(MeshValue::Custom),
-        Expr::Identifier(name) if name == "All" && !source => Some(MeshValue::Custom),
-        _ => None,
+        Expr::Identifier(name) => matches!(name.as_str(), "None" | "False" | "Automatic"),
+        Expr::Integer(n) if *n < 0 => true,
+        Expr::Integer(_) if !source || head == "ParametricPlot3D" => true,
+        _ => false,
     }
 }
 
@@ -192,14 +161,6 @@ fn parse_source_option(head: &str, option: &Expr, out: &mut SourceOptions) -> Op
                 out.box_ratios_automatic = true;
             }
             "ImageSize" => out.card = Some(Card::default()),
-            "Mesh" => {
-                out.mesh_seen = true;
-                out.mesh = Some(MeshValue::Auto);
-            }
-            "MeshStyle" => {
-                out.mesh_style_seen = true;
-                out.mesh_style_none = false;
-            }
             "BoundaryStyle" => {
                 out.boundary_seen = true;
                 out.boundary_off = false;
@@ -242,17 +203,14 @@ fn parse_source_option(head: &str, option: &Expr, out: &mut SourceOptions) -> Op
             _ => return None,
         },
         "Mesh" => {
-            let value = mesh_value(replacement, true, head)?;
-            out.mesh_seen = true;
-            out.mesh = Some(value);
+            if !mesh_supported(replacement, true, head) {
+                return None;
+            }
         }
         "MeshStyle" => {
             if !empty(replacement) {
                 return None;
             }
-            out.mesh_style_seen = true;
-            out.mesh_style_none =
-                matches!(replacement.as_ref(), Expr::Identifier(value) if value == "None");
         }
         "BoundaryStyle" => {
             if !empty(replacement) {
@@ -390,11 +348,9 @@ fn parse_scene_option(head: &str, option: &Expr, out: &mut SceneOptions) {
             }
             _ => {}
         },
-        "Mesh" => out.mesh = mesh_value(replacement, false, ""),
-        "MeshStyle" => {
-            out.mesh_style_none =
-                matches!(replacement.as_ref(), Expr::Identifier(value) if value == "None");
-        }
+        // The mesh comes from the structure. The source list is where its option values
+        // are vetted.
+        "Mesh" => {}
         "BoundaryStyle" => {
             out.boundary_off =
                 matches!(replacement.as_ref(), Expr::Identifier(value) if value == "None");

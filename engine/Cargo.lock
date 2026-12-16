@@ -903,7 +903,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror",
  "walkdir",
  "windows-link",
 ]
@@ -1031,7 +1031,7 @@ dependencies = [
  "rangemap",
  "sha2",
  "stringprep",
- "thiserror 2.0.21",
+ "thiserror",
  "weezl 0.2.1",
 ]
 
@@ -1868,16 +1868,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
 
 [[package]]
-name = "snailquote"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec62a949bda7f15800481a711909f946e1204f2460f89210eaf7f57730f88f86"
-dependencies = [
- "thiserror 1.0.69",
- "unicode_categories",
-]
-
-[[package]]
 name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1997,31 +1987,11 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl 2.0.21",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "thiserror-impl",
 ]
 
 [[package]]
@@ -2158,12 +2128,6 @@ name = "unicode-vo"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94"
-
-[[package]]
-name = "unicode_categories"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
 
 [[package]]
 name = "usvg"
@@ -2380,9 +2344,9 @@ dependencies = [
 
 [[package]]
 name = "woxi"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf61ed1fcfb400b91b18321376079d888933634d7215f0eea8e2a0a3147b1c3"
+checksum = "0d1b93959a0a582aa9a51aa303aec4fc2475063828a74ff68c34e87865c79e47"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2423,16 +2387,22 @@ dependencies = [
  "sha1",
  "sha2",
  "sha3",
- "snailquote",
  "stacker",
  "svg2pdf",
- "thiserror 2.0.21",
+ "thiserror",
  "ttf-parser",
  "unicode-normalization",
  "web-time",
+ "woxi-data",
  "woxi-parser",
  "woxi-reduce",
 ]
+
+[[package]]
+name = "woxi-data"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c605d0956000087566b53217fdd03012b05c7c8af9832299003d79202251c17"
 
 [[package]]
 name = "woxi-jni"
@@ -2445,9 +2415,9 @@ dependencies = [
 
 [[package]]
 name = "woxi-parser"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad69b0e1ca89a5cd4e46f1b045ac188805cb4afbbcf7c5a23ae23ab4f245e50b"
+checksum = "6e03aaece260efc2ab7e1e243592b13b3d27b12e95994a237cf72ab4e88367ae"
 dependencies = [
  "pest",
  "pest_derive",
@@ -2455,9 +2425,9 @@ dependencies = [
 
 [[package]]
 name = "woxi-reduce"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "093ed6720980f32bc0bf15d6afe6be47229901c3ab973df6f2d3f3bca3152220"
+checksum = "c3397f9839508113225ed04f791cb065865c03836ab10b12294846432fb1368f"
 dependencies = [
  "num-bigint",
  "num-traits",
