@@ -244,9 +244,7 @@ function emptyHint() {
   const prefix = this.candidates && this.candidates.prefix;
   if (prefix) return 'No match for "' + prefix + '".';
   if (this.catalog && this.catalog.total) {
-    return (
-      this.catalog.total + " symbols from Woxi " + this.catalog.version + " . Type a name."
-    );
+    return this.catalog.total + " symbols from Woxi " + this.catalog.version + " . Type a name.";
   }
   return "Type a name to see matches.";
 }
