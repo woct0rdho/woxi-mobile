@@ -432,4 +432,5 @@ export {
   optionRuleName,
   prefixSpan,
   scanContext,
+  walkStructure,
 };

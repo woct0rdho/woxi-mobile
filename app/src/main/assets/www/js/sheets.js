@@ -10,9 +10,22 @@ import { resetSheetDrag } from "./sheet-drag.js";
 // sheet. Each open/close advances this token, and a close only restores focus if no newer
 // sheet operation happened in the meantime.
 let sheetGeneration = 0;
+let sheetLocked = false;
+
+export function isSheetLocked() {
+  return sheetLocked;
+}
+
+export function setSheetLocked(locked) {
+  sheetLocked = Boolean(locked);
+  if (els.overlay) els.overlay.classList.toggle("woxi-sheet-locked", sheetLocked);
+  const closeBtn = document.getElementById("woxi-sheet-close");
+  if (closeBtn instanceof HTMLButtonElement) closeBtn.disabled = sheetLocked;
+}
 
 export function openSheet(title, build) {
   sheetGeneration += 1;
+  setSheetLocked(false);
   resetSheetDrag(els.sheet);
   els.sheetTitle.textContent = title;
   els.sheetBody.innerHTML = "";
@@ -28,6 +41,7 @@ export function openSheet(title, build) {
 }
 
 export function closeSheet() {
+  if (sheetLocked) return;
   sheetGeneration += 1;
   const closeGeneration = sheetGeneration;
   const entry = activeEntry();

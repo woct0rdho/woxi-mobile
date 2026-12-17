@@ -17,42 +17,152 @@ import { html as plot3dHtml } from "./plot3d.js";
 import * as shape from "./svg-shape.js";
 import { DEFAULT_SLIDER_STEP, SLIDER_STEPS } from "./widgets.js";
 
-// Typeset SVGs carry width/height but often no viewBox, so CSS cannot scale them. Add
-// one and a class hook before handing them to the notebook. With `base`, the size is
-// re-expressed in em against the font size the box layout used (see `layoutFontSize`).
-function sanitizeSvg(svg) {
-  // Notebook files can be edited or imported, so their SVG is untrusted. The engine's own
-  // output has no scripts or event handlers. Removing them is still the bound.
-  return String(svg)
-    .replace(/<\s*(script|foreignObject|iframe|object|embed)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-    .replace(/<\s*(script|foreignObject|iframe|object|embed)\b[^>]*\/?\s*>/gi, "")
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s(?:xlink:)?href\s*=\s*('javascript:[^']*'|"javascript:[^"]*")/gi, "");
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+const SAFE_SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "defs",
+  "symbol",
+  "use",
+  "clippath",
+  "mask",
+  "pattern",
+  "lineargradient",
+  "radialgradient",
+  "stop",
+  "text",
+  "tspan",
+  "textpath",
+  "title",
+  "desc",
+  "rect",
+  "circle",
+  "ellipse",
+  "line",
+  "polyline",
+  "polygon",
+  "path",
+  "image",
+  "marker",
+  "filter",
+  "feblend",
+  "fecolormatrix",
+  "fecomponenttransfer",
+  "fecomposite",
+  "feconvolvematrix",
+  "fediffuselighting",
+  "fedisplacementmap",
+  "fedistantlight",
+  "fedropshadow",
+  "feflood",
+  "fefunca",
+  "fefuncb",
+  "fefuncg",
+  "fefuncr",
+  "fegaussianblur",
+  "feimage",
+  "femerge",
+  "femergenode",
+  "femorphology",
+  "feoffset",
+  "fepointlight",
+  "fespecularlighting",
+  "fespotlight",
+  "fetile",
+  "feturbulence",
+  "switch",
+]);
+const BLOCKED_ATTRS = new Set(["srcdoc", "formaction", "action", "autofocus", "ping"]);
+const URL_REF_ATTRS = new Set([
+  "fill",
+  "stroke",
+  "clip-path",
+  "mask",
+  "filter",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "cursor",
+  "style",
+]);
+const LOCAL_FRAGMENT = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/;
+const SAFE_RASTER_DATA = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const EXTERNAL_URL_REF = /url\s*\(\s*['"]?(?!#)/i;
+const UNSAFE_STYLE = /expression\s*\(|javascript:|@import|<!--/i;
+const NUMERIC_DIM = /^[0-9.]+$/;
+
+function isSafeSvgAttribute(tag, attr) {
+  const name = attr.name.toLowerCase();
+  const value = String(attr.value || "");
+  if (name.startsWith("on") || BLOCKED_ATTRS.has(name)) return false;
+  if (name === "xmlns") return value === SVG_NS;
+  if (name === "xmlns:xlink") return value === XLINK_NS;
+  if (name.startsWith("xmlns:")) return false;
+  if (name === "href" || name === "xlink:href") {
+    const trimmed = value.trim();
+    return LOCAL_FRAGMENT.test(trimmed) || (tag === "image" && SAFE_RASTER_DATA.test(trimmed));
+  }
+  if (name === "style" && UNSAFE_STYLE.test(value)) return false;
+  if (URL_REF_ATTRS.has(name) && EXTERNAL_URL_REF.test(value)) return false;
+  if (/^\s*javascript:/i.test(value)) return false;
+  return true;
 }
 
-function openTag(svg, cls, base) {
-  svg = sanitizeSvg(svg);
-  return String(svg).replace(/^<svg\b([^>]*)>/, function (match, attrs) {
-    const width = /(?:^|\s)width="([0-9.]+)"/.exec(attrs);
-    const height = /(?:^|\s)height="([0-9.]+)"/.exec(attrs);
-    let out = attrs;
-    if (width && height) {
-      if (!/\sviewBox=/.test(out)) out += ' viewBox="0 0 ' + width[1] + " " + height[1] + '"';
-      if (base > 0) {
-        out = out
-          .replace(
-            /(^|\s)width="[0-9.]+"/,
-            '$1width="' + (parseFloat(width[1]) / base).toFixed(3) + 'em"'
-          )
-          .replace(
-            /(^|\s)height="[0-9.]+"/,
-            '$1height="' + (parseFloat(height[1]) / base).toFixed(3) + 'em"'
-          );
+function sanitizeSvgElement(element) {
+  const tag = (element.localName || element.nodeName).toLowerCase();
+  const attrs = Array.from(element.attributes);
+  for (let i = 0; i < attrs.length; i += 1) {
+    if (!isSafeSvgAttribute(tag, attrs[i])) {
+      element.removeAttribute(attrs[i].name);
+    }
+  }
+  const children = Array.from(element.childNodes);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.nodeType === 3) continue;
+    if (child.nodeType === 1) {
+      const childTag = (child.localName || child.nodeName).toLowerCase();
+      const childNs = child.namespaceURI;
+      if ((childNs === null || childNs === SVG_NS) && SAFE_SVG_TAGS.has(childTag)) {
+        sanitizeSvgElement(child);
+        continue;
       }
     }
-    if (!/\sclass="/.test(out)) out += ' class="' + cls + '"';
-    return "<svg" + out + ">";
-  });
+    element.removeChild(child);
+  }
+}
+
+// Notebook files can be edited or imported, so SVG is parsed strictly as XML and scrubbed
+// against an element/attribute allowlist (failing closed if DOMParser is unavailable).
+// Rewrites the root viewBox, em dimensions (when `base` is given) and class on the DOM node.
+function openTag(svg, cls, base) {
+  if (typeof svg !== "string" || !svg.trim()) return "";
+  if (
+    typeof globalThis.DOMParser !== "function" ||
+    typeof globalThis.XMLSerializer !== "function"
+  ) {
+    return "";
+  }
+  const doc = new globalThis.DOMParser().parseFromString(svg, "image/svg+xml");
+  const root = doc && doc.documentElement;
+  if (!root || (root.localName || root.nodeName).toLowerCase() !== "svg") return "";
+  if (root.namespaceURI !== null && root.namespaceURI !== SVG_NS) return "";
+  if (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0) return "";
+  sanitizeSvgElement(root);
+  const width = root.getAttribute("width");
+  const height = root.getAttribute("height");
+  if (width && height && NUMERIC_DIM.test(width) && NUMERIC_DIM.test(height)) {
+    if (!root.hasAttribute("viewBox")) {
+      root.setAttribute("viewBox", "0 0 " + width + " " + height);
+    }
+    if (base > 0) {
+      root.setAttribute("width", (parseFloat(width) / base).toFixed(3) + "em");
+      root.setAttribute("height", (parseFloat(height) / base).toFixed(3) + "em");
+    }
+  }
+  if (!root.hasAttribute("class")) root.setAttribute("class", cls);
+  return new globalThis.XMLSerializer().serializeToString(root);
 }
 
 // The font size the box layout was asked for, written by the engine's typesetting pass
@@ -349,34 +459,26 @@ function applyBox(svg, box, background, mark) {
   }
 }
 
-// The extent of everything the picture draws except its background, in its own user units.
-function inkBox(svg, background) {
-  let hidden = null;
-  if (background) {
-    hidden = background.style.display;
-    background.style.display = "none";
-  }
-  let ink = null;
-  try {
-    ink = svg.getBBox();
-  } catch (err) {
-    ink = null;
-  }
-  if (background) background.style.display = hidden || "";
-  return ink && ink.width > 0 && ink.height > 0 ? ink : null;
-}
-
-function fitOneGraphicsSvg(svg) {
-  if (!svg) return;
+// Trims every graphics SVG under `root` (plots, charts, contour and 3D renders,
+// and the view of a Manipulate). `root` may be the notebook output or the
+// graphics container of a Manipulate itself. Typeset math is left untouched, and so is
+// a picture a graphic holds: only the graphic's own root SVG is fitted.
+//
+// The work is split into phases over all the SVGs: skip and prepare (hide backgrounds),
+// measure every SVG with getBBox, then restore backgrounds and write the boxes. Hiding and
+// measuring one SVG at a time forces a fresh layout of the whole notebook for every
+// picture, which is what made restoring a large notebook slow.
+function prepareGraphicsSvg(svg) {
+  if (!svg) return null;
   // A scene plot is drawn by the canvas at the layout's box, which `pinBox` owns. The picture's
   // own viewBox is what a reader sees, and trimming it here would make the saved picture differ
   // from the one the canvas draws for no benefit. The class check also keeps a re-fit off a plot.
-  if (svg.closest && svg.closest(".woxi-plot")) return;
+  if (svg.closest && svg.closest(".woxi-plot")) return null;
   // A graphic can hold another SVG - the typeset math of a Frame, a plot inside a Panel - which
   // its host placed and sized. Trimming that one would change the host's scale, so only the
   // graphic's own root is fitted.
-  if (svg.parentElement && svg.parentElement.closest("svg")) return;
-  if (svg.getAttribute("data-woxi-fit") === "1") return;
+  if (svg.parentElement && svg.parentElement.closest("svg")) return null;
+  if (svg.getAttribute("data-woxi-fit") === "1") return null;
   let baseW = 0;
   let baseH = 0;
   let minX = 0;
@@ -392,25 +494,44 @@ function fitOneGraphicsSvg(svg) {
     baseW = parseFloat(svg.getAttribute("width"));
     baseH = parseFloat(svg.getAttribute("height"));
   }
-  if (!(baseW > 0) || !(baseH > 0)) return;
+  if (!(baseW > 0) || !(baseH > 0)) return null;
 
   const background = inkBackground(svg, baseW, baseH);
+  let hidden = null;
+  if (background) {
+    hidden = background.style.display;
+    background.style.display = "none";
+  }
+  return {
+    svg: svg,
+    background: background,
+    hidden: hidden,
+    minX: minX,
+    minY: minY,
+    baseW: baseW,
+    baseH: baseH,
+    ink: null,
+  };
+}
 
-  // getBBox only reports rendered content, so hiding the background rectangle
-  // makes the measurement describe the actual drawing.
-  const drawing = inkBox(svg, background);
+function finishGraphicsSvg(task) {
+  const svg = task.svg;
+  const background = task.background;
+  if (background) background.style.display = task.hidden || "";
+  // getBBox returns zeros for an element that is not rendered (a hidden page, a splash).
+  const drawing = task.ink && task.ink.width > 0 && task.ink.height > 0 ? task.ink : null;
   if (!drawing) return;
 
-  const pad = Math.min(FIT_PAD_MAX_PX, Math.max(FIT_PAD_MIN_PX, baseW * FIT_PAD_FRACTION));
-  const x = Math.max(minX, drawing.x - pad);
-  const y = Math.max(minY, drawing.y - pad);
-  const w = Math.min(minX + baseW - x, drawing.width + 2 * pad);
-  let h = Math.min(minY + baseH - y, drawing.height + 2 * pad);
+  const pad = Math.min(FIT_PAD_MAX_PX, Math.max(FIT_PAD_MIN_PX, task.baseW * FIT_PAD_FRACTION));
+  const x = Math.max(task.minX, drawing.x - pad);
+  const y = Math.max(task.minY, drawing.y - pad);
+  const w = Math.min(task.minX + task.baseW - x, drawing.width + 2 * pad);
+  let h = Math.min(task.minY + task.baseH - y, drawing.height + 2 * pad);
   if (!(w > 0) || !(h > 0)) return;
   // The picture's own bottom margin, where an axis at the frame's edge draws its labels: a
   // picture is taller than its ink when the axis has left the view, and the card keeps that room
   // so a still picture is framed the way the renderer laid it out.
-  h = Math.max(h, minY + baseH - y);
+  h = Math.max(h, task.minY + task.baseH - y);
 
   applyBox(
     svg,
@@ -420,10 +541,6 @@ function fitOneGraphicsSvg(svg) {
   );
 }
 
-// Trims every graphics SVG under `root` (plots, charts, contour and 3D renders,
-// and the view of a Manipulate). `root` may be the notebook output or the
-// graphics container of a Manipulate itself. Typeset math is left untouched, and so is
-// a picture a graphic holds: only the graphic's own root SVG is fitted.
 function fitGraphics(root) {
   if (!root || !root.querySelectorAll) return;
   let svgs = Array.from(root.querySelectorAll(".woxi-out-graphic > svg"));
@@ -432,7 +549,20 @@ function fitGraphics(root) {
       return child.tagName && child.tagName.toLowerCase() === "svg";
     });
   }
-  for (let i = 0; i < svgs.length; i++) fitOneGraphicsSvg(svgs[i]);
+  const tasks = [];
+  for (let i = 0; i < svgs.length; i++) {
+    const task = prepareGraphicsSvg(svgs[i]);
+    if (task) tasks.push(task);
+  }
+  if (!tasks.length) return;
+  for (let i = 0; i < tasks.length; i++) {
+    try {
+      tasks[i].ink = tasks[i].svg.getBBox();
+    } catch (err) {
+      tasks[i].ink = null;
+    }
+  }
+  for (let i = 0; i < tasks.length; i++) finishGraphicsSvg(tasks[i]);
 }
 
 // Toggles the play/pause glyphs of a MusicScore's own buttons. The Woxi SVG carries a

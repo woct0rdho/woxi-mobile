@@ -21,7 +21,13 @@
 // `metadata.widgets`. Its ordinary SVG/text output is the fallback for readers without
 // ipywidgets.
 
-import { executionCounts, isEvaluated, newCellId, uniqueCellId } from "./notebook-model.js";
+import {
+  executionCounts,
+  isEvaluated,
+  isValidCellId,
+  newCellId,
+  uniqueCellId,
+} from "./notebook-model.js";
 import * as WoxiWidgets from "./widgets.js";
 
 const NBFORMAT = 4;
@@ -61,8 +67,7 @@ function splitLines(text) {
 
 function joinLines(value) {
   if (typeof value === "string") return value;
-  if (Object.prototype.toString.call(value) === "[object Array]") return value.join("");
-  return "";
+  return Array.isArray(value) ? value.join("") : "";
 }
 
 function stream(name, text) {
@@ -146,15 +151,67 @@ function outputsFor(entry, executionCount, views, entryIndex) {
   return out;
 }
 
+// One serialized code cell per entry object, reused while the entry's source, items,
+// count and id are unchanged. Most autosaves follow a small text edit, an insertion or a
+// deletion while the cells' outputs (potentially megabytes of SVG or plot JSON) stay the
+// same. Re-stringifying all of them on every debounce would block the page.
+const cellJsonCache = new WeakMap();
+const repairedCellIds = new WeakMap();
+
+function serializedCell(entry, index, cellId, count, evaluated, views) {
+  const input = entry.input || "";
+  const items = entry.items || null;
+  const widgets = entry.widgets || null;
+  const cache = typeof entry === "object" ? cellJsonCache.get(entry) : undefined;
+  if (
+    cache &&
+    cache.input === input &&
+    cache.items === items &&
+    cache.widgets === widgets &&
+    cache.executionCount === entry.executionCount &&
+    cache.cellId === cellId &&
+    cache.evaluated === evaluated &&
+    cache.count === count
+  ) {
+    return cache.json;
+  }
+  const json = JSON.stringify({
+    cell_type: "code",
+    execution_count: count,
+    id: cellId,
+    metadata: {},
+    source: splitLines(input),
+    outputs: evaluated ? outputsFor(entry, count, views, index) : [],
+  });
+  if (typeof entry === "object") {
+    cellJsonCache.set(entry, {
+      input,
+      items,
+      widgets,
+      executionCount: entry.executionCount,
+      cellId,
+      evaluated,
+      count,
+      json,
+    });
+  }
+  return json;
+}
+
 function serialize(notebook) {
   const entries = notebook && notebook.entries ? notebook.entries : [];
-  // Repair ids into a local array before building widget model ids. Serialization
-  // does not mutate the live entries, and does not need a shadow copy of them.
+  // Repair missing or duplicate ids into a local array (remembered per entry object in a
+  // WeakMap) so serialization never mutates live entries while keeping ids and cache keys
+  // stable across repeated saves.
   const cellIds = [];
   const usedIds = new Set();
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i] || {};
-    const cellId = uniqueCellId(entry.cellId, usedIds);
+    const cached = typeof entry === "object" ? repairedCellIds.get(entry) : null;
+    const candidate =
+      isValidCellId(entry.cellId) && !usedIds.has(entry.cellId) ? entry.cellId : cached;
+    const cellId = uniqueCellId(candidate, usedIds);
+    if (typeof entry === "object" && entry.cellId !== cellId) repairedCellIds.set(entry, cellId);
     usedIds.add(cellId);
     cellIds.push(cellId);
   }
@@ -163,15 +220,7 @@ function serialize(notebook) {
   const cells = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i] || {};
-    const evaluated = isEvaluated(entry);
-    cells.push({
-      cell_type: "code",
-      execution_count: counts[i],
-      id: cellIds[i],
-      metadata: {},
-      source: splitLines(entry.input || ""),
-      outputs: evaluated ? outputsFor(entry, counts[i], widgets.views, i) : [],
-    });
+    cells.push(serializedCell(entry, i, cellIds[i], counts[i], isEvaluated(entry), widgets.views));
   }
   const metadata = {
     kernelspec: KERNELSPEC,
@@ -181,15 +230,18 @@ function serialize(notebook) {
     metadata.widgets = {};
     metadata.widgets[WoxiWidgets.STATE_MIME] = widgets.state;
   }
-  return JSON.stringify(
-    {
-      nbformat: NBFORMAT,
-      nbformat_minor: NBFORMAT_MINOR,
-      metadata: metadata,
-      cells: cells,
-    },
-    null,
-    2
+  // Compact JSON: no indent, so the file and the string handed to the native writer are
+  // smaller and the per-entry cached cell strings can be joined without re-stringifying.
+  return (
+    '{"nbformat":' +
+    NBFORMAT +
+    ',"nbformat_minor":' +
+    NBFORMAT_MINOR +
+    ',"metadata":' +
+    JSON.stringify(metadata) +
+    ',"cells":[' +
+    cells.join(",") +
+    "]}"
   );
 }
 
@@ -262,7 +314,7 @@ function outputToItems(output, models, input) {
 
 function itemsFromOutputs(outputs, models, input) {
   const items = [];
-  if (Object.prototype.toString.call(outputs) !== "[object Array]") return items;
+  if (!Array.isArray(outputs)) return items;
   for (let i = 0; i < outputs.length; i += 1) {
     const produced = outputToItems(outputs[i], models, input);
     for (let j = 0; j < produced.length; j += 1) items.push(produced[j]);
@@ -275,7 +327,7 @@ function parse(text) {
   if (!data || typeof data !== "object" || Number(data.nbformat) !== NBFORMAT) {
     throw new Error("not a Jupyter notebook (nbformat 4 expected)");
   }
-  if (Object.prototype.toString.call(data.cells) !== "[object Array]") {
+  if (!Array.isArray(data.cells)) {
     throw new Error("notebook has no cells");
   }
   const metadata = data.metadata || {};

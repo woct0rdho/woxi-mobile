@@ -82,9 +82,9 @@ Get-WoxiLog 'plotperf'
 
 - `save <name>` writes the notebook through the system file picker.
 - `loadjson <json>` loads a notebook from JSON text, as if it had been opened.
-- `newnotebook` and `newtwice` exercise the name reservation and per-file pending writes.
-- `opennotebook <name>` opens an app-private notebook (the log line includes `ok`/`failed` and how long the open blocked the page in ms). `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
-- `notebooklist` logs the native file list. `currentnotebook` logs the current filename. `dirty` logs whether the current revision has reached an autosave callback.
+- `newnotebook` and `newtwice` exercise the name reservation and per-file pending writes. `clearnotebook` discards the current notebook's entries in place (the menu's Clear notebook action).
+- `opennotebook <name>` opens an app-private notebook asynchronously (the log line arrives when the read/render finishes and includes `ok`/`failed` and how many ms it took). `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
+- `notebooklist` logs the native file list. `currentnotebook` logs the current filename. `canonicalname <title>` logs what the native side turns that title into as a file name. `dirty` logs whether the current revision has reached an autosave callback.
 - `savebench` saves the current notebook once and logs the timing split: `serialize` (building the JSON), `bytes`, `save` (the rest of the save call, i.e. the bridge handoff), `write` (until the native write's callback clears the dirty flag) and `total`.
 - `serialize` logs the notebook as JSON, which is what a round-trip check compares.
 

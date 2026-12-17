@@ -1,8 +1,8 @@
 // The app's shared runtime: the notebook state every component edits, the elements boot
-// fills in, and the services (engine, keyboard, assist) that come and go with the activity.
-// This is deliberately not a place for behavior: components import the refs they need and
-// own their functions. Anything that is not shared state or a DOM/bridge primitive belongs in
-// one of the feature modules (`entries.js`, `evaluation.js`, `editor.js`, ...).
+// fills in, the services (engine, keyboard, assist) that come and go with the activity,
+// and the single `window.WoxiBridge` JSON-RPC channel to Kotlin (`WebMessageListener`).
+
+export const PAGE_TOKEN = globalThis.crypto.randomUUID();
 
 export const state = {
   fileName: null,
@@ -26,16 +26,17 @@ export const els = {
   splash: null,
 };
 
-// Refs to the activity's services, set once during boot. They live in an object rather
-// than as module bindings because a module cannot assign an imported binding. A page
-// reload builds a fresh page and a fresh set.
+// Refs to the activity's services, set once during boot.
 export const runtime = {
   engine: null,
   keyboard: null,
   assist: null,
   automation: false,
-  isDirty: null,
 };
+
+export function errMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
 
 export function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -44,10 +45,8 @@ export function el(tag, cls, text) {
   return node;
 }
 
-// A button is a command, not a field. Left to itself a button takes the focus on press,
-// which blurs the entry: its caret, its selection handles and the assist bar all switch
-// to a control that has none. Canceling the press keeps the focus where the text is
-// going, and the click still arrives.
+// A button is a command, not a field. Canceling mousedown keeps the caret and assist bar
+// on the active entry while the click still arrives.
 export function keepFocus(node) {
   if (!node) return node;
   node.addEventListener("mousedown", function (event) {
@@ -56,56 +55,127 @@ export function keepFocus(node) {
   return node;
 }
 
-// Calls a method on the injected Java object. The object is a proxy, so the
-// method must be invoked directly (`.apply`/`typeof` checks do not work on it)
-// and a failure inside the error path must not re-enter this function.
-/**
- * @param {string} name
- * @param {...any} args
- */
-export function nativeCall(name, ...args) {
-  const bridge = window.WoxiNative;
-  if (!bridge) return undefined;
+// `window.WoxiBridge` wire format: one-line JSON header, optionally followed by `\n` and
+// an unescaped raw string payload (for notebook snapshots and engine JSON replies).
+let nextRpcId = 1;
+const pendingRpc = new Map();
+const eventListeners = new Map();
+let attachedBridge = null;
+
+function handleBridgeMessage(event) {
+  const data = typeof event?.data === "string" ? event.data : "";
+  if (!data) return;
+  const newline = data.indexOf("\n");
+  let msg;
   try {
-    return bridge[name](...args);
+    msg = JSON.parse(newline < 0 ? data : data.slice(0, newline));
   } catch (err) {
-    if (window.console) window.console.log("[woxi] native " + name + " failed: " + err.message);
-    return undefined;
+    return;
+  }
+  if (typeof msg.id === "number") {
+    const pending = pendingRpc.get(msg.id);
+    if (!pending) return;
+    pendingRpc.delete(msg.id);
+    if (msg.ok) {
+      pending.resolve(msg.raw ? (newline < 0 ? "" : data.slice(newline + 1)) : msg.result);
+    } else {
+      pending.reject(new Error(typeof msg.error === "string" ? msg.error : "native error"));
+    }
+    return;
+  }
+  if (typeof msg.event === "string") {
+    const listeners = eventListeners.get(msg.event);
+    if (!listeners) return;
+    const raw = newline < 0 ? undefined : data.slice(newline + 1);
+    for (const listener of listeners) {
+      try {
+        listener(msg, raw);
+      } catch (err) {
+        log("event " + msg.event + " failed: " + errMessage(err));
+      }
+    }
   }
 }
 
-// A checked invocation for operations whose failure must change the caller's control flow.
-// `nativeCall` above is for optional UI services. Autosave must not treat a bridge error as
-// a durable write.
-export function nativeCallOk(name, ...args) {
-  const bridge = window.WoxiNative;
+function getBridge() {
+  const bridge = window.WoxiBridge;
+  if (!bridge) return null;
+  if (bridge !== attachedBridge) {
+    attachedBridge = bridge;
+    bridge.addEventListener("message", handleBridgeMessage);
+  }
+  return bridge;
+}
+
+function encodeMessage(header, raw) {
+  const line = JSON.stringify(header);
+  return raw === undefined || raw === null ? line : line + "\n" + raw;
+}
+
+// Fire-and-forget message to the native shell. Returns false if unavailable or posting threw.
+/**
+ * @param {string} op
+ * @param {Record<string, any>} [params]
+ * @param {string | null} [raw]
+ */
+export function nativeSend(op, params, raw) {
+  const bridge = getBridge();
   if (!bridge) return false;
   try {
-    bridge[name](...args);
+    bridge.postMessage(encodeMessage({ op, t: PAGE_TOKEN, ...params }, raw));
     return true;
   } catch (err) {
-    if (window.console) {
-      window.console.log("[woxi] native " + name + " failed: " + err.message);
-    }
+    if (window.console) window.console.log("[woxi] native " + op + " failed: " + err.message);
     return false;
   }
 }
 
-export function log(message) {
-  const bridge = window.WoxiNative;
-  if (bridge) {
+// Request/response RPC over `window.WoxiBridge`.
+/**
+ * @param {string} op
+ * @param {Record<string, any>} [params]
+ * @param {string | null} [raw]
+ * @returns {Promise<any>}
+ */
+export function nativeInvoke(op, params, raw) {
+  const bridge = getBridge();
+  if (!bridge) return Promise.reject(new Error("native bridge unavailable"));
+  const id = nextRpcId++;
+  return new Promise(function (resolve, reject) {
+    pendingRpc.set(id, { resolve, reject });
     try {
-      bridge.log(String(message));
-      return;
+      bridge.postMessage(encodeMessage({ id, op, t: PAGE_TOKEN, ...params }, raw));
     } catch (err) {
-      // fall through to the console
+      pendingRpc.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
     }
+  });
+}
+
+// Subscribe to a push event from the native shell.
+/**
+ * @param {string} eventName
+ * @param {(payload: any, raw?: string) => void} handler
+ */
+export function onNativeEvent(eventName, handler) {
+  getBridge();
+  let set = eventListeners.get(eventName);
+  if (!set) {
+    set = new Set();
+    eventListeners.set(eventName, set);
   }
+  set.add(handler);
+  return function () {
+    set.delete(handler);
+  };
+}
+
+export function log(message) {
+  if (nativeSend("log", { message: String(message) })) return;
   if (window.console) window.console.log("[woxi] " + message);
 }
 
-// A failure while the UI is being built leaves the splash screen up with no other
-// trace, so it is reported like any other log line.
+// Report uncaught boot/runtime errors to logcat so a failure under the splash leaves a trace.
 window.addEventListener("error", function (event) {
   log(
     "error: " +

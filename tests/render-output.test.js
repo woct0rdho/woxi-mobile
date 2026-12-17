@@ -6,7 +6,186 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { envelopeAspect, projectedEnvelope } from "../app/src/main/assets/www/js/plot3d-maths.js";
-import { manipulateView, renderItems } from "../app/src/main/assets/www/js/render-output.js";
+
+// Minimal strict XML DOMParser/XMLSerializer shim for Node so tests exercise the real
+// DOM-based SVG allowlist sanitizer in `render-output.js` without any regex fallback in
+// production code.
+function decodeXml(str) {
+  return str
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+function escapeXmlAttr(str) {
+  return String(str).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+function escapeXmlText(str) {
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function makeElement(name, attrs, ns) {
+  const local = name.includes(":") ? name.split(":")[1] : name;
+  return {
+    nodeType: 1,
+    nodeName: name,
+    localName: local,
+    namespaceURI: ns,
+    attributes: attrs.map((a) => ({ ...a })),
+    childNodes: [],
+    getAttribute(k) {
+      const f = this.attributes.find((a) => a.name === k);
+      return f ? f.value : null;
+    },
+    hasAttribute(k) {
+      return this.attributes.some((a) => a.name === k);
+    },
+    setAttribute(k, v) {
+      const f = this.attributes.find((a) => a.name === k);
+      if (f) f.value = String(v);
+      else this.attributes.push({ name: k, value: String(v) });
+    },
+    removeAttribute(k) {
+      this.attributes = this.attributes.filter((a) => a.name !== k);
+    },
+    removeChild(child) {
+      this.childNodes = this.childNodes.filter((c) => c !== child);
+    },
+  };
+}
+function parseStrictXml(input) {
+  let i = 0;
+  const n = input.length;
+  const fail = () => ({
+    documentElement: makeElement("parsererror", [], null),
+    getElementsByTagName: (t) => (t === "parsererror" ? [{}] : []),
+  });
+  const skipWs = () => {
+    while (i < n && /\s/.test(input[i])) i += 1;
+  };
+  const stack = [];
+  let root = null;
+  skipWs();
+  while (i < n) {
+    if (input[i] === "<") {
+      if (input.startsWith("<!--", i)) {
+        const end = input.indexOf("-->", i + 4);
+        if (end < 0) return fail();
+        if (stack.length) stack.at(-1).childNodes.push({ nodeType: 8 });
+        i = end + 3;
+        continue;
+      }
+      if (input.startsWith("<?", i)) {
+        const end = input.indexOf("?>", i + 2);
+        if (end < 0) return fail();
+        if (stack.length) stack.at(-1).childNodes.push({ nodeType: 7 });
+        i = end + 2;
+        continue;
+      }
+      if (input[i + 1] === "/") {
+        i += 2;
+        const m = /^[A-Za-z_][A-Za-z0-9_.:-]*/.exec(input.slice(i));
+        if (!m || !stack.length) return fail();
+        i += m[0].length;
+        skipWs();
+        if (input[i] !== ">") return fail();
+        i += 1;
+        const top = stack.pop();
+        if (top.nodeName !== m[0]) return fail();
+        if (!stack.length) skipWs();
+        continue;
+      }
+      if (root && !stack.length) return fail();
+      i += 1;
+      const m = /^[A-Za-z_][A-Za-z0-9_.:-]*/.exec(input.slice(i));
+      if (!m) return fail();
+      const tag = m[0];
+      i += tag.length;
+      const attrs = [];
+      let selfClosing = false;
+      while (i < n) {
+        const hadWs = i < n && /\s/.test(input[i]);
+        skipWs();
+        if (input.startsWith("/>", i)) {
+          selfClosing = true;
+          i += 2;
+          break;
+        }
+        if (input[i] === ">") {
+          i += 1;
+          break;
+        }
+        if (!hadWs) return fail();
+        const am = /^[A-Za-z_][A-Za-z0-9_.:-]*/.exec(input.slice(i));
+        if (!am) return fail();
+        i += am[0].length;
+        skipWs();
+        if (input[i] !== "=") return fail();
+        i += 1;
+        skipWs();
+        const q = input[i];
+        if (q !== '"' && q !== "'") return fail();
+        const end = input.indexOf(q, i + 1);
+        if (end < 0) return fail();
+        const val = decodeXml(input.slice(i + 1, end));
+        if (val.includes("<")) return fail();
+        attrs.push({ name: am[0], value: val });
+        i = end + 1;
+      }
+      const xmlnsAttr = attrs.find((a) => a.name === "xmlns");
+      const ns = xmlnsAttr ? xmlnsAttr.value : stack.length ? stack.at(-1).namespaceURI : null;
+      const el = makeElement(tag, attrs, ns);
+      if (stack.length) stack.at(-1).childNodes.push(el);
+      else root = el;
+      if (!selfClosing) stack.push(el);
+      else if (!stack.length) skipWs();
+    } else {
+      const next = input.indexOf("<", i);
+      const raw = next < 0 ? input.slice(i) : input.slice(i, next);
+      if (!stack.length) {
+        if (raw.trim()) return fail();
+      } else {
+        stack.at(-1).childNodes.push({ nodeType: 3, data: decodeXml(raw) });
+      }
+      i = next < 0 ? n : next;
+    }
+  }
+  if (!root || stack.length) return fail();
+  return { documentElement: root, getElementsByTagName: () => [] };
+}
+function serializeXml(node) {
+  if (node.nodeType === 3) return escapeXmlText(node.data);
+  if (node.nodeType !== 1) return "";
+  const attrs = node.attributes
+    .map((a) => " " + a.name + '="' + escapeXmlAttr(a.value) + '"')
+    .join("");
+  if (!node.childNodes.length) return "<" + node.nodeName + attrs + "/>";
+  return (
+    "<" +
+    node.nodeName +
+    attrs +
+    ">" +
+    node.childNodes.map(serializeXml).join("") +
+    "</" +
+    node.nodeName +
+    ">"
+  );
+}
+globalThis.DOMParser = class {
+  parseFromString(str) {
+    return parseStrictXml(str);
+  }
+};
+globalThis.XMLSerializer = class {
+  serializeToString(node) {
+    return serializeXml(node);
+  }
+};
+
+const { manipulateView, renderItems } =
+  await import("../app/src/main/assets/www/js/render-output.js");
 
 // A typeset SVG as the engine writes it: width/height in the layout's pixels, no viewBox,
 // the layout size on the root, written by `engine/src/typeset.rs`.
@@ -285,10 +464,37 @@ test("an imported svg is stripped of active content", () => {
   const dirty =
     '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="alert(1)">' +
     "<script>alert(1)</script><foreignObject><div>x</div></foreignObject>" +
+    '<set attributeName="onbegin" to="alert(1)"/>' +
+    '<use href="data:image/svg+xml;base64,PHN2Zz4="/>' +
+    '<a href="&#106;avascript:alert(1)"><text>bad</text></a>' +
+    '<rect filter="url(https://evil.example/x)" style="background:url(https://evil.example/y)"/>' +
     '<text x="0" y="10">x</text></svg>';
   const html = renderItems(JSON.stringify([{ type: "graphics", svg: dirty }])).html;
-  assert.doesNotMatch(html, /script/i);
-  assert.doesNotMatch(html, /foreignObject/i);
-  assert.doesNotMatch(html, /onload/i);
+  assert.doesNotMatch(
+    html,
+    /script|foreignObject|onload|<set|data:image\/svg|javascript:|evil\.example/i
+  );
   assert.match(html, /<text/);
+
+  // Classic regex-sanitizer bypasses (slash separator, non-svg root, trailing HTML, XHTML).
+  for (const bypass of [
+    "<svg/onload=alert(1)>",
+    "<img src=x onerror=alert(1)>",
+    "<svg xmlns='http://www.w3.org/2000/svg'></svg><img src=x onerror=alert(1)>",
+    '<svg xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></svg>',
+  ]) {
+    const out = renderItems(JSON.stringify([{ type: "graphics", svg: bypass }])).html;
+    assert.doesNotMatch(out, /<svg|<img|script|onerror|onload/i);
+  }
+
+  // Safe local fragment references and raster data URIs on <image> are preserved.
+  const safe =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' +
+    '<defs><linearGradient id="g1"/></defs>' +
+    '<rect fill="url(#g1)"/><use href="#g1"/>' +
+    '<image href="data:image/png;base64,iVBORw0KGgo="/></svg>';
+  const safeHtml = renderItems(JSON.stringify([{ type: "graphics", svg: safe }])).html;
+  assert.match(safeHtml, /fill="url\(#g1\)"/);
+  assert.match(safeHtml, /href="#g1"/);
+  assert.match(safeHtml, /data:image\/png;base64,iVBORw0KGgo=/);
 });

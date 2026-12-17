@@ -1,13 +1,15 @@
-// The pure part of the notebook model: cell identity, the evaluated state, and the order in
-// which a restored session is replayed. No DOM, bridge or engine objects are involved here,
-// so the rules can be tested on their own.
+// The pure part of the notebook model: notebook display titles, cell identity, evaluated
+// state, and the order in which a restored session is replayed.
 
+const DEFAULT_NAME = "Untitled.ipynb";
 const CELL_ID = /^[0-9A-Za-z_-]{1,64}$/;
 const CELL_ID_ALPHABET = "0123456789abcdef";
 const CELL_ID_LENGTH = 8;
 
-// Jupyter's own new_code_cell uses eight random hex digits. The format allows 1-64
-// alphanumerics, `-` and `_`, so an existing id is kept when it is valid.
+function displayTitle(fileName) {
+  return String(fileName || "").replace(/\.ipynb$/i, "") || "Untitled";
+}
+
 function newCellId() {
   let out = "";
   for (let i = 0; i < CELL_ID_LENGTH; i++) {
@@ -28,17 +30,13 @@ function uniqueCellId(value, used) {
 }
 
 // An entry is evaluated exactly when it has a persisted result: either an execution
-// count (including an output-less evaluation) or at least one output item. The flag used
-// to be stored separately and could disagree with the file. It is derived now.
+// count (including an output-less evaluation) or at least one output item.
 function isEvaluated(entry) {
   if (!entry) return false;
   if (Number.isInteger(entry.executionCount)) return true;
   return Array.isArray(entry.items) && entry.items.length > 0;
 }
 
-// A replay must use the source that produced the displayed output, not an edit the user
-// has not evaluated yet. This snapshot is session state. The file still stores the current
-// source and cannot recover it after a restart.
 function replayInput(entry) {
   const value = entry.evaluatedInput === undefined ? entry.input : entry.evaluatedInput;
   return String(value || "");
@@ -50,7 +48,7 @@ function replayEntries(entries) {
     const entry = entries[i];
     if (!isEvaluated(entry) || !replayInput(entry).trim()) continue;
     ranked.push({
-      entry: entry,
+      entry,
       count: Number.isInteger(entry.executionCount) ? entry.executionCount : null,
       index: i,
     });
@@ -61,9 +59,7 @@ function replayEntries(entries) {
     if (b.count === null) return -1;
     return a.count - b.count || a.index - b.index;
   });
-  return ranked.map(function (row) {
-    return row.entry;
-  });
+  return ranked.map((row) => row.entry);
 }
 
 function executionCounts(entries) {
@@ -74,7 +70,6 @@ function executionCounts(entries) {
       fallback = Math.max(fallback, entry.executionCount);
     }
   }
-
   const counts = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
@@ -90,10 +85,6 @@ function executionCounts(entries) {
   return counts;
 }
 
-// The next user evaluation must be greater than every count the writer can produce. The
-// writer gives an evaluated entry without a count the next number after the largest
-// integer count, in entry order. This base includes those entries, so duplicating one or
-// adding a new evaluated entry cannot collide with a number synthesized by the next save.
 function executionCountBase(entries) {
   let base = 0;
   const counts = executionCounts(entries);
@@ -108,6 +99,8 @@ function nextExecutionCount(entries) {
 }
 
 export {
+  DEFAULT_NAME,
+  displayTitle,
   executionCountBase,
   executionCounts,
   isEvaluated,

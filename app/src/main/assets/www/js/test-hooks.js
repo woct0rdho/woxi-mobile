@@ -18,23 +18,26 @@ import { canRedo, canUndo, redoEntry, undoEntry } from "./history.js";
 import { SHIFT_NAMES } from "./keyboard.js";
 import { BARS, CONTEXT_PAGE, PAGES } from "./keyboard-pages.js";
 import * as WoxiNotebook from "./notebook.js";
-import { displayTitle } from "./notebook-name.js";
+import { displayTitle } from "./notebook-model.js";
 import {
+  canonicalNotebookName,
+  clearNotebook,
   deleteStoredNotebook,
+  exportNotebook,
   flushAutosave,
   isDirty,
   listNotebooks,
   loadNotebookFromText,
   newNotebook,
+  openNextOrDefault,
   openStoredNotebook,
-  PAGE_TOKEN,
   persist,
   renameStoredNotebook,
 } from "./notebook-store.js";
 import { perfLine, plotAction } from "./plot-hooks.js";
 import * as WoxiPlot from "./plot-interact.js";
 import { refreshAssist } from "./refresh.js";
-import { els, log, nativeCall, runtime, state } from "./runtime.js";
+import { els, log, runtime, state } from "./runtime.js";
 import { resolveTheme, setTheme } from "./theme.js";
 import { readActiveText, selectRange } from "./typing.js";
 
@@ -123,6 +126,8 @@ function domSummary() {
     manipulates +
     " title=" +
     displayTitle(state.fileName) +
+    " toast=" +
+    JSON.stringify(els.toast ? els.toast.textContent : "") +
     " inset=" +
     window
       .getComputedStyle(window.document.documentElement)
@@ -132,7 +137,7 @@ function domSummary() {
 }
 
 export function createTestAction(menu) {
-  return function testAction(action, argument) {
+  return async function testAction(action, argument) {
     // The plot harness lives in its own module: it owns the held drag and the injected latency,
     // and nothing else here needs to know how a synthetic finger is made.
     if (
@@ -680,33 +685,23 @@ export function createTestAction(menu) {
         break;
       }
       case "flush": {
-        flushAutosave();
+        await flushAutosave();
         log("flush: requested");
         break;
       }
       case "savebench": {
-        // Timing split of one autosave of the current notebook, measured on the page's
-        // own thread: `serialize` is the synchronous JSON build, `save` is the rest of
-        // `flushAutosave` (the bridge call that hands the text to native), and `write` is
-        // until the autosave callback clears the dirty flag (native write + callback).
-        const benchNow = function () {
-          return window.performance && window.performance.now
-            ? window.performance.now()
-            : Date.now();
-        };
-        const b0 = benchNow();
+        const b0 = performance.now();
         const text = WoxiNotebook.serialize(state);
-        const b1 = benchNow();
+        const b1 = performance.now();
         persist();
-        const b2 = benchNow();
-        flushAutosave();
-        const b3 = benchNow();
-        let finished = false;
-        const poll = window.setInterval(function () {
-          if (isDirty() || finished) return;
-          finished = true;
-          window.clearInterval(poll);
-          const b4 = benchNow();
+        const b2 = performance.now();
+        const done = flushAutosave();
+        const b3 = performance.now();
+        await done;
+        const b4 = performance.now();
+        if (isDirty()) {
+          log("savebench: failed (autosave did not clear the dirty flag)");
+        } else {
           log(
             "savebench: serialize=" +
               Math.round(b1 - b0) +
@@ -720,20 +715,12 @@ export function createTestAction(menu) {
               Math.round(b4 - b2) +
               "ms"
           );
-        }, 2);
-        window.setTimeout(function () {
-          if (finished) return;
-          finished = true;
-          window.clearInterval(poll);
-          log("savebench: timeout (autosave never cleared the dirty flag)");
-        }, 10000);
+        }
         break;
       }
       case "save": {
         const name = argument || "Test.ipynb";
-        // `NativeBridge.exportFile(name, text, pageToken)`: the MIME type is the picker's,
-        // not ours.
-        nativeCall("exportFile", name, WoxiNotebook.serialize(state), PAGE_TOKEN);
+        await exportNotebook(name);
         log("save: requested " + name);
         break;
       }
@@ -743,8 +730,8 @@ export function createTestAction(menu) {
           return;
         }
         try {
-          flushAutosave();
-          loadNotebookFromText(argument, "Test.ipynb", { existing: false });
+          void flushAutosave();
+          await loadNotebookFromText(argument, "Test.ipynb", { existing: false });
         } catch (err) {
           log("loadjson: " + err.message);
         }
@@ -752,19 +739,26 @@ export function createTestAction(menu) {
         break;
       }
       case "newnotebook": {
-        newNotebook();
+        await newNotebook();
         log("newnotebook: requested");
         break;
       }
+      case "clearnotebook": {
+        clearNotebook();
+        log("clearnotebook: requested");
+        break;
+      }
       case "newtwice": {
-        newNotebook();
-        newNotebook();
+        await newNotebook();
+        await newNotebook();
         log("newtwice: requested");
         break;
       }
       case "deletenotebook": {
         const name = argument || state.fileName;
-        deleteStoredNotebook(name);
+        const wasCurrent = name === state.fileName;
+        const res = await deleteStoredNotebook(name);
+        if (res && res.ok && wasCurrent) await openNextOrDefault();
         log("deletenotebook: requested " + name);
         break;
       }
@@ -776,12 +770,12 @@ export function createTestAction(menu) {
         }
         const from = argument.slice(0, separator);
         const to = argument.slice(separator + 1);
-        renameStoredNotebook(from, to);
+        await renameStoredNotebook(from, to);
         log("renamenotebook: requested " + from + " -> " + to);
         break;
       }
       case "notebooklist": {
-        log("notebooklist: " + JSON.stringify(listNotebooks()));
+        log("notebooklist: " + JSON.stringify(await listNotebooks()));
         break;
       }
       case "opennotebook": {
@@ -789,15 +783,15 @@ export function createTestAction(menu) {
           log("opennotebook: no name");
           return;
         }
-        const openStart =
-          window.performance && window.performance.now ? window.performance.now() : Date.now();
-        const opened = openStoredNotebook(argument);
-        const openEnd =
-          window.performance && window.performance.now ? window.performance.now() : Date.now();
+        const openStart = performance.now();
+        const outcome = await openStoredNotebook(argument);
+        const openEnd = performance.now();
         log(
           "opennotebook: requested " +
             argument +
-            (opened ? " ok " : " failed ") +
+            " " +
+            outcome +
+            " " +
             Math.round(openEnd - openStart) +
             "ms"
         );
@@ -805,6 +799,10 @@ export function createTestAction(menu) {
       }
       case "currentnotebook": {
         log("currentnotebook: " + state.fileName);
+        break;
+      }
+      case "canonicalname": {
+        log("canonicalname: " + (await canonicalNotebookName(argument || "")));
         break;
       }
       case "dirty": {

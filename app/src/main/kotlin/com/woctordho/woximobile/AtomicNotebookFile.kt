@@ -1,39 +1,38 @@
+// Checked temp-file replacement for one notebook file.
+//
+// `androidx.core.util.AtomicFile.finishWrite` returns Unit and only logs sync or rename
+// failures, so this helper makes commit failure observable and reports the cause.
+// Callers are serialized by `NotebookFiles`. The replacement lambda is injectable so JVM
+// tests on Windows can replace an existing file. Production always uses atomic rename.
+
 package com.woctordho.woximobile
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 
-// Checked replacement for one notebook file.
-//
-// Invariants:
-// - the caller holds NativeBridge's file lock for the whole read/write/delete call.
-// - a successful write leaves one complete base file and no temporary file.
-// - a failed write leaves the previous base file in place on the normal Android path and
-//   removes its temporary file.
-// - a read never exposes a partial `.new` file as notebook content.
-//
-// The platform AtomicFile cannot report a failed sync or rename. This class uses a
-// temp-file replacement and makes the commit result observable. The replacement function
-// is injectable only so JVM tests can replace the Windows behavior. Production always uses
-// the atomic rename.
 internal object AtomicNotebookFile {
     const val TEMP_SUFFIX = ".new"
 
     fun write(
         file: File,
         bytes: ByteArray,
-    ): Boolean = write(file, bytes) { temp, base -> temp.renameTo(base) }
+        onError: (Exception) -> Unit = {},
+    ): Boolean = write(file, bytes, onError) { temp, base -> temp.renameTo(base) }
 
-    // The replacement is injectable so JVM tests can use a Windows-safe move. Production
-    // always takes the atomic rename path above. There is no delete-then-retry fallback.
     internal fun write(
         file: File,
         bytes: ByteArray,
+        onError: (Exception) -> Unit = {},
         replace: (File, File) -> Boolean,
     ): Boolean {
         val parent = file.parentFile
-        if (parent == null || (!parent.isDirectory && !parent.mkdirs())) return false
+        if (parent == null || (!parent.isDirectory && !parent.mkdirs())) {
+            onError(IOException("cannot create directory for ${file.name}"))
+            return false
+        }
 
         val temp = File(parent, file.name + TEMP_SUFFIX)
         return try {
@@ -41,47 +40,61 @@ internal object AtomicNotebookFile {
                 out.write(bytes)
                 out.fd.sync()
             }
-            // Do not replace the last good file with a partial temp file.
-            if (!temp.isFile || temp.length() != bytes.size.toLong()) {
-                temp.delete()
-                return false
-            }
             if (!replace(temp, file)) {
                 temp.delete()
+                onError(IOException("rename failed for ${file.name}"))
                 return false
             }
-            // A rename that succeeds must expose the complete destination. This is the
-            // postcondition the caller needs before it reports a completed autosave.
-            file.isFile && file.length() == bytes.size.toLong()
+            true
         } catch (error: IOException) {
             temp.delete()
+            onError(error)
             false
         } catch (error: SecurityException) {
             temp.delete()
+            onError(error)
             false
         }
     }
 
+    fun openStream(file: File): InputStream? =
+        try {
+            cleanupTemps(file)
+            if (file.isFile) FileInputStream(file) else null
+        } catch (_: Exception) {
+            null
+        }
+
     fun read(file: File): ByteArray? =
-        runCatching {
-            // A temp file is an uncommitted write. All callers hold the writer lock, so
-            // this temp cannot belong to an in-flight write.
-            val temp = File(file.parentFile, file.name + TEMP_SUFFIX)
-            temp.delete()
-            file.takeIf { it.isFile }?.readBytes()
-        }.getOrNull()
+        try {
+            openStream(file)?.use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
 
     fun delete(file: File): Boolean =
-        runCatching {
-            val parent = file.parentFile ?: return@runCatching !file.exists()
-            if (file.exists() && (!file.isFile || !file.delete())) return@runCatching false
+        try {
+            val parent = file.parentFile ?: return !file.exists()
+            if (file.exists() && (!file.isFile || !file.delete())) return false
             deleteTemp(parent, file.name)
             !file.exists()
-        }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
 
     fun cleanupTemps(file: File) {
         val parent = file.parentFile ?: return
         deleteTemp(parent, file.name)
+    }
+
+    fun cleanupAllTemps(dir: File) {
+        try {
+            dir.listFiles { entry -> entry.isFile && entry.name.endsWith(TEMP_SUFFIX) }?.forEach {
+                it.delete()
+            }
+        } catch (_: Exception) {
+            // Best-effort startup sweep.
+        }
     }
 
     private fun deleteTemp(

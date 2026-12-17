@@ -21,7 +21,7 @@ import {
 import { redoEntry, undoEntry } from "./history.js";
 import { persist } from "./notebook-store.js";
 import * as WoxiPlot from "./plot-interact.js";
-import { nativeCall, runtime, state, toast } from "./runtime.js";
+import { nativeInvoke, nativeSend, runtime, state, toast } from "./runtime.js";
 import { closeSheet } from "./sheets.js";
 import { replaceInEntry, selectRange, setCaret } from "./typing.js";
 
@@ -145,10 +145,10 @@ function duplicateActive() {
   const seeds = WoxiPlot.seedsOf(entry.dom.output);
   const copy = addEntry(entry.input, { index: state.entries.indexOf(entry) + 1, render: false });
   copy.output = entry.output;
-  copy.items = entry.items ? JSON.parse(JSON.stringify(entry.items)) : null;
+  copy.items = entry.items ? structuredClone(entry.items) : null;
   copy.evaluatedInput = entry.evaluatedInput;
   copy.executionCount = entry.executionCount;
-  copy.widgets = entry.widgets ? JSON.parse(JSON.stringify(entry.widgets)) : [];
+  copy.widgets = entry.widgets ? structuredClone(entry.widgets) : [];
   renderNotebook();
   // renderNotebook rebuilds the copied HTML and wires its controls, but it has no old
   // controller to seed the new plots from. Attach them once with the original's seeds.
@@ -191,12 +191,17 @@ function clearActive() {
   if (!hasText) persist();
 }
 
-function clipboardOp(op) {
+async function clipboardOp(op) {
   const entry = activeEntry();
   if (!entry || !entry.dom) return;
   if (op === "paste") {
-    let clip = nativeCall("getClipboard");
-    clip = clip === undefined || clip === null ? "" : String(clip);
+    let clip = "";
+    try {
+      const res = await nativeInvoke("getClipboard");
+      clip = res && typeof res.text === "string" ? res.text : "";
+    } catch {
+      clip = "";
+    }
     if (!clip) {
       toast("Clipboard is empty");
       return;
@@ -214,7 +219,7 @@ function clipboardOp(op) {
     toast("Nothing to copy");
     return;
   }
-  nativeCall("setClipboard", selection);
+  nativeSend("setClipboard", { text: selection });
   if (op === "copy") {
     toast("Copied");
     return;
@@ -352,7 +357,7 @@ function handleKeyAction(action, data) {
   else if (action === "right") moveCaretRight();
   else if (action === "new") newEntryBelow();
   else if (action === "delete") deleteActive();
-  else if (action === "cut" || action === "copy" || action === "paste") clipboardOp(action);
+  else if (action === "cut" || action === "copy" || action === "paste") void clipboardOp(action);
   else if (action === "format") void formatEntry();
   // The cell and text pages are one-shot commands. Return the bar to the context row so
   // typing after Undo/Format/... shows the signature and completion row again (a new or

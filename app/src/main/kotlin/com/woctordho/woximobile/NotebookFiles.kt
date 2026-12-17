@@ -1,470 +1,275 @@
+// Synchronous, lock-guarded owner of app-private notebook files.
+//
+// Callers invoke it from a single background executor (`NativeBridge.fileIo`) for writes and
+// mutations, or directly from Chromium's IO / SAF threads for `openContent`. One monitor lock
+// serializes disk access, failed-write retention, the single untouched-notebook reservation,
+// and the last-opened preference without a nested actor thread or coalescing queue.
+
 package com.woctordho.woximobile
 
-import android.content.SharedPreferences
-import android.util.Log
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.FutureTask
+import java.io.InputStream
 
-// One-thread owner of the notebook files.
-//
-// All mutable notebook state lives on [executor]. Public methods either enqueue a mutation or
-// run a synchronous query on that thread. There is therefore no state lock and no file lock:
-// writes, reads, renames and deletes are naturally serialized in submission order.
+internal interface NotebookPreference {
+    fun getLast(): String?
+
+    fun setLast(name: String?)
+}
+
+internal data class NotebookSummary(
+    val name: String,
+    val modified: Long,
+    val size: Long,
+)
+
+internal data class NotebookContent(
+    val name: String,
+    val stream: InputStream,
+    val pending: Boolean,
+)
+
+internal data class LastNotebook(
+    val name: String,
+    val pending: Boolean,
+)
+
+internal data class RenameResult(
+    val ok: Boolean,
+    val oldName: String,
+    val newName: String,
+    val message: String = "",
+    val written: Boolean = false,
+)
+
 internal class NotebookFiles(
     private val dir: File,
-    private val prefs: SharedPreferences,
-    private val notify: (String, List<String>) -> Unit,
+    private val preference: NotebookPreference,
+    private val warn: (String, Throwable?) -> Unit = { _, _ -> },
+    private val now: () -> Long = System::currentTimeMillis,
+    private val writeFile: (File, ByteArray) -> Boolean = { file, bytes ->
+        AtomicNotebookFile.write(file, bytes) { err -> warn("autosave failed: ${file.name}", err) }
+    },
 ) {
     companion object {
-        private const val TAG = "Woxi"
-        private const val PREFS_LAST = "last_notebook"
-        private const val EXTENSION = ".ipynb"
-        const val FALLBACK_NAME = "Untitled.ipynb"
-
-        private const val MAX_FILENAME_BYTES = 255
-        private val EXTENSION_BYTES = EXTENSION.toByteArray(Charsets.UTF_8).size
-        private val TEMP_SUFFIX_BYTES = AtomicNotebookFile.TEMP_SUFFIX.toByteArray(Charsets.UTF_8).size
-        private val MAX_STEM_BYTES = MAX_FILENAME_BYTES - EXTENSION_BYTES - TEMP_SUFFIX_BYTES
+        const val FALLBACK_NAME = NotebookNames.FALLBACK_NAME
         private const val FIRST_NUMBERED_SUFFIX = 2
     }
 
-    private data class PendingAutosave(
+    private class FailedWrite(
         val bytes: ByteArray,
-        val name: String,
-        val revision: Long,
-        val pageToken: String,
-        val order: Long,
+        val modified: Long,
     )
 
-    private data class FileResult(
-        val ok: Boolean,
-        val message: String = "",
-    )
-
-    private val executor =
-        Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "woxi-notebooks").apply { isDaemon = true }
-        }
-
-    private val pending = linkedMapOf<String, PendingAutosave>()
-    private val failed = linkedMapOf<String, PendingAutosave>()
-    private var nextWriteOrder = 0L
+    private var initialized = false
     private var activePageToken: String? = null
-    private var activeName: String? = null
-    private var mutationName: String? = null
-    private val allocatedNames = mutableSetOf<String>()
+    private var reservedName: String? = null
+    private val failedWrites = linkedMapOf<String, FailedWrite>()
 
-    init {
-        dir.mkdirs()
-    }
-
-    // page lifecycle
-
+    @Synchronized
     fun beginPage(pageToken: String) {
-        enqueue {
-            activePageToken = pageToken
-            activeName = null
-            mutationName = null
-            pruneReservations()
+        ensureInitialized()
+        activePageToken = pageToken
+        if (reservedName != null && reservedName !in failedWrites) {
+            reservedName = null
         }
     }
 
+    @Synchronized
     fun setCurrent(
         name: String,
         pageToken: String,
     ) {
-        enqueue {
-            if (pageToken != activePageToken) return@enqueue
-            val safe = safeName(name)
-            activeName = safe
-            prefs.edit().putString(PREFS_LAST, safe).apply()
+        if (activePageToken != pageToken) return
+        ensureInitialized()
+        val safe = NotebookNames.canonical(name)
+        if (reservedName != null && reservedName != safe && !hasFileOrFailed(reservedName!!)) {
+            reservedName = null
         }
+        preference.setLast(safe)
     }
 
-    // autosave
-
+    @Synchronized
     fun autosave(
         name: String,
-        text: String,
-        revision: String,
+        bytes: ByteArray,
         pageToken: String,
-    ) {
-        enqueue {
-            val revisionNumber = revision.toLongOrNull()
-            if (revisionNumber == null || pageToken != activePageToken) {
-                notify(
-                    "onAutosaveComplete",
-                    listOf("false", name, revision, pageToken),
-                )
-                return@enqueue
-            }
-            val safe = safeName(name)
-            if (safe != activeName || mutationName == safe) {
-                notify(
-                    "onAutosaveComplete",
-                    listOf("false", safe, revision, pageToken),
-                )
-                return@enqueue
-            }
-            failed.remove(safe)
-            pending[safe] =
-                PendingAutosave(
-                    text.toByteArray(Charsets.UTF_8),
-                    safe,
-                    revisionNumber,
-                    pageToken,
-                    nextOrder(),
-                )
-            drainWrites()
-        }
+    ): Boolean {
+        if (activePageToken != pageToken) return false
+        ensureInitialized()
+        val safe = NotebookNames.canonical(name)
+        return commit(safe, bytes, now())
     }
 
+    @Synchronized
     fun flush() {
-        enqueue {
-            val blocked = mutationName
-            val moved = mutableListOf<String>()
-            for ((name, snapshot) in failed) {
-                if (name == blocked) continue
-                pending.putIfAbsent(name, snapshot)
-                moved.add(name)
-            }
-            for (name in moved) failed.remove(name)
-            drainWrites()
+        ensureInitialized()
+        for ((name, failed) in failedWrites.entries.toList()) {
+            commit(name, failed.bytes, failed.modified)
         }
     }
 
-    // rename / delete
-
+    @Synchronized
     fun rename(
         oldName: String,
         newName: String,
-        text: String,
+        explicitBytes: ByteArray?,
         pageToken: String,
-    ) {
-        enqueue {
-            renameOnActor(oldName, newName, text, pageToken)
+    ): RenameResult {
+        val old = NotebookNames.canonical(oldName)
+        val target = NotebookNames.canonical(newName)
+        if (activePageToken != pageToken) return RenameResult(false, old, target, "stale page")
+        ensureInitialized()
+
+        val failed = failedWrites.remove(old)
+        val bytes = explicitBytes ?: failed?.bytes
+        val oldFile = File(dir, old)
+        val targetFile = File(dir, target)
+        val result =
+            when {
+                old == target -> {
+                    renameSame(oldFile, old, target, bytes)
+                }
+
+                targetFile.exists() || target == reservedName || target in failedWrites -> {
+                    RenameResult(false, old, target, "a notebook with that name already exists")
+                }
+
+                !oldFile.isFile && bytes == null -> {
+                    RenameResult(false, old, target, "notebook not found")
+                }
+
+                bytes != null && !writeFile(oldFile, bytes) -> {
+                    RenameResult(false, old, target, "could not save the notebook")
+                }
+
+                !oldFile.renameTo(targetFile) -> {
+                    RenameResult(false, old, target, "could not rename the notebook", written = bytes != null)
+                }
+
+                else -> {
+                    AtomicNotebookFile.cleanupTemps(oldFile)
+                    AtomicNotebookFile.cleanupTemps(targetFile)
+                    RenameResult(true, old, target, written = bytes != null)
+                }
+            }
+
+        if (result.ok) {
+            if (reservedName == old || reservedName == target) reservedName = null
+            if (preference.getLast() == old) preference.setLast(target)
+        } else if (!result.written && failed != null) {
+            failedWrites[old] = failed
         }
+        return result
     }
 
+    // Returns `null` on success or a user-facing error message on failure.
+    @Synchronized
     fun delete(
         name: String,
         pageToken: String,
-    ) {
-        enqueue {
-            deleteOnActor(name, pageToken)
+    ): String? {
+        if (activePageToken != pageToken) return "stale page"
+        ensureInitialized()
+        val safe = NotebookNames.canonical(name)
+        val failed = failedWrites.remove(safe)
+        if (AtomicNotebookFile.delete(File(dir, safe))) {
+            if (reservedName == safe) reservedName = null
+            if (preference.getLast() == safe) preference.setLast(null)
+            return null
         }
+        if (failed != null) failedWrites[safe] = failed
+        return "could not delete the notebook"
     }
 
-    private fun renameOnActor(
-        oldName: String,
-        newName: String,
-        text: String,
-        pageToken: String,
-    ) {
-        val old = safeName(oldName)
-        val target = safeName(newName)
-        if (pageToken != activePageToken) {
-            notify("onNotebookRenamed", listOf("false", old, target, "stale page", pageToken))
-            return
+    @Synchronized
+    fun list(): List<NotebookSummary> {
+        ensureInitialized()
+        val byName = linkedMapOf<String, NotebookSummary>()
+        dir
+            .listFiles { f -> f.isFile && f.name.endsWith(NotebookNames.EXTENSION, ignoreCase = true) }
+            ?.forEach { f -> byName[f.name] = NotebookSummary(f.name, f.lastModified(), f.length()) }
+        for ((name, failed) in failedWrites) {
+            byName[name] = NotebookSummary(name, failed.modified, failed.bytes.size.toLong())
         }
-        if (mutationName != null) {
-            notify("onNotebookRenamed", listOf("false", old, target, "another notebook operation is in progress", pageToken))
-            return
-        }
-
-        val current = old == activeName
-        val saved = pending.remove(old) ?: failed.remove(old)
-        mutationName = old
-        try {
-            val bytes = if (text.isNotEmpty()) text.toByteArray(Charsets.UTF_8) else saved?.bytes
-            val result = renameFile(old, target, bytes)
-            if (result.ok) {
-                pending.remove(old)
-                failed.remove(old)
-                allocatedNames.remove(old)
-                allocatedNames.remove(target)
-                if (current) {
-                    activeName = target
-                    if (prefs.getString(PREFS_LAST, null) == old) {
-                        prefs.edit().putString(PREFS_LAST, target).apply()
-                    }
-                }
-            } else if (saved != null) {
-                pending.putIfAbsent(old, saved)
-                allocatedNames.add(old)
-            }
-            notify(
-                "onNotebookRenamed",
-                listOf(if (result.ok) "true" else "false", old, target, result.message, pageToken),
-            )
-        } finally {
-            mutationName = null
-        }
+        return byName.values.sortedByDescending { it.modified }
     }
 
-    private fun deleteOnActor(
-        name: String,
-        pageToken: String,
-    ) {
-        val safe = safeName(name)
-        if (pageToken != activePageToken) {
-            notify("onNotebookDeleted", listOf("false", safe, "stale page", pageToken))
-            return
-        }
-        if (mutationName != null) {
-            notify(
-                "onNotebookDeleted",
-                listOf("false", safe, "another notebook operation is in progress", pageToken),
-            )
-            return
-        }
+    @Synchronized
+    fun nextName(base: String): String {
+        ensureInitialized()
+        val first = NotebookNames.canonical(base)
+        val existing = dir.list()?.toHashSet() ?: emptySet()
 
-        val current = safe == activeName
-        val saved = pending.remove(safe) ?: failed.remove(safe)
-        mutationName = safe
-        try {
-            val result = deleteFile(safe)
-            if (result.ok) {
-                pending.remove(safe)
-                failed.remove(safe)
-                allocatedNames.remove(safe)
-                if (current) {
-                    activeName = null
-                    if (prefs.getString(PREFS_LAST, null) == safe) {
-                        prefs.edit().remove(PREFS_LAST).apply()
-                    }
-                }
-            } else if (saved != null) {
-                pending.putIfAbsent(safe, saved)
-                allocatedNames.add(safe)
-            }
-            notify(
-                "onNotebookDeleted",
-                listOf(if (result.ok) "true" else "false", safe, result.message, pageToken),
-            )
-        } finally {
-            mutationName = null
-        }
-    }
-
-    private fun renameFile(
-        old: String,
-        target: String,
-        bytes: ByteArray?,
-    ): FileResult {
-        val oldFile = File(dir, old)
-        val targetFile = File(dir, target)
-        if (old == target) {
-            return if (bytes == null || AtomicNotebookFile.write(oldFile, bytes)) {
-                FileResult(true)
+        fun available(n: String) = n !in existing && n != reservedName && n !in failedWrites
+        val chosen =
+            if (available(first)) {
+                first
             } else {
-                FileResult(false, "could not save the notebook")
-            }
-        }
-        if (targetFile.exists() || nameReserved(target)) {
-            return FileResult(false, "a notebook with that name already exists")
-        }
-        if (!oldFile.isFile && bytes == null) {
-            return FileResult(false, "notebook not found")
-        }
-        if (bytes != null && !AtomicNotebookFile.write(oldFile, bytes)) {
-            return FileResult(false, "could not save the notebook")
-        }
-        if (!oldFile.renameTo(targetFile)) {
-            return FileResult(false, "could not rename the notebook")
-        }
-        AtomicNotebookFile.cleanupTemps(oldFile)
-        AtomicNotebookFile.cleanupTemps(targetFile)
-        return FileResult(true)
-    }
-
-    private fun deleteFile(name: String): FileResult =
-        if (AtomicNotebookFile.delete(File(dir, name))) {
-            FileResult(true)
-        } else {
-            FileResult(false, "could not delete the notebook")
-        }
-
-    // synchronous queries used by the JavaScript interface
-
-    fun nextName(base: String): String =
-        query {
-            val first = safeName(base)
-            if (available(first)) return@query reserve(first)
-            val stem = first.dropLast(EXTENSION.length)
-            val candidate =
+                val stem = first.dropLast(NotebookNames.EXTENSION.length)
                 generateSequence(FIRST_NUMBERED_SUFFIX) { it + 1 }
                     .map { index ->
                         val suffix = " $index"
-                        val stemForNumber =
-                            truncateUtf8(
-                                stem,
-                                MAX_STEM_BYTES - suffix.toByteArray(Charsets.UTF_8).size,
-                            ).trimEnd()
-                        stemForNumber + suffix + EXTENSION
-                    }.first { available(it) }
-            reserve(candidate)
-        }
-
-    fun loadLast(): String =
-        query {
-            val stored = prefs.getString(PREFS_LAST, null)
-            val name =
-                stored?.let(::safeName)?.takeIf { hasFileOrSnapshot(it) }
-                    ?: newestNotebook()
-            if (name == null) return@query ""
-            notebookJson(name)
-        }
-
-    fun read(name: String): String =
-        query {
-            val safe = safeName(name)
-            if (!hasFileOrSnapshot(safe)) return@query ""
-            notebookJson(safe)
-        }
-
-    fun list(): String =
-        query {
-            val files =
-                dir.listFiles { file ->
-                    file.isFile && file.name.endsWith(EXTENSION, ignoreCase = true)
-                } ?: return@query "[]"
-            val list = JSONArray()
-            files
-                .sortedByDescending { it.lastModified() }
-                .forEach { file ->
-                    list.put(
-                        JSONObject()
-                            .put("name", file.name)
-                            .put("modified", file.lastModified())
-                            .put("size", file.length()),
-                    )
-                }
-            list.toString()
-        }
-
-    // actor internals
-
-    private fun enqueue(block: () -> Unit) {
-        executor.execute {
-            runCatching(block).onFailure { Log.w(TAG, "notebook task failed", it) }
-        }
-    }
-
-    private fun <T> query(block: () -> T): T {
-        val task = FutureTask<T> { block() }
-        executor.execute(task)
-        return task.get()
-    }
-
-    private fun drainWrites() {
-        while (true) {
-            val first = pending.entries.firstOrNull() ?: return
-            pending.remove(first.key)
-            val next = first.value
-            val ok = AtomicNotebookFile.write(File(dir, next.name), next.bytes)
-            if (ok) {
-                failed.remove(next.name)
-                allocatedNames.remove(next.name)
-            } else {
-                Log.w(TAG, "autosave failed: " + next.name)
-                val newer = pending[next.name]
-                if (newer == null || newer.order <= next.order) failed[next.name] = next
+                        val budget = NotebookNames.MAX_STEM_BYTES - suffix.toByteArray(Charsets.UTF_8).size
+                        NotebookNames.truncateUtf8(stem, budget).trimEnd() + suffix + NotebookNames.EXTENSION
+                    }.first(::available)
             }
-            notify(
-                "onAutosaveComplete",
-                listOf(if (ok) "true" else "false", next.name, next.revision.toString(), next.pageToken),
-            )
+        reservedName = chosen
+        return chosen
+    }
+
+    @Synchronized
+    fun lastNotebook(): LastNotebook? {
+        ensureInitialized()
+        val stored = preference.getLast()?.let(NotebookNames::canonical)?.takeIf(::hasFileOrFailed)
+        val name = stored ?: list().firstOrNull()?.name ?: return null
+        return LastNotebook(name, name in failedWrites)
+    }
+
+    @Synchronized
+    fun openContent(name: String): NotebookContent? {
+        ensureInitialized()
+        val safe = NotebookNames.canonical(name)
+        failedWrites[safe]?.let {
+            return NotebookContent(safe, ByteArrayInputStream(it.bytes), pending = true)
         }
+        val stream = AtomicNotebookFile.openStream(File(dir, safe)) ?: return null
+        return NotebookContent(safe, stream, pending = false)
     }
 
-    private fun notebookJson(name: String): String {
-        val latest = latestSnapshot(name)
-        val bytes = latest?.bytes ?: AtomicNotebookFile.read(File(dir, name))
-        if (bytes == null) return ""
-        return runCatching {
-            JSONObject()
-                .put("name", name)
-                .put("text", String(bytes, Charsets.UTF_8))
-                .put("pending", latest != null)
-                .toString()
-        }.getOrElse { error ->
-            Log.w(TAG, "read notebook failed", error)
-            ""
+    private fun ensureInitialized() {
+        if (initialized) return
+        dir.mkdirs()
+        AtomicNotebookFile.cleanupAllTemps(dir)
+        initialized = true
+    }
+
+    private fun commit(
+        name: String,
+        bytes: ByteArray,
+        modified: Long,
+    ): Boolean {
+        val ok = writeFile(File(dir, name), bytes)
+        if (ok) {
+            failedWrites.remove(name)
+            if (reservedName == name) reservedName = null
+        } else {
+            failedWrites[name] = FailedWrite(bytes, modified)
         }
+        return ok
     }
 
-    private fun latestSnapshot(name: String): PendingAutosave? {
-        val candidates = listOfNotNull(pending[name], failed[name])
-        return candidates.maxByOrNull { it.order }
-    }
-
-    private fun hasFileOrSnapshot(name: String): Boolean = File(dir, name).isFile || latestSnapshot(name) != null
-
-    private fun newestNotebook(): String? =
-        dir
-            .listFiles { file -> file.isFile && file.name.endsWith(EXTENSION, ignoreCase = true) }
-            ?.maxByOrNull { it.lastModified() }
-            ?.name
-
-    private fun available(name: String): Boolean =
-        !File(dir, name).exists() && name !in allocatedNames &&
-            name !in pending && name !in failed
-
-    private fun reserve(name: String): String {
-        allocatedNames.add(name)
-        return name
-    }
-
-    private fun nameReserved(name: String): Boolean = name in allocatedNames || name in pending || name in failed
-
-    private fun pruneReservations() {
-        for (name in allocatedNames.toList()) {
-            allocatedNames.remove(name)
-            if (nameReserved(name)) allocatedNames.add(name)
+    private fun renameSame(
+        file: File,
+        old: String,
+        target: String,
+        bytes: ByteArray?,
+    ): RenameResult =
+        when {
+            bytes == null -> RenameResult(true, old, target)
+            writeFile(file, bytes) -> RenameResult(true, old, target, written = true)
+            else -> RenameResult(false, old, target, "could not save the notebook")
         }
-    }
 
-    private fun nextOrder(): Long {
-        nextWriteOrder += 1
-        return nextWriteOrder
-    }
-
-    private fun safeName(name: String): String {
-        val leaf = File(name).name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-        val withExtension =
-            when {
-                leaf.isEmpty() || leaf == "." || leaf == ".." -> FALLBACK_NAME
-                leaf.endsWith(EXTENSION, ignoreCase = true) -> leaf
-                else -> leaf + EXTENSION
-            }
-        val stem = withExtension.dropLast(EXTENSION.length)
-        val limited = truncateUtf8(stem, MAX_STEM_BYTES).trimEnd()
-        val finalStem = limited.ifEmpty { FALLBACK_NAME.removeSuffix(EXTENSION) }
-        return finalStem + EXTENSION
-    }
-
-    private fun truncateUtf8(
-        value: String,
-        maxBytes: Int,
-    ): String {
-        if (value.toByteArray(Charsets.UTF_8).size <= maxBytes) return value
-        val out = StringBuilder()
-        var used = 0
-        var index = 0
-        while (index < value.length) {
-            val codePoint = value.codePointAt(index)
-            val width = Character.charCount(codePoint)
-            val piece = value.substring(index, index + width)
-            val bytes = piece.toByteArray(Charsets.UTF_8).size
-            if (used + bytes > maxBytes) break
-            out.append(piece)
-            used += bytes
-            index += width
-        }
-        return out.toString()
-    }
+    private fun hasFileOrFailed(name: String): Boolean = File(dir, name).isFile || name in failedWrites
 }

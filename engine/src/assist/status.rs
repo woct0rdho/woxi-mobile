@@ -2,20 +2,33 @@
 
 use crate::json::json_field_text;
 
-/// Bracket and association depth, ignoring string literals and `(* comments *)`. A
-/// positive result means the input stops inside an opening bracket, association or
-/// unterminated string, which is what "not finished yet" looks like while typing.
-pub(crate) fn bracket_depth(code: &str) -> i32 {
+/// Structural token reported by [`walk_structure`].
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(crate) enum Delimiter {
+    Open,
+    Close,
+    Comma,
+}
+
+/// Walks `<|`, `|>`, `()[]{}`, and `,` in `code`, skipping string literals and nested
+/// `(* comments *)`. Passes `(kind, byte_index, depth_after)` to `visit`. Returning `true`
+/// stops early. Returns `(depth, unclosed_string_or_comment)`.
+pub(crate) fn walk_structure(
+    code: &str,
+    mut visit: impl FnMut(Delimiter, usize, i32) -> bool,
+) -> (i32, bool) {
     let mut depth: i32 = 0;
-    let mut chars = code.chars().peekable();
+    let mut chars = code.char_indices().peekable();
     let mut in_string = false;
     let mut comment_depth = 0usize;
-    while let Some(ch) = chars.next() {
+    let peek_char =
+        |iter: &mut std::iter::Peekable<std::str::CharIndices<'_>>| iter.peek().map(|&(_, ch)| ch);
+    while let Some((index, ch)) = chars.next() {
         if comment_depth > 0 {
-            if ch == '(' && chars.peek() == Some(&'*') {
+            if ch == '(' && peek_char(&mut chars) == Some('*') {
                 chars.next();
                 comment_depth += 1;
-            } else if ch == '*' && chars.peek() == Some(&')') {
+            } else if ch == '*' && peek_char(&mut chars) == Some(')') {
                 chars.next();
                 comment_depth -= 1;
             }
@@ -31,29 +44,50 @@ pub(crate) fn bracket_depth(code: &str) -> i32 {
             }
             continue;
         }
-        match ch {
-            '"' => in_string = true,
-            '(' if chars.peek() == Some(&'*') => {
+        let kind = match ch {
+            '"' => {
+                in_string = true;
+                continue;
+            }
+            '(' if peek_char(&mut chars) == Some('*') => {
                 chars.next();
                 comment_depth = 1;
+                continue;
             }
-            '<' if chars.peek() == Some(&'|') => {
+            '<' if peek_char(&mut chars) == Some('|') => {
                 chars.next();
                 depth += 1;
+                Delimiter::Open
             }
-            '(' | '[' | '{' => depth += 1,
-            '|' if chars.peek() == Some(&'>') => {
+            '(' | '[' | '{' => {
+                depth += 1;
+                Delimiter::Open
+            }
+            '|' if peek_char(&mut chars) == Some('>') => {
                 chars.next();
                 depth -= 1;
+                Delimiter::Close
             }
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
-        if depth < 0 {
-            return depth;
+            ')' | ']' | '}' => {
+                depth -= 1;
+                Delimiter::Close
+            }
+            ',' => Delimiter::Comma,
+            _ => continue,
+        };
+        if visit(kind, index, depth) {
+            break;
         }
     }
-    if in_string || comment_depth > 0 {
+    (depth, in_string || comment_depth > 0)
+}
+
+/// Bracket and association depth, ignoring string literals and `(* comments *)`. A
+/// positive result means the input stops inside an opening bracket, association or
+/// unterminated string, which is what "not finished yet" looks like while typing.
+pub(crate) fn bracket_depth(code: &str) -> i32 {
+    let (depth, unclosed) = walk_structure(code, |_, _, depth| depth < 0);
+    if unclosed {
         depth.max(1)
     } else {
         depth

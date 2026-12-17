@@ -796,6 +796,8 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   cursor: pointer;
 }
 .woxi-sheet-action:active { background: var(--woxi-surface-3); }
+.woxi-sheet-action:disabled, #woxi-sheet-close:disabled { opacity: 0.5; pointer-events: none; }
+.woxi-sheet-locked #woxi-sheet-handle, .woxi-sheet-locked #woxi-sheet-head { pointer-events: none; }
 .woxi-sheet-action-primary { background: var(--woxi-accent); color: var(--woxi-on-accent-strong); }
 .woxi-sheet-action-danger { color: var(--woxi-danger); }
 .woxi-sheet-sep { height: 1px; background: var(--woxi-border); margin: 8px 6px; }

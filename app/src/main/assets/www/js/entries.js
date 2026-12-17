@@ -4,11 +4,11 @@
 // dependencies point one way (view -> runtime + plot/render helpers).
 
 import { currentEvaluation, isCurrentEvaluation } from "./evaluation-generation.js";
-import { newCellId } from "./notebook-model.js";
-import { displayTitle } from "./notebook-name.js";
+import { displayTitle, newCellId } from "./notebook-model.js";
 import * as WoxiPlot from "./plot-interact.js";
+import * as WoxiPlot3d from "./plot3d.js";
 import * as WoxiRender from "./render-output.js";
-import { el, els, nativeCall, runtime, state, toast } from "./runtime.js";
+import { el, els, nativeSend, runtime, state, toast } from "./runtime.js";
 import { ensureSession } from "./session.js";
 
 const hooks = {
@@ -155,6 +155,7 @@ export function renderNotebook() {
   // rebuilt plots have attached: a handle is dropped when its last controller goes
   // away, and the rebuilt markup addresses the same handle.
   WoxiRender.stopAudio(els.notebook);
+  WoxiPlot3d.detach(els.notebook);
   const stale = WoxiPlot.detach(els.notebook);
   els.notebook.innerHTML = "";
   for (let i = 0; i < state.entries.length; i++) {
@@ -178,14 +179,12 @@ export function renderNotebook() {
     if (entry.dom) hooks.attachPlots(entry, null, seeds[p]);
   }
   WoxiPlot.release(stale, els.notebook);
-  // A rebuilt output is fresh DOM. Fit its static graphics now. A plot's scene is left
-  // alone by fitGraphics, and the font pass in boot runs again after the faces load.
-  for (let f = 0; f < state.entries.length; f += 1) {
-    const entry = state.entries[f];
-    if (entry.dom) WoxiRender.fitGraphics(entry.dom.output);
+  // Skip DOM measurements while the shell is hidden (e.g. under the splash screen).
+  // Boot runs fitGraphics and autoGrowAll once #woxi-app is visible and fonts are ready.
+  if (els.notebook.getClientRects && els.notebook.getClientRects().length > 0) {
+    WoxiRender.fitGraphics(els.notebook);
+    autoGrowAll();
   }
-  // Rebuilt textareas start at one line. Grow them to fit their content again.
-  autoGrowAll();
 }
 
 function buildEntry(entry) {
@@ -286,16 +285,39 @@ function buildEntry(entry) {
 }
 
 export function autoGrowAll() {
+  // Batch the writes and reads over all entries: collapsing and measuring one textarea at a
+  // time forces a layout per entry, which makes a large restored notebook crawl.
+  const inputs = [];
   for (let i = 0; i < state.entries.length; i++) {
     const entry = state.entries[i];
-    if (entry.dom) autoGrow(entry.dom.input);
+    if (!entry.dom) continue;
+    entry.dom.input.style.height = "0px";
+    inputs.push(entry.dom.input);
+  }
+  if (!inputs.length) return;
+  const maxHeight = Math.round(window.innerHeight * MAX_INPUT_HEIGHT_RATIO);
+  const heights = [];
+  for (let i = 0; i < inputs.length; i++) heights.push(inputs[i].scrollHeight);
+  for (let i = 0; i < inputs.length; i++) {
+    const input = inputs[i];
+    const contentHeight = heights[i];
+    // While the app shell is hidden (e.g. under the splash screen), scrollHeight is 0.
+    // Leave height unset instead of pinning the field to its 2px border.
+    if (contentHeight === 0) {
+      input.style.height = "";
+      input.style.overflowY = "hidden";
+      continue;
+    }
+    const height = Math.min(contentHeight + TEXTAREA_BORDER, maxHeight);
+    input.style.height = height + "px";
+    input.style.overflowY = contentHeight + TEXTAREA_BORDER > maxHeight ? "auto" : "hidden";
   }
 }
 
-export function updateTitle() {
-  const dirty = runtime.isDirty ? runtime.isDirty() : false;
-  els.title.textContent = displayTitle(state.fileName);
-  els.title.classList.toggle("woxi-dirty", dirty);
+export function updateTitle(dirty) {
+  const title = displayTitle(state.fileName);
+  if (els.title.textContent !== title) els.title.textContent = title;
+  els.title.classList.toggle("woxi-dirty", !!dirty);
 }
 
 export function showBusy(entry, busy) {
@@ -378,7 +400,9 @@ function wireManipulateBlock(block, entry) {
       WoxiRender.fitGraphics(view);
       if (entry && Number.isInteger(itemIndex)) {
         syncControlState();
-        entry.widgets[itemIndex] = { values: current, view: parsed };
+        const nextWidgets = Array.isArray(entry.widgets) ? entry.widgets.slice() : [];
+        nextWidgets[itemIndex] = { values: current, view: parsed };
+        entry.widgets = nextWidgets;
         entry.output = WoxiPlot.markupOf(entry.dom.output);
         hooks.onManipulate(entry);
       }
@@ -424,7 +448,7 @@ export function focusInput(entry) {
   const input = entry.dom.input;
   const hadWindowFocus = document.hasFocus();
   if (document.activeElement !== input) input.focus({ preventScroll: true });
-  if (!hadWindowFocus) nativeCall("focusWebView");
+  if (!hadWindowFocus) nativeSend("focusWebView");
 }
 
 // A textarea scrolls to the caret when the user types into it and when it is focused, but

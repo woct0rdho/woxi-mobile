@@ -3,7 +3,7 @@
 // on screen because typeset SVGs carry their colors.
 
 import { evaluateAll } from "./evaluation.js";
-import { log, nativeCall, state } from "./runtime.js";
+import { log, nativeSend, state } from "./runtime.js";
 
 const DARK_QUERY = window.matchMedia("(prefers-color-scheme: dark)");
 const SETTINGS_KEY = "woxi.settings";
@@ -46,7 +46,7 @@ export function setTheme(mode) {
   const previous = window.document.documentElement.getAttribute("data-theme");
   const changed = previous !== null && previous !== resolved;
   window.document.documentElement.setAttribute("data-theme", resolved);
-  nativeCall("setTheme", resolved);
+  nativeSend("setTheme", { theme: resolved });
   persistSettings();
   if (
     changed &&

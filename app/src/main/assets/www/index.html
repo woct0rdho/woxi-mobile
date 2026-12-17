@@ -4,22 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Woxi Mobile</title>
-<script>
-  // Resolve the stored theme before the first paint, so the notebook does not flash
-  // the wrong background. app.js re-applies it once the UI is up.
-  (function () {
-    let mode = 'system', dark = true;
-    try {
-      const saved = JSON.parse(localStorage.getItem('woxi.settings') || 'null');
-      if (saved && saved.theme) mode = saved.theme;
-    } catch (err) {
-      // first run
-    }
-    if (mode === 'light') dark = false;
-    else if (mode !== 'dark') dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-  })();
-</script>
+<script src="js/theme-init.js"></script>
 <link rel="stylesheet" href="css/app.css">
 </head>
 

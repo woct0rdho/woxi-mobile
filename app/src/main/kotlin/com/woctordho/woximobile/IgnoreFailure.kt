@@ -1,5 +1,3 @@
-package com.woctordho.woximobile
-
 // Runs a best-effort platform call and drops its exception: a failure here means the
 // window, WebView or IME service is already in a lower-level bad state (the activity is
 // going away, the renderer is dead, the IME is not running), so there is no app-level
@@ -13,6 +11,9 @@ package com.woctordho.woximobile
 // `Result` of a `runCatching` used as a statement. It catches `Exception` rather than
 // `Throwable`: an `Error` (out of memory, stack overflow) is not a platform call failing
 // harmlessly and must not be hidden.
+
+package com.woctordho.woximobile
+
 internal inline fun ignoreFailure(block: () -> Unit) {
     try {
         block()

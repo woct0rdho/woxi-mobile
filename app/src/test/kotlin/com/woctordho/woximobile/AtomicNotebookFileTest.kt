@@ -113,6 +113,23 @@ class AtomicNotebookFileTest {
     }
 
     @Test
+    fun writeReportsFailureCauseAndCleanupAllTempsSweepsOrphans() {
+        val destination = File(folder.root, "dir.ipynb")
+        assertTrue(destination.mkdirs())
+        val errors = mutableListOf<Exception>()
+        assertFalse(AtomicNotebookFile.write(destination, "x".toByteArray(), onError = { errors.add(it) }))
+        assertEquals(1, errors.size)
+
+        val orphan = File(folder.root, "stale.ipynb" + AtomicNotebookFile.TEMP_SUFFIX)
+        orphan.writeText("partial")
+        val kept = File(folder.root, "kept.ipynb")
+        kept.writeText("ok")
+        AtomicNotebookFile.cleanupAllTemps(folder.root)
+        assertFalse(orphan.exists())
+        assertTrue(kept.isFile)
+    }
+
+    @Test
     fun deleteRefusesADirectory() {
         val destination = File(folder.root, "directory.ipynb")
         assertTrue(destination.mkdirs())

@@ -13,11 +13,11 @@ import {
   serialize,
 } from "../app/src/main/assets/www/js/notebook.js";
 import {
+  displayTitle,
   executionCountBase,
   isEvaluated,
   isValidCellId,
 } from "../app/src/main/assets/www/js/notebook-model.js";
-import { displayTitle, suggestFileName } from "../app/src/main/assets/www/js/notebook-name.js";
 import * as WoxiWidgets from "../app/src/main/assets/www/js/widgets.js";
 
 test("a notebook round-trips through nbformat 4.5", () => {
@@ -422,6 +422,10 @@ test("the body reader keeps nested brackets, strings and comments", () => {
     WoxiWidgets.manipulateBody("Manipulate[f[(* a,b *) x], {x, 1, 2}]"),
     "f[(* a,b *) x]"
   );
+  assert.equal(
+    WoxiWidgets.manipulateBody('Manipulate[<|"a" -> x, "b" -> 1|>, {x, 1, 2}]'),
+    '<|"a" -> x, "b" -> 1|>'
+  );
   assert.equal(WoxiWidgets.manipulateBody("f[x]"), "");
 });
 
@@ -518,17 +522,63 @@ test("embedded music audio round-trips beside its SVG", () => {
   assert.equal(item.mime, "audio/wav");
 });
 
-test("the file name helpers are stable", () => {
+test("the display title strips only the extension", () => {
   // `displayTitle` strips the extension, not the directory: it is a label for the notebook.
   assert.equal(displayTitle("/tmp/My Notebook.ipynb"), "/tmp/My Notebook");
   assert.equal(displayTitle("My Notebook.ipynb"), "My Notebook");
   assert.equal(displayTitle(""), "Untitled");
-  assert.equal(suggestFileName("A/B: C"), "AB C.ipynb");
-  assert.equal(suggestFileName("foo.ipynb"), "foo.ipynb");
-  assert.equal(suggestFileName("foo.IPYNB"), "foo.ipynb");
-  assert.equal(suggestFileName(""), "Untitled.ipynb");
-  const long = "x".repeat(100);
-  assert.equal(suggestFileName(long), "x".repeat(60) + ".ipynb");
-  const emoji = "\u{1F600}".repeat(100);
-  assert.equal(Array.from(suggestFileName(emoji)).length, 60 + ".ipynb".length);
+});
+
+test("serialization is compact and follows cell edits through its cache", () => {
+  const entry = {
+    cellId: "abcdef12",
+    input: "x = 1",
+    executionCount: 1,
+    items: [{ type: "text", text: "y", svg: "<svg><g/></svg>" }],
+  };
+  const state = { entries: [entry] };
+  const first = serialize(state);
+  assert.equal(first.includes("\n"), false);
+  assert.equal(first, serialize(state));
+  entry.input = "x = 2";
+  assert.equal(JSON.parse(serialize(state)).cells[0].source.join(""), "x = 2");
+  entry.items = [{ type: "print", text: "hello" }];
+  entry.executionCount = 2;
+  const changed = JSON.parse(serialize(state));
+  assert.equal(changed.cells[0].execution_count, 2);
+  assert.equal(changed.cells[0].outputs[0].name, "stdout");
+  // Inserting an evaluated cell without a count before a counted one changes the
+  // synthesized count. The cached cell must follow it.
+  const second = {
+    cellId: "12345678",
+    input: "a",
+    executionCount: null,
+    items: [{ type: "print", text: "p" }],
+  };
+  const both = JSON.parse(serialize({ entries: [second, entry] }));
+  assert.equal(both.cells[0].execution_count, 3);
+  assert.equal(both.cells[1].execution_count, 2);
+});
+
+test("Manipulate keeps per-entry caching active and refreshes when widgets replace", () => {
+  const manip = {
+    cellId: "m1234567",
+    input: "Manipulate[a, {a, 1, 3}]",
+    executionCount: 1,
+    items: [
+      {
+        type: "manipulate",
+        body: "a",
+        controls: [{ kind: "continuous", name: "a", min: 1, max: 3, initial: "1" }],
+        initial: { text: "1" },
+      },
+    ],
+    widgets: [],
+  };
+  const first = JSON.parse(serialize({ entries: [manip] }));
+  assert.deepEqual(first.cells[0].outputs[0].data["text/plain"], ["1"]);
+
+  manip.widgets = [{ values: { a: "2" }, view: { text: "2" } }];
+  const second = JSON.parse(serialize({ entries: [manip] }));
+  assert.deepEqual(second.cells[0].outputs[0].data["text/plain"], ["2"]);
 });

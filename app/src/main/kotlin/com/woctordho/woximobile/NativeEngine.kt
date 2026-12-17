@@ -1,12 +1,3 @@
-package com.woctordho.woximobile
-
-import android.util.Log
-import org.json.JSONObject
-import java.util.concurrent.PriorityBlockingQueue
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
-
 // Owner of the Wolfram Language interpreter (`libwoxi_jni.so`).
 //
 // The interpreter is not thread safe and keeps its session state between calls, so
@@ -19,6 +10,16 @@ import kotlin.concurrent.thread
 // work (evaluation, Manipulate, reset), and only then background re-sampling. Nothing
 // queued is ever dropped: a request whose callback never runs would leave its caller
 // waiting forever, so a stale re-sample runs in its turn instead.
+
+package com.woctordho.woximobile
+
+import android.util.Log
+import org.json.JSONObject
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
 object NativeEngine {
     private const val TAG = "Woxi"
 

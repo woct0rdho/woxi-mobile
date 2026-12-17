@@ -53,7 +53,7 @@ The clipboard keys read and write the Android clipboard, the same one the hardwa
 | Evaluate notebook | JupyterLab Run > Run All / Mathematica Evaluation > Evaluate Notebook: notebook-wide, slow, done once |
 | Format notebook | the notebook-wide counterpart of the bar's Format |
 | Go to definition | navigation, used occasionally. The About card also has a tappable "defined in entry N" |
-| Duplicate entry, Clear entry | they create or wipe a whole cell (JupyterLab has both in Edit, not the toolbar) |
+| Duplicate entry, Clear entry, Clear notebook | they create or wipe a whole cell or the notebook (JupyterLab has Create/Delete cells in Edit, not the toolbar). Clear notebook is red like the Delete key and keeps the file name |
 
 Every page uses an equal-width grid, so the context page's chip rows divide its row equally among 4, 5 or 6 buttons and its signature row is Eval, the signature (4 columns, or 3 beside a warning) and Back. Four keys is still why Undo/Redo/Insert/Delete is the cell page: a fifth key would land in a second row that is clipped.
 

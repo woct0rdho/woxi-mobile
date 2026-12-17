@@ -2,88 +2,77 @@
 
 ## File model
 
-Each notebook is a real `.ipynb` file in app-private storage, `filesDir/notebooks/`. The default notebook is `Untitled.ipynb`. `New notebook` creates `Untitled 2.ipynb`, and the `Notebooks...` sheet lists the files in that directory. The file name is the notebook title. File names are truncated by UTF-8 bytes with room for `.ipynb` and the checked writer's `.new` temp suffix, so imported emoji/CJK titles remain writable. The Storage Access Framework is the import/export boundary: `Import notebook...` copies a file into the workspace and `Export notebook...` writes a copy through the system picker. Android app-private storage needs no permission and is included in Auto Backup subject to the 25 MB quota.
+Each notebook is a real `.ipynb` file in app-private storage, `filesDir/notebooks/`. The default notebook is `Untitled.ipynb`. `New notebook` reserves the next free name (`Untitled 2.ipynb`, ...), and the `Notebooks...` sheet lists the files in that directory (along with any failed snapshot that has not reached disk yet). An untouched new notebook is not written: a single reserved name stays in memory until its first edit or rename, and switching away from it (or starting a new page) releases the reservation. `Clear notebook` empties the current notebook in place, keeping its file name, and saves through normal autosave.
 
-Auto Backup includes the `notebooks` directory and the `woxi-files.xml` SharedPreferences file. The theme setting (`woxi.settings`) lives in WebView localStorage, which is not in those backup rules. It is device-local rather than notebook content.
+The file name is the notebook title. `NotebookNames.canonical` is the single rule shared by the rename form, imports and lookups: ASCII control characters (`\u0000–\u001F`, `\u007F`) and illegal file-name characters are removed, a trailing `.ipynb` in any case is normalized, and the stem is truncated by UTF-8 bytes with room for `.ipynb` and `.new` so emoji/CJK titles stay within the 255-byte limit.
 
-In the Notebooks sheet, the row opens the notebook. The trailing `⋮` opens Rename and Delete. Rename presents a focused name field and keeps the current name if canceled. It never overwrites an existing file: a collision is rejected and the list is shown again. Deleting asks for confirmation and removes the file. Deleting the current notebook opens the newest remaining one, or creates a fresh `Untitled` when none is left. A file name change updates the top-bar title and the last-opened preference.
+The Storage Access Framework is the import/export boundary (implemented in `SafTransfer.kt`):
+- `Import notebook...` streams the picked document (capped at 50 MB) into a staging file under `cacheDir/pending-imports/`, then hands its `id` and display name to the page so it can be fetched via `/imports/<id>` and validated before allocating a workspace name. The staging file is deleted on close (and stale staging files are swept on page start).
+- `Export notebook...` flushes pending edits, then streams directly from `filesDir/notebooks/<name>` (or a tiny fallback payload for an untouched blank notebook) into the chosen SAF `OutputStream`. Export errors are reported separately from cancellation.
+- Pending SAF picker state is saved in `MainActivity.onSaveInstanceState`, and results that finish before a recreated page connects are delivered in the `beginPage` reply.
 
-Writes use a checked replacement writer on one actor thread: a complete `.new` temp file is synced, then renamed over the base and verified. A successful write leaves one complete base file and no temporary file. A failed write keeps the previous base and removes the temporary file. The production writer always uses the atomic rename. The JVM tests inject a Windows-safe move so they do not need a delete-then-retry fallback. The checked result is what drives the web layer's dirty state. There is at most one latest snapshot per filename. Switching notebooks cannot drop the previous notebook's last edit.
+Android app-private storage needs no permission and is included in Auto Backup (`notebooks` and `woxi-files.xml` SharedPreferences) subject to the 25 MB quota. The theme setting (`woxi.settings`) lives in WebView `localStorage` and is excluded from backup.
 
-A page token gates file mutations, and engine/plot/query requests and results carry the same token. Queued engine/plot/query work for a replaced page is discarded before it runs, while autosave snapshots already accepted by the writer continue to disk. The native writer orders snapshots by arrival so a reloaded page's lower revision counter cannot be overwritten by an older page. `nextNotebookName` reserves a name until its first write succeeds or the notebook is deleted. Rename targets are checked against the same reservation set. Rename and delete pause autosave for that filename, and rename carries the latest serialized snapshot before changing the filename.
+In the Notebooks sheet, tapping a row opens the notebook. `⋮` opens Rename and Delete. Both dialogs stay modal (buttons disabled, sheet dismiss locked) while the local file operation runs. Rename never overwrites an existing or reserved name. Deleting asks for confirmation. Deleting the current notebook opens the newest remaining one (unless superseded by another open), or creates a fresh `Untitled` when none is left.
 
-`Activity.onStop` is a best-effort flush because `WebView.evaluateJavascript()` is asynchronous. A `pagehide` listener flushes the web debounce before a normal reload. A renderer crash cannot run that listener, so it remains a process-failure boundary. A failed write keeps the previous file and its snapshot is retried on the next autosave or flush. Opening an existing notebook does not rewrite its base file: it reads the latest pending snapshot when one exists, and discards an uncommitted `.new` temp. A snapshot found during restore is written once under the new page's token so the new page owns its retry. Reading a notebook returns its filename.
+## Bridge, writer and durability
 
-## Invariants
+The WebView and Kotlin communicate over a single origin-pinned `WebViewCompat.addWebMessageListener` channel (`window.WoxiBridge`) scoped to `https://woxi.local`. Messages use a short (<100 B) one-line JSON header parsed inline on the UI thread, optionally followed by `\n` and an unescaped raw string payload (for autosave/rename snapshots and engine/plot/query replies), avoiding double-escaping and `evaluateJavascript` compilation. UI/clipboard calls run inline, engine/plot/query calls forward directly to `NativeEngine`, and file operations (including UTF-8 encoding of snapshot payloads) run on a single `woxi-files` background executor in FIFO order. Each `JavaScriptReplyProxy` is bound to its `Document`, and a `PAGE_TOKEN` sent in `beginPage` lets `NativeBridge`, `NotebookFiles` and `NativeEngine` reject stale queued work after a reload.
 
-- A name returned by `nextNotebookName` is reserved until its first write exists, the notebook is deleted, or the page is replaced. A pending, writing, failed or reserved name cannot be handed out for another notebook or used as a rename target. Reservations without a file or snapshot are dropped when a new page starts.
-- The native writer owns snapshot ordering. A newer arrival, not a page-local revision number, supersedes an older snapshot for the same filename. A page token rejects file mutations and engine/plot/query work from a previous WebView page. The file picker results also carry the page token, so a stale import cannot replace a notebook in a replacement page.
-- Notebook state is confined to the NotebookFiles actor thread. Autosave, queries, rename and delete are serialized there. There is no shared state lock or file lock. Synchronous JS queries wait for the actor for the small metadata/file reads they need.
-- A filename has at most one live snapshot. Pending and failed snapshots are kept per file, not globally, so changing the visible notebook does not discard another file's last edit.
-- Opening an existing notebook does not write its disk copy. Reading returns the latest queued snapshot when the disk copy is older, and replay/restore names the file through `setCurrentNotebook`. Only a snapshot that has not reached disk is adopted once under the new page's token.
-- Rename and delete are serialized with autosave on the same writer. Autosave is paused for the filename during the operation, and rename writes the latest serialized snapshot before the atomic filename change. A queued write cannot recreate a deleted path or write into a newly allocated name. Temp files are removed on rename and delete.
-- Filenames are truncated by UTF-8 bytes, leaving room for `.ipynb` and the checked writer's `.new` temp suffix.
-- An entry is evaluated exactly when it has an integer `execution_count` or at least one persisted output item. There is no separate evaluated flag that can disagree with the file.
-- A restored session is replayed once for the current notebook generation. Counted entries replay in count order. Evaluated entries without a count replay after them in notebook order instead of being skipped. A replay for a replaced notebook can never mark the replacement restored.
-- Replacing a notebook also invalidates in-flight evaluations. An old evaluate-all loop stops before submitting more code, and its completion does not clear the new notebook's evaluating state. Deleting or clearing an entry invalidates that entry's in-flight result, so a detached entry cannot write output or advance the execution count.
-- `Activity.onStop` does not promise a save: it flushes what native already holds and asks the web layer to flush its debounce. The boundary for a completed write is the autosave callback. It is a process-failure boundary, not a promise about sudden power loss.
+Notebook reads stream directly from `NotebookFiles` via `shouldInterceptRequest` (`GET /notebooks/<name>`), returning `X-Woxi-Name` and `X-Woxi-Pending` headers with `Cache-Control: no-store`. `openStoredNotebook` awaits `flushAutosave()` before fetching so ordering does not depend on `postMessage` racing `fetch`. All metadata operations (`listNotebooks`, `nextNotebookName`, `canonicalNotebookName`, `beginPage`) are asynchronous RPCs so the renderer thread never blocks on disk I/O.
 
-## Unchanged: read broadly, write narrowly
+`NotebookFiles` is a plain synchronous class guarded by a single `@Synchronized` monitor lock (no nested actor thread):
+- `autosave.js` is single-flight for debounced saves (`inFlight`), so overlapping edits while a write is running wait until it returns instead of piling up on the writer. Explicit `flush()` (e.g. `onPause`, `pagehide`, notebook switch, export) sends a newer revision immediately onto `woxi-files` without waiting on a round-trip, while skipping an already-submitted revision so `onPause` + `onStop` never duplicate a write.
+- `AtomicNotebookFile` writes `<name>.new`, calls `fd.sync()`, atomically renames over the base file, cleans up `.new` on failure, and reports the underlying exception to logcat. On first access, `NotebookFiles` creates the directory and sweeps any orphaned `*.new` files.
+- Failed writes stay in `failedWrites` (keyed by filename) so switching notebooks does not lose another file's last edit, and remain visible in `list()` / `lastNotebook()` / `openContent()` (marked `pending = true`) until replaced or committed by `flush()`.
+- `autosave.js` debounces edits at 800 ms with a 5 s per-attempt max defer, and notifies once per failing episode without automatic timer retries.
 
-The writer emits nbformat 4.5 with standard fields only:
-- code cells with a stable 8-hex `id`
-- `source`, `execution_count` and standard `execute_result`/`stream` outputs
+Lifecycle boundaries:
+- `Activity.onPause` asks the page to flush over `WoxiBridge` while the WebView is still active. `pagehide` and `visibilitychange` (`hidden`) flush directly from the renderer.
+- `Activity.onStop` sends a best-effort flush, pauses the WebView, and performs a bounded `flushAndWait` (1 s) on `woxi-files` so already-handed-off snapshots hit disk before returning.
+- `Activity.onDestroy` drains briefly, shuts down the `woxi-files` and `woxi-saf` executors, and destroys the WebView.
+- A renderer crash or sudden process kill before `autosave` is posted to `WoxiBridge` still loses the last debounce window.
+
+The notebook DOM renders synchronously on open, skipping hidden-shell `fitGraphics`/`autoGrowAll` passes until `#woxi-app` is visible and fonts are ready. Serialization is compact JSON with a `WeakMap` per-entry cache keyed on source, items, immutable widget array reference, count, and stable `cellId` (repaired in a `WeakMap` without mutating entries, including notebooks containing `Manipulate` panels).
+
+## Format: read broadly, write narrowly
+
+The writer emits nbformat 4.5 with:
+- code cells with a stable 8-hex `id` (repaired without mutating the entry when missing or duplicated)
+- `source`, `execution_count` and `execute_result`/`stream` outputs
 - top-level `metadata.kernelspec` and `metadata.language_info`
-- standard `metadata.widgets` only when a cell has a supported `Manipulate` panel
+- standard `metadata.widgets` when a cell has a supported `Manipulate` panel
+- `application/vnd.woxi.plot3d` for interactive 3D plot scenes (the single Woxi-specific MIME type)
 
-It does not write `metadata.title`, a Woxi-specific metadata object or a custom MIME type. The reader also accepts foreign text/SVG/stream outputs and a standard ipywidgets model graph. It ignores `text/html` and never executes notebook JavaScript. SVG is stripped of scripts, event handlers and comparable active content before it reaches the DOM. Non-code cells are not preserved by the writer. Opening a notebook that contains them reports how many were skipped.
-
-A cell that was evaluated but produced no output keeps its `execution_count`. An unevaluated cell keeps `null`. Stable cell ids also keep widget model ids stable across saves. Blank code cells and trailing source whitespace are preserved: the file is a document, not a collection of non-empty editing placeholders.
-
-## Restore
-
-Boot reads the last notebook, or the newest app-private notebook if the preference is missing, and renders its saved outputs. It does not evaluate. If the file is only available as a queued snapshot, the page adopts that snapshot once so the current page owns its retry. The interpreter session is empty. `session.js` rebuilds it on demand, before the first evaluation or Manipulate interaction, by replaying evaluated entries in execution-count order with rendering suppressed. A restored plot is a saved picture and a restored panel is interactive through the app's own renderer. A re-evaluation recreates the live engine output.
-
-The current session's execution count is derived from the entries: the persisted maximum of integer counts plus the number of evaluated entries without a count. That includes the fallback counts the writer will synthesize, so a later evaluation cannot duplicate one. There is no separate mutable counter to drift from the entries. A file with outputs but a null count is still replayed. Its position after counted entries is the only order the format gives us.
-
-## Outputs
+It does not write `metadata.title` or a Woxi-specific metadata object. The reader accepts foreign text/SVG/stream outputs and standard ipywidgets model graphs, ignores `text/html`, and skips non-code cells (reporting how many were skipped). SVG markup is parsed strictly as XML via `DOMParser` (`image/svg+xml`) and scrubbed against an element/attribute allowlist (allowing only local `#id` fragments and raster `data:image/*` URIs on `<image>`, failing closed if `DOMParser` is unavailable). All asset responses also carry a strict Content-Security-Policy (`script-src 'self'`, `object-src 'none'`).
 
 | Engine item | Persisted as |
 |---|---|
 | typeset text | `execute_result`: `text/plain`, `image/svg+xml` |
-| graphics / plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
-| sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, empty `text/plain` (the label when present) |
+| graphics / 2D plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
+| 3D plot | `execute_result`: `application/vnd.woxi.plot3d` |
+| sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, `text/plain` label (or empty) |
 | `MusicScore` / graphics with embedded audio | `execute_result`: `image/svg+xml` plus `audio/<mime>`, empty `text/plain` |
-| `Manipulate` | standard widget-view MIME plus `metadata.widgets`. SVG/text fallback |
+| `Manipulate` | standard widget-view MIME plus `metadata.widgets`, SVG/text fallback |
 | `Print` | stdout `stream` |
 | warning | stderr `stream` |
-| error | stderr `stream` with `Error:` |
+| error | stderr `stream` with `Error: ` prefix |
 | evaluated, no output | `outputs: []` with a count |
 
-`entry.output` HTML, the evaluated source snapshot, canvases, fitted bounds, scroll/caret, plot samples, plot camera and engine handles are session state, not notebook content. The file stores the current source and outputs. It cannot recover a source edit that was not evaluated before the file was saved. On restore, a cell whose source was edited after its last evaluation is therefore replayed from the current source, not the source that produced the visible output. This is the same provenance limit the standard notebook format imposes. A restored plot is intentionally still until re-evaluated.
+## Restore and session replay
+
+Boot creates `WoxiClient` before calling `beginPage()` (so even a fresh fallback notebook after a renderer reload resets the singleton `NativeEngine`). If `beginPage()` carries a staged SAF import from a recreated activity, it is imported first. Otherwise the last-opened notebook (or newest saved/failed notebook) is fetched and rendered without evaluating. Corrupt files are left untouched, toasted with `Could not open <title>`, and skipped in favor of a fresh in-memory `Untitled`. Pending snapshots loaded on restore/open are written once under the new page's token.
+
+`session.js` rebuilds the interpreter session lazily on the first evaluation or `Manipulate` interaction by replaying evaluated entries in execution-count order (with null-count evaluated entries appended in notebook order). An entry is evaluated iff it has an integer `executionCount` or at least one output item. There is no separate flag or mutable counter to drift.
 
 ## Manipulate panels
 
-A `Manipulate` panel is written as standard ipywidgets state version 2.0:
-- `VBoxModel` root with an `HTMLModel` (SVG) or `LabelModel` (text) view and standard controls
-- `FloatSliderModel`, `IntSliderModel`, `DropdownModel` or `CheckboxModel`
-- model/view modules `@jupyter-widgets/controls`, model version `2.0.0`, no custom module
-- `application/vnd.jupyter.widget-view+json` in the output. The ordinary SVG/text output is the fallback
-
-Jupyter with ipywidgets renders the saved panel and its values. Stock Jupyter does not recompute the Woxi body because the Woxi kernel does not implement the ipywidgets comm protocol. Our app does. Full live Jupyter support would require kernel-side widget comms, not a different file format. The panel values are updated in the widget state when a control settles, and that update is autosaved.
-
-The Woxi body is not duplicated in metadata: `Manipulate[body, ...]` is read from the cell source by `widgets.manipulateBody`. If that fails, or the control graph contains a model this app does not implement, the cell keeps its ordinary SVG/text and no widget state.
+`Manipulate` panels are stored as standard ipywidgets 2.0 state (`VBoxModel`, `HTMLModel`/`LabelModel`, `FloatSliderModel`, `IntSliderModel`, `DropdownModel`, `CheckboxModel` under `@jupyter-widgets/controls` 2.0.0) plus `application/vnd.jupyter.widget-view+json`. The Woxi body is extracted from the cell source via the shared structural walker (`assist-scan.js`'s `walkStructure`, handling nested brackets, `<|...|>` associations, strings and nested comments).
 
 ## Triggers
 
-- Input edits: trailing 800 ms, with a 5 s maximum defer.
-- Evaluation, structure changes, clear/duplicate/undo/redo: same debounce. Only completed results are written.
-- `Activity.onStop`: best-effort web flush plus the native writer queue. A `pagehide` flush covers normal reloads. `onPause` is not treated as a save point.
-- Before import, export, new or stored-file open: flush first. Rename does not use the debounced flush: the current notebook is serialized before the native operation and the writer saves that snapshot before the filename change. For a non-current notebook, its pending snapshot is used when present. Delete discards pending snapshots for the target.
-- Auto-save failure: keep dirty, retain the failed snapshot, retry. Show a failure toast once.
-- A snapshot loaded from an open or restore operation is written under the new page's token before it is considered durable. A failed write never leaves the document marked clean.
-- Theme changes are a deliberate notebook mutation: typeset SVGs carry their colors, so changing the resolved theme re-evaluates evaluated cells and uses the normal autosave path. This is separate from opening/restoring a file.
-- Settings (theme) are saved in `woxi.settings` by the theme module when the setting changes. They are not notebook content.
-- Opening or installing a notebook updates the last-opened preference. Rename/delete update it for the visible file. A background autosave for another file cannot overwrite it.
-
-Auto Backup runs opportunistically, not on every save. It is not a substitute for exporting a file the user owns.
+- Input edits, evaluation results, structure changes, clear entry/notebook, duplicate, undo/redo, `Manipulate` updates: trailing 800 ms debounce, 5 s max defer per attempt.
+- `Activity.onPause`, `pagehide`, `visibilitychange` (`hidden`): immediate flush handoff. `Activity.onStop`: flush, pause WebView, bounded drain.
+- Before import, export, new or stored-file open: flush first (export awaits completion so the file on disk is current before streaming).
+- Rename/delete: modal sheet locks until the RPC resolves. Current-notebook rename carries the serialized snapshot directly and restarts autosave if a failed rename leaves unsaved edits.
+- Theme changes: saved in `woxi.settings`. Changing the resolved theme re-evaluates evaluated cells and uses normal autosave.

@@ -1,5 +1,6 @@
 //! Manipulate: reading a control spec and re-rendering the body with new slider values.
 
+use crate::assist::status::{walk_structure, Delimiter};
 use crate::json::json_escape;
 use crate::plot::{capture_statement, repair_svg_contour};
 
@@ -14,48 +15,21 @@ pub(crate) struct Control {
     initial: String,
 }
 
-/// Splits `s` on top-level commas (ignoring commas inside (), [], {}).
+/// Splits `s` on top-level commas, reusing the shared structural scanner (ignores
+/// commas inside `()`, `[]`, `{}`, `<|...|>`, strings, and nested `(* ... *)` comments).
 pub(crate) fn split_top_level(s: &str) -> Vec<String> {
     let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for ch in s.chars() {
-        if in_string {
-            current.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
+    let mut start = 0;
+    walk_structure(s, |kind, index, depth| {
+        if kind == Delimiter::Comma && depth == 0 {
+            parts.push(s[start..index].trim().to_string());
+            start = index + 1;
         }
-        match ch {
-            '"' => {
-                in_string = true;
-                current.push(ch);
-            }
-            '(' | '[' | '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                parts.push(current.trim().to_string());
-                current = String::new();
-            }
-            _ => current.push(ch),
-        }
-    }
-    let tail = current.trim().to_string();
+        false
+    });
+    let tail = s[start..].trim();
     if !tail.is_empty() {
-        parts.push(tail);
+        parts.push(tail.to_string());
     }
     parts
 }
@@ -314,4 +288,42 @@ pub(crate) fn parse_bindings(json: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_manipulate, split_top_level};
+
+    #[test]
+    fn split_top_level_keeps_associations_strings_and_nested_comments() {
+        assert_eq!(
+            split_top_level(r#"<|"a" -> x, "b" -> 1|>, {x, 1, 3}"#),
+            vec![r#"<|"a" -> x, "b" -> 1|>"#, "{x, 1, 3}"]
+        );
+        assert_eq!(
+            split_top_level(r#"f[(* a, (* b, c *) *) x], "p, q", {x, 1, 2}"#),
+            vec!["f[(* a, (* b, c *) *) x]", r#""p, q""#, "{x, 1, 2}"]
+        );
+        assert_eq!(
+            split_top_level(r#"<|"α" -> x, "β" -> 2|>, {x, 0, 1}"#),
+            vec![r#"<|"α" -> x, "β" -> 2|>"#, "{x, 0, 1}"]
+        );
+    }
+
+    #[test]
+    fn parse_manipulate_accepts_association_body_and_values() {
+        let (body, controls) =
+            parse_manipulate(r#"Manipulate[<|"a" -> x, "b" -> 1|>, {x, 1, 3}]"#).unwrap();
+        assert_eq!(body, r#"<|"a" -> x, "b" -> 1|>"#);
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].name, "x");
+
+        let (_, discrete) =
+            parse_manipulate(r#"Manipulate[x, {x, {<|"k" -> 1, "v" -> 2|>, <|"k" -> 3|>}}]"#)
+                .unwrap();
+        assert_eq!(
+            discrete[0].values,
+            vec![r#"<|"k" -> 1, "v" -> 2|>"#, r#"<|"k" -> 3|>"#]
+        );
+    }
 }

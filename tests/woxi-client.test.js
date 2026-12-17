@@ -1,52 +1,72 @@
-// Native request routing: a result belongs to the page that submitted it, even when a
-// recreated WebView reuses request ids.
+// Native RPC routing over `window.WoxiBridge` (WebMessageListener): requests carry an id
+// and page token, and engine/plot/query replies arrive as unescaped raw payloads.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-let invoked = null;
+const posted = [];
+const listeners = [];
 globalThis.window = {
-  WoxiNativeCallbacks: {},
-  WoxiNative: {
-    engineRequest(...args) {
-      invoked = args;
+  addEventListener() {},
+  WoxiBridge: {
+    postMessage(msg) {
+      posted.push(msg);
     },
-    plotRequest(...args) {
-      invoked = args;
-    },
-    queryRequest(...args) {
-      invoked = args;
+    addEventListener(type, fn) {
+      if (type === "message") listeners.push(fn);
     },
   },
 };
 
+function emit(data) {
+  for (const fn of listeners) fn({ data });
+}
+
+const { onNativeEvent, PAGE_TOKEN } = await import("../app/src/main/assets/www/js/runtime.js");
 const { WoxiClient } = await import("../app/src/main/assets/www/js/woxi-client.js");
 
-test("a request carries its page token and ignores a stale callback", async () => {
-  const client = new WoxiClient("page-a");
-  const answer = client.request("text", "1 + 1");
+test("engine requests use the bridge RPC channel and raw newline replies", async () => {
+  const client = new WoxiClient();
+  const pending = client.evaluate("1 + 1");
 
-  assert.deepEqual(invoked.slice(0, 3), [1, "text", "1 + 1"]);
-  assert.equal(invoked[5], "page-a");
+  const header = JSON.parse(posted.at(-1));
+  assert.equal(header.op, "engine");
+  assert.equal(header.kind, "text");
+  assert.equal(header.input, "1 + 1");
+  assert.equal(header.t, PAGE_TOKEN);
 
-  globalThis.window.WoxiNativeCallbacks.onEngineResult(1, "stale", "page-b");
-  assert.equal(Object.keys(client.pending).length, 1);
-
-  globalThis.window.WoxiNativeCallbacks.onEngineResult(1, "[]", "page-a");
-  assert.equal(await answer, "[]");
-  assert.equal(Object.keys(client.pending).length, 0);
+  emit(JSON.stringify({ id: header.id, ok: true, raw: true }) + "\n[]");
+  assert.equal(await pending, "[]");
 });
 
-test("plot and query requests use the same page token envelope", async () => {
-  const client = new WoxiClient("page-c");
+test("plot and query requests send raw JSON bodies and decode raw replies", async () => {
+  const client = new WoxiClient();
 
-  const plot = client.plot("plot_view", {});
-  assert.equal(invoked[2], "page-c");
-  globalThis.window.WoxiNativeCallbacks.onEngineResult(invoked[0], "{}", "page-c");
-  assert.deepEqual(await plot, {});
+  const plot = client.plot("plot_view", { id: 1 });
+  const [plotHead, plotBody] = posted.at(-1).split("\n");
+  assert.equal(JSON.parse(plotHead).op, "plot");
+  assert.deepEqual(JSON.parse(plotBody), { msg_type: "plot_view", content: { id: 1 } });
+  emit(JSON.stringify({ id: JSON.parse(plotHead).id, ok: true, raw: true }) + '\n{"ok":1}');
+  assert.deepEqual(await plot, { ok: 1 });
 
   const query = client.query("is_complete_request", {});
-  assert.equal(invoked[2], "page-c");
-  globalThis.window.WoxiNativeCallbacks.onEngineResult(invoked[0], "{}", "page-c");
+  const [queryHead] = posted.at(-1).split("\n");
+  assert.equal(JSON.parse(queryHead).op, "query");
+  emit(JSON.stringify({ id: JSON.parse(queryHead).id, ok: true, raw: true }) + "\n{}");
   assert.deepEqual(await query, {});
+});
+
+test("bridge error replies reject the pending promise and push events dispatch", async () => {
+  const client = new WoxiClient();
+  const failing = client.reset();
+  const header = JSON.parse(posted.at(-1));
+  emit(JSON.stringify({ id: header.id, ok: false, error: "stale page" }));
+  await assert.rejects(failing, /stale page/);
+
+  const received = [];
+  const off = onNativeEvent("flush", (msg) => received.push(msg));
+  emit(JSON.stringify({ event: "flush" }));
+  off();
+  emit(JSON.stringify({ event: "flush" }));
+  assert.equal(received.length, 1);
 });

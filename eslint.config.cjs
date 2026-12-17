@@ -60,10 +60,8 @@ module.exports = [
       },
       globals: {
         ...globals.browser,
-        // Provided by the shell: index.html's pre-paint script sets the theme before
-        // first paint, and NativeBridge publishes `window.WoxiNative`.
-        WoxiNative: "readonly",
-        WoxiNativeCallbacks: "writable",
+        // Provided by the native shell via WebViewCompat.addWebMessageListener.
+        WoxiBridge: "readonly",
       },
     },
     plugins: {

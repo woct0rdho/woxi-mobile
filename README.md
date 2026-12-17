@@ -41,7 +41,8 @@ cd engine
 cargo fmt --check
 cargo clippy --profile fast --all-targets -- -D warnings
 # The tests share the interpreter's global session state, so they run on one thread.
-cargo test --profile fast -- --test-threads=1
+# `--lib` avoids linking the standalone `examples/` binaries (clippy above checks them).
+cargo test --lib --profile fast -- --test-threads=1
 ```
 
 See `.github/workflows/ci.yml` for lints and tests other than Rust.

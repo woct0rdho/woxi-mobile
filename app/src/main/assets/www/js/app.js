@@ -26,32 +26,40 @@ import {
 import { attachPlots, evaluateAll, submitActive } from "./evaluation.js";
 import { canRedo, canUndo, recordEdit, redoEntry, undoEntry } from "./history.js";
 import * as WoxiKeyboard from "./keyboard.js";
-import { displayTitle, suggestFileName } from "./notebook-name.js";
+import { displayTitle } from "./notebook-model.js";
 import {
-  autosaveComplete,
   beginPage,
+  canonicalNotebookName,
+  clearNotebook,
   createDefaultNotebook,
   deleteStoredNotebook,
   exportNotebook,
-  finishNotebookDelete,
-  finishNotebookRename,
+  fetchAndImport,
   flushAutosave,
-  isCurrentPage,
   listNotebooks,
-  loadNotebookFromText,
   newNotebook,
+  openNextOrDefault,
   openNotebook,
   openStoredNotebook,
-  PAGE_TOKEN,
   persist,
   renameStoredNotebook,
   restore,
 } from "./notebook-store.js";
 import { refreshAssist, refreshBarState } from "./refresh.js";
 import * as WoxiRender from "./render-output.js";
-import { el, els, keepFocus, log, nativeCall, runtime, state, toast } from "./runtime.js";
+import {
+  el,
+  els,
+  keepFocus,
+  log,
+  nativeSend,
+  onNativeEvent,
+  runtime,
+  state,
+  toast,
+} from "./runtime.js";
 import { attachSheetDrag } from "./sheet-drag.js";
-import { closeSheet, openSheet, sheetButton } from "./sheets.js";
+import { closeSheet, isSheetLocked, openSheet, setSheetLocked, sheetButton } from "./sheets.js";
 import { loadThemeMode, setTheme } from "./theme.js";
 import {
   liftEntry,
@@ -91,6 +99,7 @@ export function showMenu() {
     body.appendChild(sheetButton("Go to definition", "", goToDefinition));
     body.appendChild(sheetButton("Duplicate entry", "", duplicateActive));
     body.appendChild(sheetButton("Clear entry", "", clearActive));
+    body.appendChild(sheetButton("Clear notebook", "", clearNotebook, { danger: true }));
   });
 }
 
@@ -116,8 +125,12 @@ function fileSummary(file) {
   return parts.join(" \u00b7 ");
 }
 
-export function showNotebooks() {
-  const files = listNotebooks();
+let notebooksSheetSeq = 0;
+
+export async function showNotebooks() {
+  const seq = ++notebooksSheetSeq;
+  const files = await listNotebooks();
+  if (seq !== notebooksSheetSeq) return;
   openSheet("Notebooks", function (body) {
     if (!files.length) {
       body.appendChild(el("div", "woxi-sheet-text", "No saved notebooks yet."));
@@ -131,7 +144,7 @@ export function showNotebooks() {
 
 function backToNotebooks() {
   closeSheet();
-  showNotebooks();
+  void showNotebooks();
 }
 
 function notebookRow(file) {
@@ -143,7 +156,7 @@ function notebookRow(file) {
   open.appendChild(el("small", null, fileSummary(file)));
   open.addEventListener("click", function () {
     closeSheet();
-    openStoredNotebook(file.name);
+    void openStoredNotebook(file.name);
   });
   const more = el("button", "woxi-sheet-more", "\u22ee");
   more.type = "button";
@@ -205,21 +218,47 @@ function showRenameNotebook(file) {
 
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      const raw = input.value.trim();
-      if (!raw) {
-        toast("Enter a notebook name");
-        input.focus();
-        return;
-      }
-      const target = suggestFileName(raw);
-      if (target === file.name) {
-        closeSheet();
-        toast("Name unchanged");
-        showNotebooks();
-        return;
-      }
-      closeSheet();
-      renameStoredNotebook(file.name, target);
+      void (async function () {
+        const raw = input.value.trim();
+        if (!raw) {
+          toast("Enter a notebook name");
+          input.focus();
+          return;
+        }
+        input.disabled = true;
+        cancel.disabled = true;
+        rename.disabled = true;
+        setSheetLocked(true);
+        let result = null;
+        try {
+          const target = await canonicalNotebookName(raw);
+          if (!target) {
+            toast("Cannot rename the notebook");
+            return;
+          }
+          if (target === file.name) {
+            toast("Name unchanged");
+            result = { unchanged: true };
+            return;
+          }
+          result = await renameStoredNotebook(file.name, target);
+        } finally {
+          setSheetLocked(false);
+          input.disabled = false;
+          cancel.disabled = false;
+          rename.disabled = false;
+        }
+        if (result && result.unchanged) {
+          backToNotebooks();
+          return;
+        }
+        if (result && result.ok) {
+          toast("Renamed to " + result.newName);
+        } else {
+          toast((result && result.message) || "Could not rename the notebook");
+        }
+        backToNotebooks();
+      })();
     });
     body.appendChild(form);
     setTimeout(function () {
@@ -247,8 +286,32 @@ function showDeleteNotebook(file) {
     remove.type = "button";
     keepFocus(remove);
     remove.addEventListener("click", function () {
-      closeSheet();
-      deleteStoredNotebook(file.name);
+      void (async function () {
+        cancel.disabled = true;
+        remove.disabled = true;
+        setSheetLocked(true);
+        const wasCurrent = state.fileName === file.name;
+        let result;
+        try {
+          result = await deleteStoredNotebook(file.name);
+        } finally {
+          setSheetLocked(false);
+          cancel.disabled = false;
+          remove.disabled = false;
+        }
+        if (result && result.ok) {
+          closeSheet();
+          toast("Deleted " + (result.name || file.name));
+          if (wasCurrent) {
+            await openNextOrDefault();
+          } else {
+            await showNotebooks();
+          }
+        } else {
+          toast((result && result.message) || "Could not delete the notebook");
+          backToNotebooks();
+        }
+      })();
     });
     actions.appendChild(cancel);
     actions.appendChild(remove);
@@ -281,77 +344,70 @@ export function showOptions() {
   });
 }
 
-window.WoxiNativeCallbacks = {
-  onInsets: function (top, bottom, ime) {
-    // The native side reports physical pixels. CSS wants CSS pixels. It pushes the
-    // values whenever they change and once the page has finished loading, so there is
-    // nothing to poll for here. The IME inset is separate from the navigation-bar inset:
-    // a system text field (the rename dialog) must lift the sheet above the keyboard.
+function handleFileExported(payload) {
+  if (!payload) return;
+  if (payload.status === "ok") {
+    toast("Exported " + payload.name);
+  } else if (payload.status === "canceled") {
+    toast("Export canceled");
+  } else {
+    toast(payload.message || "Could not export notebook");
+  }
+}
+
+function handleFileImported(payload) {
+  if (!payload) return;
+  if (payload.status === "ok") {
+    void fetchAndImport(payload);
+  } else if (payload.status === "canceled") {
+    toast("Nothing opened");
+  } else {
+    toast(payload.message || "Could not read file");
+  }
+}
+
+function wireNativeEvents() {
+  onNativeEvent("insets", function (payload) {
     const dpr = window.devicePixelRatio || 1;
     const root = window.document.documentElement;
-    root.style.setProperty("--woxi-inset-top", top / dpr + "px");
-    root.style.setProperty("--woxi-inset-bottom", bottom / dpr + "px");
-    root.style.setProperty("--woxi-ime-height", (ime || 0) / dpr + "px");
-  },
-  onSaveComplete: function (ok, name, token) {
-    if (!isCurrentPage(token)) return;
-    if (ok === "true") {
-      toast("Exported " + name);
-    } else {
-      toast("Export canceled");
-    }
-  },
-  onAutosaveComplete: autosaveComplete,
-  onNotebookRenamed: function (ok, oldName, newName, message, token) {
-    if (!isCurrentPage(token)) return;
-    finishNotebookRename(ok === "true", oldName, newName);
-    if (ok === "true") {
-      toast("Renamed to " + newName);
-      showNotebooks();
-    } else {
-      toast(message || "Could not rename the notebook");
-      showNotebooks();
-    }
-  },
-  onNotebookDeleted: function (ok, name, message, token) {
-    if (!isCurrentPage(token)) return;
-    const wasCurrent = state.fileName === name;
-    finishNotebookDelete(ok === "true", name);
-    if (ok === "true") {
-      toast("Deleted " + name);
-      if (wasCurrent) {
-        const remaining = listNotebooks();
-        if (remaining.length && openStoredNotebook(remaining[0].name, { skipFlush: true })) return;
-        createDefaultNotebook();
-      } else {
-        showNotebooks();
-      }
-    } else {
-      toast(message || "Could not delete the notebook");
-      showNotebooks();
-    }
-  },
-  onFileOpened: function (name, text, token, error) {
-    if (!isCurrentPage(token)) return;
-    if (!name || typeof text !== "string" || !text) {
-      toast(error || "Nothing opened");
-      return;
-    }
-    try {
-      flushAutosave();
-      loadNotebookFromText(text, name, { existing: false });
-    } catch (err) {
-      toast("Cannot read notebook: " + (err instanceof Error ? err.message : String(err)));
-    }
-  },
-};
+    root.style.setProperty("--woxi-inset-top", (payload.top || 0) / dpr + "px");
+    root.style.setProperty("--woxi-inset-bottom", (payload.bottom || 0) / dpr + "px");
+    root.style.setProperty("--woxi-ime-height", (payload.ime || 0) / dpr + "px");
+  });
+  onNativeEvent("flush", function () {
+    void flushAutosave();
+  });
+  onNativeEvent("back", function () {
+    nativeSend("backResult", { handled: isSheetLocked() || closeTopPanel() });
+  });
+  onNativeEvent("fileExported", handleFileExported);
+  onNativeEvent("fileImported", handleFileImported);
+  if (AUTOMATION) {
+    onNativeEvent("testAction", function (payload) {
+      const action = payload.action;
+      const argument = payload.argument || "";
+      void (async function () {
+        try {
+          if (!runTestAction) throw new Error("test hooks not loaded");
+          await runTestAction(action, argument);
+        } catch (err) {
+          log(
+            "test action " + action + " failed: " + (err && err.message ? err.message : String(err))
+          );
+        } finally {
+          log("test: done " + action);
+        }
+      })();
+    });
+  }
+}
 
 function hideSplash() {
   els.splash.className = "woxi-hidden";
   document.getElementById("woxi-app").className = "";
   // The automation actions that arrived while the page was booting wait for this (see
   // MainActivity.handleTestIntent). A normal page has no queue.
-  if (AUTOMATION) nativeCall("testReady");
+  if (AUTOMATION) nativeSend("testReady");
 }
 
 function overlayOpen() {
@@ -366,6 +422,7 @@ function closeTopPanel() {
     return true;
   }
   if (overlayOpen()) {
+    if (isSheetLocked()) return true;
     closeSheet();
     return true;
   }
@@ -475,21 +532,24 @@ async function boot() {
   // The editor keeps the Android soft keyboard hidden. Only sheet text fields (the
   // notebook name in Rename) ask for it. Focus events tell the shell which one has the
   // focus, and running via the IME must never leave Gboard open over the in-app pad.
-  nativeCall("setImeAllowed", false);
   document.addEventListener("focusin", function (event) {
     const target = event.target;
     if (target instanceof Element && target.classList.contains("woxi-sheet-input")) {
-      nativeCall("setImeAllowed", true);
+      nativeSend("setImeAllowed", { enabled: true });
     }
   });
   document.addEventListener("focusout", function (event) {
     const target = event.target;
     if (target instanceof Element && target.classList.contains("woxi-sheet-input")) {
-      nativeCall("setImeAllowed", false);
+      nativeSend("setImeAllowed", { enabled: false });
     }
   });
   window.addEventListener("pagehide", function () {
-    nativeCall("setImeAllowed", false);
+    nativeSend("setImeAllowed", { enabled: false });
+    void flushAutosave();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") void flushAutosave();
   });
   // The hardware keyboard's Escape is this app's Back: close the sheet on top.
   document.addEventListener("keydown", function (event) {
@@ -500,13 +560,11 @@ async function boot() {
   keepFocus(document.getElementById("woxi-btn-options")).addEventListener("click", showOptions);
 
   wireEntryHooks();
+  wireNativeEvents();
 
-  // The native side keys asynchronous callbacks to the page that submitted the work.
-  // A stale page cannot update this one after a renderer restart.
-  beginPage();
-  // onStop is the Activity boundary. A page reload or renderer replacement can unload
-  // this page without an Activity stop, so the debounce also gets a page boundary.
-  window.addEventListener("pagehide", flushAutosave);
+  // Construct the engine client before restoring or creating the default notebook so a
+  // fresh notebook created after a renderer reload still resets the singleton interpreter.
+  runtime.engine = new WoxiClient();
 
   runtime.keyboard = new WoxiKeyboard.Keyboard({
     onInsert: function (text, caret, key) {
@@ -559,13 +617,24 @@ async function boot() {
   });
   refreshBarState();
 
-  const restored = restore();
-  if (!restored) createDefaultNotebook();
+  const bootInfo = await beginPage();
+  nativeSend("setImeAllowed", { enabled: false });
+  if (bootInfo && bootInfo.pendingExport) handleFileExported(bootInfo.pendingExport);
+
+  let restored = false;
+  if (bootInfo && bootInfo.pendingImport) {
+    if (bootInfo.pendingImport.status === "ok") {
+      restored = await fetchAndImport(bootInfo.pendingImport);
+    } else if (bootInfo.pendingImport.status !== "canceled") {
+      handleFileImported(bootInfo.pendingImport);
+    }
+  }
+  if (!restored) restored = await restore(bootInfo && bootInfo.last);
+  if (!restored) await createDefaultNotebook();
   state.settings.theme = loadThemeMode();
   setActive(state.entries[0]);
   setTheme(state.settings.theme);
 
-  runtime.engine = new WoxiClient(PAGE_TOKEN);
   runtime.assist.ensurePrototypes();
   if (AUTOMATION) {
     try {
@@ -592,41 +661,11 @@ async function boot() {
     }
   }
   autoGrowAll();
-  for (let i = 0; i < state.entries.length; i += 1) {
-    const entry = state.entries[i];
-    if (entry.dom) WoxiRender.fitGraphics(entry.dom.output);
-  }
+  WoxiRender.fitGraphics(els.notebook);
   // Whichever notebook was loaded, it is now ready to be typed into: the active entry
   // owns the caret, so the caret is visible before the first tap in the text.
   focusEntry(state.entries[0]);
 }
-
-const appApi = {
-  onNativeBack: function () {
-    return closeTopPanel();
-  },
-  flushAutosave: function () {
-    flushAutosave();
-  },
-};
-
-if (AUTOMATION) {
-  appApi.testAction = function (action, argument) {
-    // Nothing shown on screen says why a harness action did nothing, so a failing one is
-    // reported in the log that the harness reads back. The `done` line is what the device
-    // harness waits for instead of sleeping: it marks the moment the action has run.
-    try {
-      if (!runTestAction) throw new Error("test hooks not loaded");
-      runTestAction(action, argument);
-    } catch (err) {
-      log("test action " + action + " failed: " + (err && err.message ? err.message : String(err)));
-    } finally {
-      log("test: done " + action);
-    }
-  };
-}
-
-window.WoxiApp = appApi;
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", function () {

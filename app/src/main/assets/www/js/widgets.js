@@ -10,6 +10,8 @@
 // Manipulate parser produces. It never writes a custom module or a custom MIME type. The
 // Woxi body itself stays in the cell source. `manipulateBody` reads it back on demand.
 
+import { walkStructure } from "./assist-scan.js";
+
 const STATE_MIME = "application/vnd.jupyter.widget-state+json";
 const VIEW_MIME = "application/vnd.jupyter.widget-view+json";
 const VERSION_MAJOR = 2;
@@ -19,51 +21,31 @@ const CONTROLS_MODULE = "@jupyter-widgets/controls";
 const SLIDER_STEPS = 100;
 const DEFAULT_SLIDER_STEP = 0.1;
 
-// The first argument of `Manipulate[...]`, with the same top-level bracket/string/comment
-// rules the interpreter's parser uses. This is only for restoring a panel. The source is
-// the standard place for the body.
+// The first argument of `Manipulate[...]`, using the shared structural walker (handles
+// nested brackets, `<|...|>` associations, strings and nested `(* ... *)` comments).
 function manipulateBody(input) {
   const text = String(input || "").trim();
   const open = text.indexOf("[");
   if (open < 0 || text.slice(0, open).trim().toLowerCase() !== "manipulate") return "";
   let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let comment = 0;
-  for (let i = open + 1; i < text.length; i += 1) {
-    const ch = text.charAt(i);
-    const next = text.charAt(i + 1);
-    if (comment > 0) {
-      if (ch === "(" && next === "*") {
-        comment += 1;
-        i += 1;
-      } else if (ch === "*" && next === ")") {
-        comment -= 1;
-        i += 1;
-      }
-      continue;
-    }
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === "(" && next === "*") {
-      comment = 1;
-      i += 1;
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === "[" || ch === "{" || ch === "(") {
+  let result = "";
+  walkStructure(text, open + 1, text.length, function (kind, index, token) {
+    if (kind === "open") {
       depth += 1;
-    } else if (ch === "]" || ch === "}" || ch === ")") {
-      if (ch === "]" && depth === 0) return "";
-      depth -= 1;
-    } else if (ch === "," && depth === 0) {
-      return text.slice(open + 1, i).trim();
+      return false;
     }
-  }
-  return "";
+    if (kind === "close") {
+      if (token === "]" && depth === 0) return true;
+      depth -= 1;
+      return false;
+    }
+    if (kind === "comma" && depth === 0) {
+      result = text.slice(open + 1, index).trim();
+      return true;
+    }
+    return false;
+  });
+  return result;
 }
 
 function stateFromMetadata(metadata) {
@@ -97,7 +79,7 @@ function panel(models, rootId) {
   const root = models[rootId];
   if (!root || modelName(root) !== "VBoxModel") return null;
   const children = modelState(root).children;
-  if (Object.prototype.toString.call(children) !== "[object Array]") return null;
+  if (!Array.isArray(children)) return null;
   let view = null;
   const controls = [];
   for (let i = 0; i < children.length; i += 1) {
@@ -132,7 +114,7 @@ function panel(models, rootId) {
     }
     if (name === "DropdownModel") {
       const values = state._options_labels;
-      if (Object.prototype.toString.call(values) !== "[object Array]" || !values.length) {
+      if (!Array.isArray(values) || !values.length) {
         return null;
       }
       const index = Number(state.index);

@@ -1,8 +1,16 @@
+// Single-activity WebView shell.
+//
+// The whole experience (engine + notebook UI + keyboard + plots) lives in
+// `assets/www`. Assets are served over a local HTTPS origin via [WebViewAssetLoader] so that
+// web workers, `fetch`, WebGL and storage behave exactly like a normal secure web origin
+// (a `file://` origin would break worker creation and storage APIs).
+
 package com.woctordho.woximobile
 
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
@@ -25,16 +33,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
-import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 
-// Single-activity WebView shell.
-//
-// The whole experience (engine + notebook UI + keyboard + plots) lives in
-// `assets/www`. Assets are served over a local HTTPS origin via [WebViewAssetLoader] so that
-// web workers, `fetch`, WebGL and storage behave exactly like a normal secure web origin
-// (a `file://` origin would break worker creation and storage APIs).
 class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "Woxi"
@@ -43,6 +44,15 @@ class MainActivity : ComponentActivity() {
         const val NOTEBOOK_MIME = "application/x-ipynb+json"
         private const val LOAD_RETRY_MS = 5000L
         private const val MAX_LOAD_ATTEMPTS = 4
+        private val ASSET_HEADERS =
+            mapOf(
+                "Cache-Control" to "no-store, no-cache, must-revalidate",
+                "Content-Security-Policy" to
+                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                    "img-src 'self' data: blob:; media-src 'self' data: blob:; " +
+                    "font-src 'self' data:; connect-src 'self'; object-src 'none'; " +
+                    "base-uri 'none'; frame-ancestors 'none'",
+            )
     }
 
     private lateinit var webView: WebView
@@ -101,8 +111,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        bridge.restoreState(savedInstanceState)
         createWebView()
-        bridge.attach(webView)
+        if (!bridge.attach(webView)) {
+            showStartupProblem()
+            return
+        }
         // The web layer loads the last app-private notebook. Outputs are restored from the
         // file. The interpreter session is rebuilt lazily on first evaluation.
         loadApp()
@@ -110,19 +124,41 @@ class MainActivity : ComponentActivity() {
         handleTestIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        bridge.saveState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) webView.onResume()
+    }
+
+    override fun onPause() {
+        // Ask the page to hand its pending snapshot to the native writer while the
+        // activity is still in the foreground. Keep the WebView unpaused until onStop so
+        // the renderer can process the flush message promptly.
+        bridge.requestFlush()
+        super.onPause()
+    }
+
     override fun onStop() {
-        // The debounce normally has the file on disk already. This is a best-effort flush of
-        // the last debounce window: evaluateJavascript() is asynchronous and cannot be
-        // awaited from onStop, while the native writer can still commit a snapshot it
-        // already holds. onPause is not used because it is too brief to promise a write.
-        if (::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "window.WoxiApp && WoxiApp.flushAutosave && WoxiApp.flushAutosave()",
-                null,
-            )
-        }
-        bridge.flushAutosave()
+        bridge.requestFlush()
+        if (::webView.isInitialized) webView.onPause()
+        bridge.flushAndWait()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        bridge.shutdown()
+        if (::webView.isInitialized) {
+            ignoreFailure {
+                webView.removeCallbacks(loadRetry)
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.destroy()
+            }
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -154,10 +190,7 @@ class MainActivity : ComponentActivity() {
         action: String,
         argument: String,
     ) {
-        val script =
-            "window.WoxiApp && WoxiApp.testAction(" + JSONObject.quote(action) +
-                "," + JSONObject.quote(argument) + ")"
-        webView.evaluateJavascript(script, null)
+        bridge.sendTestAction(action, argument)
     }
 
     // Called by the web layer once boot has finished (NativeBridge.testReady).
@@ -224,12 +257,21 @@ class MainActivity : ComponentActivity() {
                     request: WebResourceRequest,
                 ): WebResourceResponse? {
                     val url = request.url
+                    val path = url.path ?: ""
+                    val encodedPath = url.encodedPath ?: ""
+                    if (url.host == "woxi.local" && request.method.equals("GET", ignoreCase = true)) {
+                        if (encodedPath.startsWith("/notebooks/")) {
+                            return bridge.openNotebookResponse(Uri.decode(encodedPath.removePrefix("/notebooks/")))
+                        }
+                        if (encodedPath.startsWith("/imports/")) {
+                            return bridge.openImportResponse(encodedPath.removePrefix("/imports/"))
+                        }
+                    }
                     // Automation builds can serve hot-reloaded web assets pushed to
                     // files/hot/www by `tools/push-web.py`: JS/CSS layout edits need no
                     // APK rebuild, reinstall or app restart, so the WebView renderer is
                     // never cycled just to see a style change.
                     if (BuildConfig.AUTOMATION && url.host == "woxi.local") {
-                        val path = url.path ?: ""
                         val prefix = "/assets/www/"
                         if (path.startsWith(prefix)) {
                             val relative = path.removePrefix(prefix)
@@ -248,7 +290,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     val response =
                                         WebResourceResponse(mime, "utf-8", FileInputStream(hot))
-                                    response.responseHeaders = mapOf("Cache-Control" to "no-store")
+                                    response.responseHeaders = ASSET_HEADERS
                                     return response
                                 }
                             }
@@ -257,9 +299,7 @@ class MainActivity : ComponentActivity() {
                     val response = assetLoader.shouldInterceptRequest(url) ?: return null
                     // A reinstall over the existing app can leave WebView reusing an old
                     // CSS/JS module by URL. No-store keeps the APK's own assets fresh too.
-                    response.responseHeaders =
-                        (response.responseHeaders ?: emptyMap()) +
-                            mapOf("Cache-Control" to "no-store, no-cache, must-revalidate")
+                    response.responseHeaders = (response.responseHeaders ?: emptyMap()) + ASSET_HEADERS
                     return response
                 }
 
@@ -273,6 +313,7 @@ class MainActivity : ComponentActivity() {
                     // for the next ready report.
                     testReady = false
                     pageLoaded = false
+                    bridge.clearReply()
                 }
 
                 override fun onPageFinished(
@@ -315,7 +356,6 @@ class MainActivity : ComponentActivity() {
                     // already reached the bridge can still be committed before replacement.
                     bridge.flushAutosave()
                     recreateWebView()
-                    loadApp()
                     return true
                 }
             }
@@ -382,11 +422,16 @@ class MainActivity : ComponentActivity() {
     // Replaces a dead WebView (see [WebViewClient.onRenderProcessGone]).
     private fun recreateWebView() {
         ignoreFailure {
+            webView.removeCallbacks(loadRetry)
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }
         createWebView()
-        bridge.attach(webView)
+        if (bridge.attach(webView)) {
+            loadApp()
+        } else {
+            showStartupProblem()
+        }
     }
 
     private fun showStartupProblem() {
@@ -406,28 +451,22 @@ class MainActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (!pageLoaded) {
+                    fun fallThrough() {
                         isEnabled = false
                         try {
                             onBackPressedDispatcher.onBackPressed()
                         } finally {
                             isEnabled = true
                         }
+                    }
+                    if (!pageLoaded || !bridge.canDispatchEvent()) {
+                        fallThrough()
                         return
                     }
                     // The web layer closes the panel on top and answers whether it did.
                     // If nothing was open, the press falls through to the system.
-                    webView.evaluateJavascript(
-                        "window.WoxiApp && window.WoxiApp.onNativeBack()",
-                    ) { result ->
-                        if (result != "true") {
-                            isEnabled = false
-                            try {
-                                onBackPressedDispatcher.onBackPressed()
-                            } finally {
-                                isEnabled = true
-                            }
-                        }
+                    bridge.requestBack { handled ->
+                        if (!handled && !isFinishing && !isDestroyed) fallThrough()
                     }
                 }
             },
@@ -436,13 +475,9 @@ class MainActivity : ComponentActivity() {
 
     // services used by NativeBridge
 
-    // Hands the current insets to the web layer (window.WoxiNativeCallbacks.onInsets).
+    // Hands the current insets to the web layer over the message bridge.
     fun pushInsetsToWeb() {
-        if (!::webView.isInitialized) return
-        val script =
-            "window.WoxiNativeCallbacks && WoxiNativeCallbacks.onInsets && " +
-                "WoxiNativeCallbacks.onInsets($insetTopPx,$insetBottomPx,$insetImePx)"
-        webView.post { webView.evaluateJavascript(script, null) }
+        bridge.sendInsets(insetTopPx, insetBottomPx, insetImePx)
     }
 
     // Applies the resolved theme ('light' | 'dark') to everything outside the web layer:
