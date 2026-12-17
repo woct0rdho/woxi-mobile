@@ -73,6 +73,46 @@ test("an svg without a size keeps its pixels and still gets the class", () => {
   assert.match(html, /class="woxi-svg"/);
 });
 
+test("a sound item renders an audio player from its data URI", () => {
+  const html = renderItems([
+    { type: "sound", audio: "UklGRg==", mime: "audio/wav", label: "tone.wav" },
+  ]).html;
+  assert.match(html, /class="woxi-out woxi-sound"/);
+  assert.match(html, /class="woxi-sound-label">tone\.wav</);
+  assert.match(
+    html,
+    /<audio class="woxi-sound-player" controls preload="metadata" src="data:audio\/wav;base64,UklGRg=="><\/audio>/
+  );
+});
+
+test("a sound item keeps only a plain audio MIME and base64 data", () => {
+  const html = renderItems([
+    {
+      type: "sound",
+      audio: 'UklGRg==" onerror="x',
+      mime: 'audio/wav" onerror="x',
+    },
+  ]).html;
+  assert.doesNotMatch(html, /" onerror=/);
+  assert.match(html, /src="data:audio\/wav;base64,UklGRg==onerror=x"/);
+});
+
+test("a graphic with embedded audio carries a hidden player and wiring class", () => {
+  const html = renderItems([
+    {
+      type: "graphics",
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><g/></svg>',
+      audio: "UklGRg==",
+      mime: "audio/wav",
+    },
+  ]).html;
+  assert.match(html, /class="woxi-out woxi-out-graphic woxi-music"/);
+  assert.match(
+    html,
+    /<audio class="woxi-embedded-audio" preload="none" src="data:audio\/wav;base64,UklGRg=="><\/audio><svg/
+  );
+});
+
 const PLOT3D_THEME = {
   background: "#ffffff",
   axis: [102, 102, 102],

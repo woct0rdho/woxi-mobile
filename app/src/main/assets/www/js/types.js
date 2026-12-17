@@ -209,7 +209,6 @@
  *     value?: boolean,
  *   },
  *   span?: number,
- *   tooltip?: string,
  * }} KeySpec
  */
 

@@ -684,6 +684,51 @@ export function createTestAction(menu) {
         log("flush: requested");
         break;
       }
+      case "savebench": {
+        // Timing split of one autosave of the current notebook, measured on the page's
+        // own thread: `serialize` is the synchronous JSON build, `save` is the rest of
+        // `flushAutosave` (the bridge call that hands the text to native), and `write` is
+        // until the autosave callback clears the dirty flag (native write + callback).
+        const benchNow = function () {
+          return window.performance && window.performance.now
+            ? window.performance.now()
+            : Date.now();
+        };
+        const b0 = benchNow();
+        const text = WoxiNotebook.serialize(state);
+        const b1 = benchNow();
+        persist();
+        const b2 = benchNow();
+        flushAutosave();
+        const b3 = benchNow();
+        let finished = false;
+        const poll = window.setInterval(function () {
+          if (isDirty() || finished) return;
+          finished = true;
+          window.clearInterval(poll);
+          const b4 = benchNow();
+          log(
+            "savebench: serialize=" +
+              Math.round(b1 - b0) +
+              "ms bytes=" +
+              text.length +
+              " save=" +
+              Math.round(b3 - b2) +
+              "ms write=" +
+              Math.round(b4 - b3) +
+              "ms total=" +
+              Math.round(b4 - b2) +
+              "ms"
+          );
+        }, 2);
+        window.setTimeout(function () {
+          if (finished) return;
+          finished = true;
+          window.clearInterval(poll);
+          log("savebench: timeout (autosave never cleared the dirty flag)");
+        }, 10000);
+        break;
+      }
       case "save": {
         const name = argument || "Test.ipynb";
         // `NativeBridge.exportFile(name, text, pageToken)`: the MIME type is the picker's,
@@ -744,8 +789,18 @@ export function createTestAction(menu) {
           log("opennotebook: no name");
           return;
         }
-        openStoredNotebook(argument);
-        log("opennotebook: requested " + argument);
+        const openStart =
+          window.performance && window.performance.now ? window.performance.now() : Date.now();
+        const opened = openStoredNotebook(argument);
+        const openEnd =
+          window.performance && window.performance.now ? window.performance.now() : Date.now();
+        log(
+          "opennotebook: requested " +
+            argument +
+            (opened ? " ok " : " failed ") +
+            Math.round(openEnd - openStart) +
+            "ms"
+        );
         break;
       }
       case "currentnotebook": {

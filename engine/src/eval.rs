@@ -4,7 +4,9 @@ use crate::manipulate::{
     is_plain_symbol, manipulate_initial, manipulate_json, parse_bindings, parse_manipulate,
     render_body, rendered_json,
 };
-use crate::output::{graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text};
+use crate::output::{
+    graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text, sound_item,
+};
 use crate::plot::{capture_statement, register_plot, repair_graphic, repair_svg_contour, Capture};
 
 /// The interpreter answers bare numbers, quoted strings and simple braced lists on a fast
@@ -44,6 +46,7 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
 
             let contour = capture.contour();
             let mut output = woxi::get_last_output();
+            let sound = result.sound.take();
             let repaired_svg = if contour {
                 if let Some(expr) = output.as_mut() {
                     repair_graphic(expr);
@@ -74,6 +77,17 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                 return items;
             }
 
+            // Playable audio from `Play`, `Sound` or `Audio`. A trailing semicolon (or
+            // `EmitSound`, which returns Null) leaves no output item, as in Woxi's own host.
+            if let Some(audio) = sound
+                .as_ref()
+                .filter(|audio| !audio.embedded && result.result != "\0")
+            {
+                items.push(sound_item(audio));
+                return items;
+            }
+            let embedded_audio = sound.as_ref().filter(|audio| audio.embedded);
+
             if let Some(scene3d) = output
                 .as_ref()
                 .and_then(|expr| crate::scene3d::scene3d(expr, stmt))
@@ -103,6 +117,7 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                     Some(svg),
                     plot.as_deref(),
                     layer.as_deref(),
+                    embedded_audio,
                 ));
                 let residual = residual_text(&result.result);
                 if !residual.is_empty() {
@@ -179,5 +194,34 @@ mod tests {
         evaluate_all("42");
         let items = evaluate_all("%");
         assert!(items.contains("\"text\":\"42\""), "{items}");
+    }
+
+    #[test]
+    fn play_returns_a_sound_item_with_audio() {
+        reset();
+        let items = evaluate_all("Play[Sin[440 2 Pi t], {t, 0, 0.05}]");
+        assert!(items.starts_with("[{\"type\":\"sound\""), "{items}");
+        assert!(items.contains("\"mime\":\"audio/wav\""), "{items}");
+        assert!(items.contains("\"audio\":\"UklGR"), "{items}");
+        assert!(!items.contains("\"type\":\"text\""), "{items}");
+        assert!(!items.contains("-Sound-"), "{items}");
+    }
+
+    #[test]
+    fn a_trailing_semicolon_suppresses_the_sound_item() {
+        reset();
+        let items = evaluate_all("Play[Sin[440 2 Pi t], {t, 0, 0.05}];");
+        assert_eq!(items, "[]");
+    }
+
+    #[test]
+    fn music_score_carries_its_audio_with_the_graphics() {
+        reset();
+        let items =
+            evaluate_all("MusicScore[{MusicNote[\"C4\"], MusicNote[\"E4\"], MusicNote[\"G4\"]}]");
+        assert!(items.contains("\"type\":\"graphics\""), "{items}");
+        assert!(items.contains("\"audio\":\"UklGR"), "{items}");
+        assert!(items.contains("\"mime\":\"audio/wav\""), "{items}");
+        assert!(items.contains("music-button"), "{items}");
     }
 }

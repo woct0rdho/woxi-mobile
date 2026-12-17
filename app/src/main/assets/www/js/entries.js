@@ -147,6 +147,7 @@ export function renderNotebook() {
   // Detach the plot controllers first, but release their handles only after the
   // rebuilt plots have attached: a handle is dropped when its last controller goes
   // away, and the rebuilt markup addresses the same handle.
+  WoxiRender.stopAudio(els.notebook);
   const stale = WoxiPlot.detach(els.notebook);
   els.notebook.innerHTML = "";
   for (let i = 0; i < state.entries.length; i++) {
@@ -157,7 +158,10 @@ export function renderNotebook() {
   // The Manipulate controls need their listeners attached again.
   for (let w = 0; w < state.entries.length; w += 1) {
     const entry = state.entries[w];
-    if (entry.dom) wireManipulate(entry.dom.root, entry);
+    if (entry.dom) {
+      wireManipulate(entry.dom.root, entry);
+      WoxiRender.wireAudio(entry.dom.output);
+    }
   }
   // Plots too: their listeners cannot live in HTML, and the elements are new. The seeds keep
   // the samples and the scene, so a rebuilt plot is drawn at once instead of waiting for a

@@ -91,6 +91,7 @@ A `Manipulate` whose body is not a graphic used to show a bare `<span>` in the U
 - `TeXForm`, `FullForm`, `CForm` and `FortranForm` also skip the SVG, but in this printing path the result text is the wrapper itself (`TeXForm[1/2 + x]`), while the converted value only becomes the interpreter's last output. They are not a display path today.
 - `expr_to_tex(&Expr)` is public (`woxi::functions::string_ast::expr_to_tex`) and produces TraditionalForm-flavored TeX: `x\to 1`, `\frac{13}{21}`, `\sqrt{x^2+y^2}`, `\cos ^2(y)`, `\left(\begin{array}{cc}...\end{array}\right)`, `\begin{cases}...\end{cases}`, `\binom{n}{k}`. It reorders terms the way TraditionalForm does (`x^2 + 3x + 2` becomes `3 x+x^2+2`), a few heads come out as `\text{SeriesData}`, and a form wrapper is not unwrapped.
 - There is no front-end output-form setting: no `$OutputForm`, `FormatType` or equivalent. `output_svg` has no option for the form.
+- Sound results (`Play`, `Sound`, `Audio`) are a separate `sound` item: the engine passes Woxi's base64 audio and MIME to the client, which renders a native `<audio controls>` player sized to the card and following the theme's `color-scheme`. `MusicScore` keeps its SVG and carries its audio as an embedded player. `render-output.js` wires the SVG's own `.music-button` play/stop buttons and swaps its `.music-play`/`.music-pause` glyphs. The smaller sound box Woxi draws inside layouts (`sound_svg`) is static SVG and its `woxi-btn-` hit rect is not wired.
 
 ## Plot text
 
@@ -174,6 +175,18 @@ Upstream asks to Woxi, in the order they would pay off:
 - The ASCII operator tokens (`== != <= >= === =!= <> && || | += -= *= /= ^= :=`) and the private-use rule arrows (`U+F522`, `U+F51F`) in `operator_space`, at the tier each glyph already has there (`|` is the `0.34` tier in 0.5.0 . `0.2` in 0.4.0 was `VerticalSeparator`), so relations get their margin from the table that already owns that decision. That alone deletes the relation half of `engine/src/typeset.rs`.
 - A thin space between the factors of a product, instead of the whole cell (`str_expr(" ")` in the `Times`/`HoldForm` path), which deletes the product half.
 - Real glyph metrics (or `textLength`) in the box layout instead of the 0.632 constant, so a face that is not the bundled mono still lays out.
+
+## Line breaks, indentation and large outputs (notes, not implemented)
+
+Small-screen layout still needs work beyond glyph facing and spacing: long expressions, nested calls, options, lists, matrices, fractions, sums and rules currently rely on horizontal scrolling or a single wide row. We need to add semantic line breaks, continuation indentation and vertical alignment, especially on phones with limited screen width. 
+
+The entry input and the output should preferably follow the same rules: a wrapped/indented multiline input (`Plot[Sin[x],` then `{x, -5, 5}]`, or a nested list/options block) should feel like the same layout system as a multiline typeset result (`Grid`, `MatrixForm`, fractions, nested lists, `Solve` rules). Today they are unrelated: the entry is a plain textarea (soft wrap only, no indentation or alignment) and outputs are Woxi SVGs laid out on one line (`.woxi-out-math` scrolls horizontally. Long lists and matrices stay one row).
+
+This is hard to get right aesthetically in general: many expressions have no single natural break point, operator precedence and call nesting constrain indentation, and a phone has much less width than a desktop notebook. Expect heuristics with conservative fallbacks (keep an expression on one line when it fits), not a universal algorithm. When we start this work we may probe Mathematica's GUI with computer use to see its conventions for wrapping, indentation, operator alignment and matrix/list layout. Beware that Mathematica's GUI carries a lot of technical debt and desktop assumptions. It is a reference for the good ideas, not a target to imitate slavishly, and we may do better with phone-specific rules.
+
+We also need a size policy for really large outputs: instead of rendering an enormous list, matrix, expression or graphic in full, show a cheap summary like Mathematica's large-output summary (type/shape/dimensions/byte size, a short preview of first/last elements, and an explicit "show all" / expand action). The summary must be cheap to compute and render, should not transfer/parse the full payload until the user asks to expand, and should preserve the complete value for copy/export or later expansion. 
+
+This needs agreement on thresholds and on what the engine sends (e.g. length/dimensions/byte size/truncated preview) before implementing. Today the engine sends every result in full. `MoleculePlot3D["caffeine"]` (a 5.2 MB static SVG / 5.6 MB JSON that stalls the WebView for seconds) is one example of why this matters.
 
 ## Open questions
 

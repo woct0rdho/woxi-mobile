@@ -4,7 +4,6 @@
 import { MAX_CHIPS } from "./assist-shared.js";
 import { escapeHtml } from "./html.js";
 import { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY } from "./keyboard-pages.js";
-import { STATUS_LABEL } from "./prototypes.js";
 
 const MAX_ITERATOR_CHIPS = 2;
 
@@ -30,7 +29,6 @@ function idleKeys(extra) {
       action: "assist",
       detail: { kind: "accept", name: def.name, type: "function" },
       classes: "fn chip",
-      tooltip: "Defined in entry " + (def.entry + 1),
     });
   }
   const defaults = base.slice(1, -1).filter(function (key) {
@@ -56,7 +54,6 @@ function setKeys(keys) {
         key.action || "",
         key.classes || "",
         key.insert || "",
-        key.tooltip || "",
         key.span === undefined ? "" : key.span,
         key.detail ? JSON.stringify(key.detail) : "",
       ].join("|");
@@ -87,7 +84,6 @@ function issueKeys() {
       action: "assist",
       detail: { kind: "issues" },
       classes: "fn warn",
-      tooltip: issues.length === 1 ? "1 problem" : issues.length + " problems",
     },
   ];
 }
@@ -126,7 +122,6 @@ function shortSlot(text) {
 
 function renderSignature(variant, active, extra) {
   let html = "";
-  const plain = [];
   for (let i = 0; i < variant.length; i += 1) {
     const full = variant[i].text;
     const text = i === active ? full : shortSlot(full);
@@ -137,7 +132,6 @@ function renderSignature(variant, active, extra) {
       '">' +
       escapeHtml(text) +
       "</span>";
-    plain.push(full);
   }
   const extraKeys = extra || [];
   // A six-column row: Eval and Back each keep 1/6 of the bar, any warning chip keeps
@@ -157,7 +151,6 @@ function renderSignature(variant, active, extra) {
       detail: { kind: "call" },
       classes: "sig",
       span: signatureSpan,
-      tooltip: "Open or close the Call card: " + plain.join(", "),
     },
     ...extraKeys,
     BACK_KEY,
@@ -179,7 +172,6 @@ function showValues(head, option, extra) {
       action: "assist",
       detail: { kind: "value", name: text, value: true },
       classes: "fn chip",
-      tooltip: option + " \u2192 " + text + " (of " + head + ")",
     });
   }
   if (keys.length === 1) {
@@ -207,7 +199,6 @@ function showIterator(slot, extra) {
       action: "assist",
       detail: { kind: "accept", name: text },
       classes: "fn chip",
-      tooltip: "Fill the iterator with " + text,
     });
   }
   this.renderRow(keys.concat(extra || [], [BACK_KEY]));
@@ -237,10 +228,6 @@ function chipKeys(names, details, total) {
         value: detail.value === true,
       },
       classes: dimmed ? "fn chip dim" : "fn chip",
-      tooltip:
-        (detail.description || names[i]) +
-        (detail.callOption ? " (option of this call: inserts -> )" : "") +
-        (dimmed ? " (" + STATUS_LABEL[detail.status] + ")" : ""),
     });
   }
   const hidden = total - shown;
@@ -249,7 +236,6 @@ function chipKeys(names, details, total) {
     action: "assist",
     detail: { kind: "more" },
     classes: "fn",
-    tooltip: hidden > 0 ? hidden + " more matches" : "All matches",
   });
   return keys.concat(warningKeys, [BACK_KEY]);
 }

@@ -24,7 +24,6 @@ export const CALL_KEY = {
   action: "assist",
   detail: { kind: "call" },
   classes: "fn",
-  tooltip: "The Call card",
 };
 
 // The text left in the current argument after the name being typed. An options slot is

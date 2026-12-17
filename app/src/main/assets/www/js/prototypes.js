@@ -4,6 +4,7 @@
 // `engine/data/help.json` (see `docs/doc_extraction.md`) and served by the engine.
 // Value-vs-call classification comes from the engine metadata too. The tables below are
 // choices the app makes, not documentation.
+
 const STATUS_LABEL = {
   implemented: "implemented",
   partial: "partially implemented",

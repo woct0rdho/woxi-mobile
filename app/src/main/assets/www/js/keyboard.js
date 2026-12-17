@@ -7,11 +7,12 @@
 // selection, a short press replaces it with the call. The extra structure a call needs
 // lives in the input assist (`prototypes.js`), not in the key.
 //
-// Keys that are letters, digits, operators or constants insert exactly their label, and
-// action keys (Eval, Backspace, the bar commands) act on the entry. Vertical swipes
-// change the level (letters / math / plot 2D / plot 3D). Sideways swipes move inside a
-// level - left shows the functions page, right the scripting page - and every page keeps
-// four key rows, so the keyboard height never changes.
+// Keys that are letters, digits, operators or constants insert their label (or the
+// text their `insert` names, such as a pair or `*Degree`), and action keys (Eval,
+// Backspace, the bar commands) act on the entry. Vertical swipes change the level:
+// up shows the letters page, down the plot page and then the wonder page. Sideways
+// swipes move inside the middle row - algebra, functions, math, symbols, code - and
+// every page keeps four key rows, so the keyboard height never changes.
 //
 // Key shape: a `KeySpec` (see `types.js`). `insert` uses `|` to mark the caret.
 
@@ -88,11 +89,9 @@ function iconMarkup(name, locked) {
   );
 }
 
-// Shift changes what a key shows and inserts: on the letters page letters become
-// capitals, `\u03B8` becomes `\u03C6`, and the symbol keys switch to their paired operator
-// (`_` -> `/;`, `?` -> `/@`, `%` -> `->`, `;` -> `:=`, `{ }` -> `<| |>`). See the page
-// table for the rest. Keys on the other pages carry no shifted form, so shift leaves
-// them alone.
+// Shift changes what a key shows and inserts: on the letters page Latin letters become
+// capitals and Greek keys become their capital forms (`\u03B8` -> `\u0398`). Keys on the
+// other pages carry no shifted form, so shift leaves them alone.
 function labelFor(key, shifted) {
   if (!shifted) return key.label;
   if (key.shiftLabel) return key.shiftLabel;
@@ -522,7 +521,6 @@ Keyboard.prototype.makeKey = function (key) {
     } else btn.textContent = label;
   }
   btn.type = "button";
-  if (key.tooltip) btn.title = key.tooltip;
   btn.setAttribute("data-key", key.label);
   if (key.action === "shift") {
     if (this.shift === SHIFT_ONESHOT) btn.className += " woxi-key-on";

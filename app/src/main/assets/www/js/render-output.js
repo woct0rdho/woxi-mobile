@@ -2,13 +2,15 @@
 // The engine answers with Woxi's structured output items:
 // {"type":"text","text":"x^3/3","svg":"<svg ...>"}    typeset result
 // {"type":"graphics","svg":"<svg ...>"}               plot / graphics
+// {"type":"graphics","svg":"...","audio":"...","mime":"audio/wav"}  music score
+// {"type":"sound","audio":"...","mime":"audio/wav"} playable audio
 // {"type":"print","text":"..."}                       Print output
 // {"type":"warning","text":"..."}                     interpreter message
 // {"type":"error","text":"..."}                       parse / evaluation error
 // {"type":"manipulate","body":"...","controls":[...],
 //  "initial":{"svg":"..."}}                           interactive controls
 // This module turns them into the HTML the notebook renders, and re-creates the
-// Manipulate controls that live-update their view.
+// Manipulate controls and sound/music buttons that live-update their view.
 
 import { escapeHtml } from "./html.js";
 import { html as plot3dHtml } from "./plot3d.js";
@@ -76,6 +78,31 @@ function typesetSvg(svg) {
 // to the card, never stretches it (only a plot fills).
 function graphicSvg(svg) {
   return openTag(svg, "woxi-graphic");
+}
+
+// A `data:` URI from an engine sound item, or "" when the host had no audio bytes.
+// Only a plain audio MIME and base64 characters reach the attribute.
+function audioDataUri(audio, mime) {
+  const data = String(audio || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  if (!data) return "";
+  const kind = /^audio\/[A-Za-z0-9.+-]+$/.test(String(mime || "")) ? mime : "audio/wav";
+  return "data:" + kind + ";base64," + data;
+}
+
+// A playable sound item: the browser's audio controls over the data URI. A sound whose
+// bytes could not be captured (a file-backed Audio) still gets the player chrome.
+function soundHtml(item) {
+  const src = audioDataUri(item.audio, item.mime);
+  const label = item.label
+    ? '<div class="woxi-sound-label">' + escapeHtml(item.label) + "</div>"
+    : "";
+  return (
+    '<div class="woxi-out woxi-sound">' +
+    label +
+    '<audio class="woxi-sound-player" controls preload="metadata"' +
+    (src ? ' src="' + escapeHtml(src) + '"' : "") +
+    "></audio></div>"
+  );
 }
 
 // A document that names a font size on its root is not a box layout: the layout writes a
@@ -220,16 +247,25 @@ function itemToHtml(item, index) {
       const view = item.plot
         ? ' data-woxi-plot="' + escapeHtml(JSON.stringify(plotSummary(item.plot))) + '"'
         : "";
+      const src = item.audio ? audioDataUri(item.audio, item.mime) : "";
       return (
         '<div class="woxi-out woxi-out-graphic' +
         (item.plot ? " woxi-plot" : "") +
+        (src ? " woxi-music" : "") +
         '"' +
         view +
         ">" +
+        (src
+          ? '<audio class="woxi-embedded-audio" preload="none" src="' +
+            escapeHtml(src) +
+            '"></audio>'
+          : "") +
         graphicSvg(item.svg) +
         "</div>"
       );
     }
+    case "sound":
+      return soundHtml(item);
     case "print":
       return '<div class="woxi-out woxi-out-print">' + escapeHtml(item.text) + "</div>";
     case "warning":
@@ -399,4 +435,101 @@ function fitGraphics(root) {
   for (let i = 0; i < svgs.length; i++) fitOneGraphicsSvg(svgs[i]);
 }
 
-export { escapeHtml, fitGraphics, graphicSvg, manipulateView, plotSummary, renderItems };
+// Toggles the play/pause glyphs of a MusicScore's own buttons. The Woxi SVG carries a
+// hidden `.music-pause` group inside the play button.
+function setMusicPlaying(wrapper, playing) {
+  const plays = wrapper.querySelectorAll(".music-play");
+  const pauses = wrapper.querySelectorAll(".music-pause");
+  for (let i = 0; i < plays.length; i++) {
+    if (playing) plays[i].setAttribute("display", "none");
+    else plays[i].removeAttribute("display");
+  }
+  for (let i = 0; i < pauses.length; i++) {
+    if (playing) pauses[i].removeAttribute("display");
+    else pauses[i].setAttribute("display", "none");
+  }
+}
+
+// Wires the play/stop buttons in a displayed MusicScore SVG to its embedded audio. The
+// `data-woxi-audio-wired` mark keeps a re-wire after a rebuild from adding a second set
+// of listeners to the same buttons.
+function wireAudio(root) {
+  if (!root || !root.querySelectorAll) return;
+  const wrappers = root.querySelectorAll(".woxi-music");
+  for (let i = 0; i < wrappers.length; i++) {
+    const wrapper = wrappers[i];
+    if (wrapper.getAttribute("data-woxi-audio-wired") === "1") continue;
+    wrapper.setAttribute("data-woxi-audio-wired", "1");
+    const audio = wrapper.querySelector(".woxi-embedded-audio");
+    if (!audio) continue;
+    const buttons = wrapper.querySelectorAll(".music-button[data-action]");
+    for (let b = 0; b < buttons.length; b++) {
+      const button = buttons[b];
+      button.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        const action = button.getAttribute("data-action");
+        if (action === "play") {
+          if (audio.paused) {
+            const played = audio.play();
+            if (played && typeof played.catch === "function") {
+              played.catch(function () {
+                setMusicPlaying(wrapper, false);
+              });
+            }
+            setMusicPlaying(wrapper, true);
+          } else {
+            audio.pause();
+            setMusicPlaying(wrapper, false);
+          }
+        } else if (action === "stop") {
+          audio.pause();
+          try {
+            audio.currentTime = 0;
+          } catch (err) {
+            // A data URI that failed to decode has no seekable time. Stop still resets glyphs.
+          }
+          setMusicPlaying(wrapper, false);
+        }
+      });
+    }
+    audio.addEventListener("ended", function () {
+      try {
+        audio.currentTime = 0;
+      } catch (err) {
+        // See above.
+      }
+      setMusicPlaying(wrapper, false);
+    });
+    audio.addEventListener("pause", function () {
+      setMusicPlaying(wrapper, false);
+    });
+  }
+}
+
+// Stops and rewinds every player under `root` before its output is replaced or rebuilt.
+function stopAudio(root) {
+  if (!root || !root.querySelectorAll) return;
+  const audios = root.querySelectorAll("audio");
+  for (let i = 0; i < audios.length; i++) {
+    try {
+      audios[i].pause();
+      audios[i].currentTime = 0;
+    } catch (err) {
+      // An element without playable media has no currentTime. Pausing is enough.
+    }
+  }
+  const wrappers = root.querySelectorAll(".woxi-music");
+  for (let i = 0; i < wrappers.length; i++) setMusicPlaying(wrappers[i], false);
+}
+
+export {
+  escapeHtml,
+  fitGraphics,
+  graphicSvg,
+  manipulateView,
+  plotSummary,
+  renderItems,
+  stopAudio,
+  wireAudio,
+};

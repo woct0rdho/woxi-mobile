@@ -13,10 +13,13 @@
 // A result is an `execute_result` carrying `text/plain` and, when the engine typeset it,
 // `image/svg+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
 // A 3D scene is an `execute_result` with only `application/vnd.woxi.plot3d`. It has no
-// text placeholder or SVG payload. Printed text is a stdout stream. Warnings and errors
-// are stderr streams, errors prefixed with "Error: ". A Manipulate panel adds the standard
-// widget-view MIME plus its state in `metadata.widgets`. Its ordinary SVG/text output is
-// the fallback for readers without ipywidgets.
+// text placeholder or SVG payload. A sound is an `execute_result` carrying its standard
+// `audio/...` MIME bundle (base64 text, empty text/plain). A MusicScore keeps its SVG in
+// `image/svg+xml` and its embedded audio in an `audio/...` MIME entry alongside it.
+// Printed text is a stdout stream. Warnings and errors are stderr streams, errors prefixed
+// with "Error: ". A Manipulate panel adds the standard widget-view MIME plus its state in
+// `metadata.widgets`. Its ordinary SVG/text output is the fallback for readers without
+// ipywidgets.
 
 import { executionCounts, isEvaluated, newCellId, uniqueCellId } from "./notebook-model.js";
 import * as WoxiWidgets from "./widgets.js";
@@ -98,14 +101,19 @@ function outputsFor(entry, executionCount, views, entryIndex) {
         if (item.plot3d) {
           out.push(executeResult({ "application/vnd.woxi.plot3d": item.plot3d }, executionCount));
         } else if (item.svg) {
-          out.push(
-            executeResult(
-              { "image/svg+xml": splitLines(item.svg), "text/plain": [""] },
-              executionCount
-            )
-          );
+          const data = { "image/svg+xml": splitLines(item.svg), "text/plain": [""] };
+          if (item.audio) {
+            data[item.mime || "audio/wav"] = splitLines(item.audio);
+          }
+          out.push(executeResult(data, executionCount));
         }
         break;
+      case "sound": {
+        const data = { [item.mime || "audio/wav"]: splitLines(item.audio || "") };
+        data["text/plain"] = item.label ? splitLines(item.label) : [""];
+        out.push(executeResult(data, executionCount));
+        break;
+      }
       case "manipulate": {
         const view = WoxiWidgets.viewOf(entry, i, item);
         if (!view || (!view.svg && !view.text)) break;
@@ -226,7 +234,28 @@ function outputToItems(output, models, input) {
   const svg = joinLines(data["image/svg+xml"]);
   const plot3d = data["application/vnd.woxi.plot3d"];
   if (plot3d && typeof plot3d === "object") return [{ type: "graphics", plot3d: plot3d }];
-  if (svg) return [{ type: text ? "text" : "graphics", text: text || undefined, svg: svg }];
+  let audioMime = null;
+  for (const key of Object.keys(data)) {
+    if (/^audio\//.test(key) && typeof data[key] !== "undefined") {
+      audioMime = key;
+      break;
+    }
+  }
+  const audio = audioMime ? joinLines(data[audioMime]) : "";
+  if (svg) {
+    return [
+      {
+        type: text ? "text" : "graphics",
+        text: text || undefined,
+        svg: svg,
+        audio: audioMime ? audio : undefined,
+        mime: audioMime || undefined,
+      },
+    ];
+  }
+  if (audioMime) {
+    return [{ type: "sound", audio: audio, mime: audioMime, label: text || undefined }];
+  }
   if (text) return [{ type: "text", text: text }];
   return [];
 }

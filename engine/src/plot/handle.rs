@@ -516,14 +516,19 @@ fn reply_picture(
     let payload = with_view(id, |entry| {
         picture_payload(id, entry, view.0, view.1, Some(scene))
     })?;
-    Ok(graphics_item_with_plot(svg, Some(&payload), None))
+    Ok(graphics_item_with_plot(svg, Some(&payload), None, None))
 }
 
 /// The reply to a request that brings samples only (`plot_refine`, `plot_densify`): no
 /// picture, so the labels on screen do not move while the samples are refreshed.
 fn reply_samples(id: u64) -> Result<String, PlotFailure> {
     let (payload, layer) = with_view(id, |entry| (samples_payload(id, entry), layer_of(entry)))?;
-    Ok(graphics_item_with_plot(None, Some(&payload), Some(&layer)))
+    Ok(graphics_item_with_plot(
+        None,
+        Some(&payload),
+        Some(&layer),
+        None,
+    ))
 }
 
 /// Evaluates the registered plot's call with its iterators bound to `padded_range(view, pad)`.

@@ -466,6 +466,58 @@ test("a 3D scene round-trips as its own MIME value", () => {
   assert.equal(notebook.cells[0].outputs[0].data["text/plain"], undefined);
 });
 
+test("a sound item round-trips through its audio MIME", () => {
+  const text = serialize({
+    entries: [
+      {
+        input: "Play[Sin[440 2 Pi t], {t, 0, 1}]",
+        executionCount: 1,
+        items: [{ type: "sound", audio: "UklGRg==", mime: "audio/wav", label: "tone.wav" }],
+      },
+    ],
+  });
+  const notebook = JSON.parse(text);
+  const data = notebook.cells[0].outputs[0].data;
+  assert.equal(data["audio/wav"].join(""), "UklGRg==");
+  assert.equal(data["text/plain"].join(""), "tone.wav");
+  const parsed = parse(text);
+  const item = parsed.entries[0].items[0];
+  assert.equal(item.type, "sound");
+  assert.equal(item.audio, "UklGRg==");
+  assert.equal(item.mime, "audio/wav");
+  assert.equal(item.label, "tone.wav");
+});
+
+test("embedded music audio round-trips beside its SVG", () => {
+  const text = serialize({
+    entries: [
+      {
+        input: 'MusicScore[{MusicNote["C4"]}]',
+        executionCount: 1,
+        items: [
+          {
+            type: "graphics",
+            svg: '<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>',
+            audio: "UklGRg==",
+            mime: "audio/wav",
+          },
+        ],
+      },
+    ],
+  });
+  const notebook = JSON.parse(text);
+  const data = notebook.cells[0].outputs[0].data;
+  assert.match(data["image/svg+xml"].join(""), /<svg/);
+  assert.equal(data["audio/wav"].join(""), "UklGRg==");
+  assert.equal(data["text/plain"].join(""), "");
+  const parsed = parse(text);
+  const item = parsed.entries[0].items[0];
+  assert.equal(item.type, "graphics");
+  assert.match(item.svg, /<svg/);
+  assert.equal(item.audio, "UklGRg==");
+  assert.equal(item.mime, "audio/wav");
+});
+
 test("the file name helpers are stable", () => {
   // `displayTitle` strips the extension, not the directory: it is a label for the notebook.
   assert.equal(displayTitle("/tmp/My Notebook.ipynb"), "/tmp/My Notebook");

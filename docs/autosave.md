@@ -52,6 +52,8 @@ The current session's execution count is derived from the entries: the persisted
 |---|---|
 | typeset text | `execute_result`: `text/plain`, `image/svg+xml` |
 | graphics / plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
+| sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, empty `text/plain` (the label when present) |
+| `MusicScore` / graphics with embedded audio | `execute_result`: `image/svg+xml` plus `audio/<mime>`, empty `text/plain` |
 | `Manipulate` | standard widget-view MIME plus `metadata.widgets`. SVG/text fallback |
 | `Print` | stdout `stream` |
 | warning | stderr `stream` |

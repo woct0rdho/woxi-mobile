@@ -75,6 +75,7 @@ export function clearOutput(entry) {
   if (!entry || !entry.dom) return;
   invalidateEntry(entry);
   detachPlotControllers(entry);
+  WoxiRender.stopAudio(entry.dom.output);
   entry.dom.output.innerHTML = "";
   entry.output = "";
   entry.items = null;
@@ -143,8 +144,10 @@ export async function runEntry(entry) {
     entry.evaluatedInput = input;
     entry.executionCount = executionCount;
     entry.widgets = [];
+    WoxiRender.stopAudio(entry.dom.output);
     entry.dom.output.innerHTML = rendered.html;
     wireManipulate(entry.dom.output, entry);
+    WoxiRender.wireAudio(entry.dom.output);
     // Trim the empty margins Woxi's plot layout reserves (see render-output.js).
     // Do it before the markup is stored, so a later re-render keeps the trim.
     WoxiRender.fitGraphics(entry.dom.output);
@@ -175,6 +178,7 @@ export async function runEntry(entry) {
     entry.evaluatedInput = input;
     entry.executionCount = executionCount;
     entry.widgets = [];
+    WoxiRender.stopAudio(entry.dom.output);
     entry.dom.output.innerHTML =
       '<div class="woxi-out woxi-out-error">' + WoxiRender.escapeHtml(message) + "</div>";
     entry.output = WoxiPlot.markupOf(entry.dom.output);

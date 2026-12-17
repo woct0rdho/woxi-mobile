@@ -166,14 +166,9 @@ function renderOptions(head, options, extra) {
       action: "assist",
       detail: { kind: "option", name: shown[k].name },
       classes: "fn chip",
-      tooltip:
-        shown[k].name + (shown[k].value ? " \u2192 " + shown[k].value : "") + " (of " + head + ")",
     });
   }
-  keys.push({
-    ...CALL_KEY,
-    tooltip: "Options of " + head,
-  });
+  keys.push(CALL_KEY);
   this.renderRow(keys.concat(extra || [], [BACK_KEY]));
 }
 

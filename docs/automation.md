@@ -53,7 +53,7 @@ Get-WoxiLog 'plotperf'
 
 - `insert <text>` puts the text in the active entry, focuses it, leaves the caret at the end and evaluates it.
 - `add <text>` appends a new entry with that source and evaluates it, logging the setup and evaluation timings.
-- `type <text>` sets the active entry's text without evaluating it, focusing the field so the typing help sees the live selection.
+- `type <text>` sets the active entry's text without evaluating it, focusing the field so the typing help sees the live selection. It does not fire input events, so it does not schedule an autosave. Follow it with `adb shell input text ...` to type through the real input path.
 - `caret <at>` puts the caret at a character offset. `caret <start>,<end>` selects a range, the way the selection handles would.
 - `focus` logs whether the window has the focus that draws the caret (`window=`), which element the DOM focuses (`active=`), whether it is the active entry's textarea, and that textarea's selection.
 - `keys <label>` presses a key by its label, exactly as a tap would: the current page wins, otherwise the first page or bar page with that label. It logs the page, the input, the caret, shift and the entry count.
@@ -83,8 +83,9 @@ Get-WoxiLog 'plotperf'
 - `save <name>` writes the notebook through the system file picker.
 - `loadjson <json>` loads a notebook from JSON text, as if it had been opened.
 - `newnotebook` and `newtwice` exercise the name reservation and per-file pending writes.
-- `opennotebook <name>` opens an app-private notebook. `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
+- `opennotebook <name>` opens an app-private notebook (the log line includes `ok`/`failed` and how long the open blocked the page in ms). `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
 - `notebooklist` logs the native file list. `currentnotebook` logs the current filename. `dirty` logs whether the current revision has reached an autosave callback.
+- `savebench` saves the current notebook once and logs the timing split: `serialize` (building the JSON), `bytes`, `save` (the rest of the save call, i.e. the bridge handoff), `write` (until the native write's callback clears the dirty flag) and `total`.
 - `serialize` logs the notebook as JSON, which is what a round-trip check compares.
 
 ### Typing help

@@ -296,6 +296,30 @@ html, body {
   max-width: 100%;
   height: auto;
 }
+/* Sound output: a native audio player over the engine's data URI, keeping the card's
+   width. A MusicScore hides its embedded audio behind the play/stop buttons already
+   drawn in its SVG. */
+.woxi-sound { padding: 4px 4px; }
+.woxi-sound-player {
+  display: block;
+  width: 100%;
+  max-width: 520px;
+  color-scheme: light;
+}
+html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
+.woxi-sound-label {
+  font-family: var(--woxi-mono);
+  font-size: 12px;
+  color: var(--woxi-text-dim);
+  padding: 0 2px 2px;
+  overflow-wrap: anywhere;
+}
+.woxi-embedded-audio { display: none; }
+.woxi-music svg .music-button {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
 /* A plot that carries a view handle pans and zooms, so it claims its touches
    instead of letting the page scroll under the finger. A canvas over the picture
    carries the curve during a gesture (plot-layer.js), clipped to the plot box so it
@@ -481,7 +505,7 @@ html, body {
 
 /*
  * Four key rows on every page, so swiping never changes the height of the pad.
- * Pages differ only in how many columns they use (3, 6, 7 or 10).
+ * Pages differ only in how many columns they use (4, 6, 7 or 10).
  */
 .woxi-kb-keys {
   display: grid;
@@ -509,6 +533,7 @@ html, body {
 .woxi-key.woxi-key-fn { font-size: 12.5px; }
 .woxi-key.woxi-key-span-2 { grid-column: span 2; }
 .woxi-key.woxi-key-span-4 { grid-column: span 4; }
+.woxi-key.woxi-key-span-6 { grid-column: span 6; }
 .woxi-key.woxi-key-accent { background: var(--woxi-surface-3); color: var(--woxi-accent); font-weight: 600; }
 .woxi-key.woxi-key-danger { background: var(--woxi-surface-3); color: var(--woxi-danger); }
 .woxi-key.woxi-key-ok { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); font-weight: 600; }
@@ -527,14 +552,20 @@ html, body {
 .woxi-key.woxi-key-iconbtn svg { display: block; width: 18px; height: 18px; }
 
 /* Narrower keys need a smaller face to keep every label on one line. */
-.woxi-kb-keys[data-cols="3"] .woxi-key { font-size: 12.5px; }
-.woxi-kb-keys[data-cols="3"] .woxi-key-fn { font-size: 12px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key { font-size: 13px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key-fn { font-size: 11px; }
 .woxi-kb-keys[data-cols="6"] .woxi-key { font-size: 12px; }
 .woxi-kb-keys[data-cols="6"] .woxi-key-fn { font-size: 11px; }
 .woxi-kb-keys[data-cols="7"] .woxi-key { font-size: 14px; }
 .woxi-kb-keys[data-cols="7"] .woxi-key-fn { font-size: 12.5px; }
-/* Exceptions: labels (e.g. EulerGamma) that would otherwise be clipped. */
+/* Exceptions: labels (NIntegrate, ParametricPlot, SphericalPlot3D, CellularAutomaton)
+   that would otherwise be clipped. */
 .woxi-key.woxi-key-xs { font-size: 10.5px; }
+.woxi-key.woxi-key-xxs { font-size: 9.5px; }
+.woxi-key.woxi-key-xxxs { font-size: 9px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xs { font-size: 10.5px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxs { font-size: 9.5px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxxs { font-size: 9px; }
 .woxi-kb-keys[data-cols="6"] .woxi-key.woxi-key-xs { font-size: 10px; }
 
 /* Action bar: always one row high. Every button has the same width: the page's key
