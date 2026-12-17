@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Per-frame continuity of a plot gesture, from a screen recording.
 
 A gesture is only smooth if the curve moves by the same small step in every frame, and

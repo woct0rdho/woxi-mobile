@@ -7,10 +7,30 @@
 /*
  * The engine lays out typeset results with fixed advances (0.632 em per cell),
  * and its plot padding tables measure labels with Atkinson Hyperlegible Next.
- * Both faces ship in fonts/ so the device draws what the layout assumed. The
- * fallback fills the glyphs the primary mono needs but does not have (→, ∈,
- * Greek). See fonts/README.md.
+ * Both faces ship in fonts/ so the device draws what the layout assumed. Woxi
+ * Greek supplies upright Greek glyphs (Alegreya Medium + Iosevka LGC Omicron)
+ * at the same 0.632 em advance so Greek stays distinct from Latin without
+ * reserving color or marks, and the fallback fills remaining symbols (→, ∈,
+ * curly Greek variants). See fonts/README.md.
  */
+@font-face {
+  font-family: 'Woxi Greek';
+  src: url('../fonts/WoxiGreek-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  unicode-range: U+0370-03FF, U+1F00-1FFF;
+  font-display: block;
+}
+/* Keep single-letter Greek variables upright when Woxi SVG emits font-style="italic",
+   while Latin keeps Atkinson's synthesized oblique. */
+@font-face {
+  font-family: 'Woxi Greek';
+  src: url('../fonts/WoxiGreek-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+  unicode-range: U+0370-03FF, U+1F00-1FFF;
+  font-display: block;
+}
 @font-face {
   font-family: 'Atkinson Hyperlegible Mono';
   src: url('../fonts/AtkinsonHyperlegibleMono-Regular.ttf') format('truetype');
@@ -39,16 +59,30 @@
   font-style: normal;
   font-display: block;
 }
+/* Keep the seven Greek math-variant codepoints that fall through from Woxi Greek
+   (ϑ ϒ ϕ ϖ ϰ ϱ ϵ) upright when SVG emits font-style="italic", matching Woxi Greek. */
+@font-face {
+  font-family: 'Woxi Mono Fallback';
+  src: url('../fonts/WoxiMonoFallback.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+  unicode-range: U+03D1-03D2, U+03D5-03D6, U+03F0-03F1, U+03F5;
+  font-display: block;
+}
 
 :root {
-  /* The face the box layout reserves (0.632 em per cell) and the face its plot padding
-     tables measure labels with, see fonts/README.md. Both ship in the APK. */
-  --woxi-mono: 'Atkinson Hyperlegible Mono', 'Woxi Mono Fallback', monospace;
-  --woxi-prose: 'Atkinson Hyperlegible Next', sans-serif;
+  /* Woxi Greek sits ahead of Atkinson because Atkinson carries four Greek glyphs
+     (Δ, Ω, μ, π) that would otherwise stay sans while the rest of Greek is serif.
+     The face the box layout reserves (0.632 em per cell) and the face its plot padding
+     tables measure labels with, see fonts/README.md. All ship in the APK. */
+  --woxi-ui: 'Woxi Greek', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  --woxi-mono: 'Woxi Greek', 'Atkinson Hyperlegible Mono', 'Woxi Mono Fallback', monospace;
+  --woxi-prose: var(--woxi-ui);
   /* The size the box layout is asked for. A typeset SVG is sized in em against it
      (`typesetSvg` in render-output.js), so this is what a result draws at. */
   --woxi-out-size: 14px;
   /* Dark theme */
+  color-scheme: dark;
   --woxi-bg: #1e1e1e;
   --woxi-surface: #262626;
   --woxi-surface-2: #303030;
@@ -77,6 +111,7 @@
 
 html[data-theme="light"] {
   /* Light theme */
+  color-scheme: light;
   --woxi-bg: #ececec;
   --woxi-surface: #ffffff;
   --woxi-surface-2: #f0f0f0;
@@ -107,7 +142,7 @@ html, body {
   height: 100%;
   background: var(--woxi-bg);
   color: var(--woxi-text);
-  font-family: system-ui, sans-serif;
+  font-family: var(--woxi-ui);
   font-size: 15px;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
@@ -204,7 +239,8 @@ html, body {
   flex: 0 0 22px;
   padding-top: 9px;
   text-align: right;
-  font-family: monospace;
+  font-family: var(--woxi-ui);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--woxi-text-dim);
 }
@@ -221,13 +257,14 @@ html, body {
   border: 1px solid var(--woxi-border);
   border-radius: 8px;
   padding: 8px 10px;
-  font-family: monospace;
+  font-family: var(--woxi-mono);
   font-size: 15px;
   line-height: 1.35;
   caret-color: var(--woxi-accent);
   outline: none;
 }
 .woxi-entry.woxi-active .woxi-entry-input { border-color: var(--woxi-accent); }
+html[data-theme="light"] .woxi-entry-input { background: var(--woxi-surface); }
 
 .woxi-entry-output { margin-top: 8px; }
 .woxi-entry-output:empty { display: none; }
@@ -308,7 +345,7 @@ html, body {
 }
 html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 .woxi-sound-label {
-  font-family: var(--woxi-mono);
+  font-family: var(--woxi-ui);
   font-size: 12px;
   color: var(--woxi-text-dim);
   padding: 0 2px 2px;
@@ -391,25 +428,29 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 }
 
 .woxi-out-warning {
-  padding: 6px 8px;
+  padding: 8px 10px;
   margin: 4px 0;
   border-left: 3px solid var(--woxi-warning);
+  border-radius: 0 6px 6px 0;
   background: var(--woxi-warning-bg);
   color: var(--woxi-warning-ink);
   font-family: var(--woxi-mono);
   font-size: 12.5px;
+  line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .woxi-out-error {
-  padding: 6px 8px;
+  padding: 8px 10px;
   margin: 4px 0;
   border-left: 3px solid var(--woxi-danger);
+  border-radius: 0 6px 6px 0;
   background: var(--woxi-error-bg);
   color: var(--woxi-error-ink);
   font-family: var(--woxi-mono);
   font-size: 12.5px;
+  line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -435,14 +476,14 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 }
 .woxi-control-label {
   flex: 0 0 auto;
-  font-family: monospace;
+  font-family: var(--woxi-mono);
   font-size: 13px;
   color: var(--woxi-text-dim);
   min-width: 24px;
 }
 .woxi-control-value {
   flex: 0 0 auto;
-  font-family: monospace;
+  font-family: var(--woxi-mono);
   font-size: 13px;
   color: var(--woxi-text);
   min-width: 44px;
@@ -522,7 +563,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   background: var(--woxi-surface-2);
   color: var(--woxi-text);
   font-size: 15px;
-  font-family: monospace;
+  font-family: var(--woxi-mono);
   cursor: pointer;
   padding: 0;
   overflow: hidden;
@@ -534,9 +575,12 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 .woxi-key.woxi-key-span-2 { grid-column: span 2; }
 .woxi-key.woxi-key-span-4 { grid-column: span 4; }
 .woxi-key.woxi-key-span-6 { grid-column: span 6; }
-.woxi-key.woxi-key-accent { background: var(--woxi-surface-3); color: var(--woxi-accent); font-weight: 600; }
+/* Command keys (Eval, Undo/Redo/Insert/Delete, Cut/Copy/Paste/Format, +N/⋯, ⚠ N)
+   use the UI font so they read as app actions rather than literal Wolfram input. */
+.woxi-key.woxi-key-cmd { font-family: var(--woxi-ui); }
+.woxi-key.woxi-key-accent { background: var(--woxi-surface-3); color: var(--woxi-accent); font-weight: 500; }
 .woxi-key.woxi-key-danger { background: var(--woxi-surface-3); color: var(--woxi-danger); }
-.woxi-key.woxi-key-ok { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); font-weight: 600; }
+.woxi-key.woxi-key-ok { background: var(--woxi-accent-dim); color: var(--woxi-on-accent); font-weight: 500; }
 .woxi-key.woxi-key-dim { color: var(--woxi-text-dim); }
 /*
  * Shift has three looks so the modes cannot be confused: plain when off, the dim accent
@@ -551,22 +595,23 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 .woxi-key.woxi-key-iconbtn { display: inline-flex; align-items: center; justify-content: center; }
 .woxi-key.woxi-key-iconbtn svg { display: block; width: 18px; height: 18px; }
 
-/* Narrower keys need a smaller face to keep every label on one line. */
-.woxi-kb-keys[data-cols="4"] .woxi-key { font-size: 13px; }
-.woxi-kb-keys[data-cols="4"] .woxi-key-fn { font-size: 11px; }
-.woxi-kb-keys[data-cols="6"] .woxi-key { font-size: 12px; }
-.woxi-kb-keys[data-cols="6"] .woxi-key-fn { font-size: 11px; }
+/* Narrower keys need a smaller face to keep every label on one line at Atkinson
+   Mono's 0.632 em advance. */
+.woxi-kb-keys[data-cols="4"] .woxi-key { font-size: 12.5px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key-fn { font-size: 10.5px; }
+.woxi-kb-keys[data-cols="6"] .woxi-key { font-size: 11px; }
+.woxi-kb-keys[data-cols="6"] .woxi-key-fn { font-size: 10px; }
 .woxi-kb-keys[data-cols="7"] .woxi-key { font-size: 14px; }
-.woxi-kb-keys[data-cols="7"] .woxi-key-fn { font-size: 12.5px; }
+.woxi-kb-keys[data-cols="7"] .woxi-key-fn { font-size: 12px; }
 /* Exceptions: labels (NIntegrate, ParametricPlot, SphericalPlot3D, CellularAutomaton)
    that would otherwise be clipped. */
-.woxi-key.woxi-key-xs { font-size: 10.5px; }
-.woxi-key.woxi-key-xxs { font-size: 9.5px; }
-.woxi-key.woxi-key-xxxs { font-size: 9px; }
-.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xs { font-size: 10.5px; }
-.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxs { font-size: 9.5px; }
-.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxxs { font-size: 9px; }
-.woxi-kb-keys[data-cols="6"] .woxi-key.woxi-key-xs { font-size: 10px; }
+.woxi-key.woxi-key-xs { font-size: 10px; }
+.woxi-key.woxi-key-xxs { font-size: 8.75px; }
+.woxi-key.woxi-key-xxxs { font-size: 8.25px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xs { font-size: 10px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxs { font-size: 8.75px; }
+.woxi-kb-keys[data-cols="4"] .woxi-key.woxi-key-xxxs { font-size: 8.25px; }
+.woxi-kb-keys[data-cols="6"] .woxi-key.woxi-key-xs { font-size: 9px; }
 
 /* Action bar: always one row high. Every button has the same width: the page's key
    count equally divides the row (4, 5 or 6 buttons on the context page). Long chip and
@@ -580,9 +625,9 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 }
 .woxi-kb-actions .woxi-key { height: 46px; }
 .woxi-kb-actions .woxi-key-fn { font-size: 14px; }
-.woxi-kb-actions[data-bar="2"] .woxi-key { font-size: 13px; }
+.woxi-kb-actions[data-bar="2"] .woxi-key { font-size: 14px; }
 .woxi-kb-actions[data-bar="3"] .woxi-key { font-size: 14px; }
-.woxi-kb-actions .woxi-key-chip { font-size: 12px; }
+.woxi-kb-actions .woxi-key-chip { font-size: 14px; }
 .woxi-kb-actions .woxi-key-sig { font-size: 11.5px; }
 
 /* overlay / sheet */
@@ -592,26 +637,80 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   inset: 0;
   bottom: var(--woxi-ime-height, 0px);
   z-index: 30;
+  overflow: hidden;
   background: var(--woxi-overlay);
   display: flex;
   align-items: flex-end;
 }
 #woxi-sheet {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-height: min(78vh, 100%);
-  overflow-y: auto;
   background: var(--woxi-surface);
   border-top-left-radius: 14px;
   border-top-right-radius: 14px;
   border-top: 1px solid var(--woxi-border);
-  padding: 12px 12px calc(18px + max(env(safe-area-inset-bottom, 0px), var(--woxi-inset-bottom, 0px))) 12px;
+}
+.woxi-sheet-handle {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px 0;
+  touch-action: none;
+  cursor: grab;
+}
+.woxi-sheet-handle:active { cursor: grabbing; }
+.woxi-sheet-handle span {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--woxi-text-dim);
+  opacity: 0.45;
+}
+#woxi-sheet-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px 6px 12px;
+  border-bottom: 1px solid var(--woxi-border);
+  touch-action: none;
 }
 #woxi-sheet-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--woxi-text-dim);
-  padding: 4px 6px 10px 6px;
+  padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#woxi-sheet-close,
+#woxi-assist-close {
+  flex: 0 0 auto;
+  background: transparent;
+  border: none;
+  color: var(--woxi-accent);
+  font: inherit;
+  font-size: 13px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+#woxi-sheet-close:active,
+#woxi-assist-close:active { background: var(--woxi-surface-2); }
+#woxi-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 12px calc(18px + max(env(safe-area-inset-bottom, 0px), var(--woxi-inset-bottom, 0px))) 12px;
 }
 .woxi-sheet-item {
   display: block;
@@ -628,6 +727,14 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 }
 .woxi-sheet-item:active { background: var(--woxi-surface-2); }
 .woxi-sheet-item small { display: block; color: var(--woxi-text-dim); font-size: 12px; margin-top: 2px; }
+.woxi-sheet-item-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.woxi-sheet-item-body { flex: 1 1 auto; min-width: 0; }
+.woxi-sheet-check { flex: 0 0 auto; width: 1.2em; text-align: right; color: var(--woxi-accent); font-size: 15px; }
 .woxi-sheet-item-danger { color: var(--woxi-danger); }
 .woxi-sheet-row {
   display: flex;
@@ -703,7 +810,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 /* typing help: the context bar and its sheet */
 
 /* Chips on the context bar: a name that can be accepted with one tap. */
-.woxi-key.woxi-key-chip { color: var(--woxi-accent); font-size: 12px; }
+.woxi-key.woxi-key-chip { color: var(--woxi-accent); font-size: 14px; padding: 0 4px; }
 /* Chips and the signature are flex-centered and wrap their content so fitBar can shrink
    the label without changing the equal-width button. */
 .woxi-key.woxi-key-chip,
@@ -728,6 +835,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   position: fixed;
   inset: 0;
   z-index: 31;
+  overflow: hidden;
   display: flex;
   align-items: flex-end;
   background: var(--woxi-overlay);
@@ -747,8 +855,9 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 2px 8px;
+  padding: 2px 8px 6px 8px;
   border-bottom: 1px solid var(--woxi-border);
+  touch-action: pan-x;
 }
 #woxi-assist-tabs { flex: 1 1 auto; display: flex; gap: 2px; min-width: 0; }
 .woxi-assist-tab {
@@ -761,15 +870,6 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   border-radius: 8px;
 }
 .woxi-assist-tab.woxi-on { background: var(--woxi-surface-3); color: var(--woxi-text); }
-#woxi-assist-close {
-  flex: 0 0 auto;
-  background: transparent;
-  border: none;
-  color: var(--woxi-accent);
-  font: inherit;
-  font-size: 13px;
-  padding: 9px 10px;
-}
 #woxi-assist-body {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -791,8 +891,10 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   text-align: left;
 }
 .woxi-assist-row:active { background: var(--woxi-surface-2); }
-.woxi-assist-name { flex: 0 0 auto; font-family: monospace; font-size: 14px; }
-.woxi-assist-example-code { flex: 1 1 auto; min-width: 0; font-family: monospace; font-size: 13px; color: var(--woxi-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.woxi-assist-name { flex: 0 0 auto; font-family: var(--woxi-mono); font-size: 14px; }
+.woxi-assist-label { flex: 0 0 auto; font-size: 14px; }
+.woxi-assist-code { font-family: var(--woxi-mono); font-size: 12px; }
+.woxi-assist-example-code { flex: 1 1 auto; min-width: 0; font-family: var(--woxi-mono); font-size: 13px; color: var(--woxi-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .woxi-assist-desc {
   flex: 1 1 auto;
   min-width: 0;
@@ -802,10 +904,11 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.woxi-assist-goto .woxi-assist-desc { text-align: right; }
 .woxi-assist-meta { flex: 0 0 auto; color: var(--woxi-text-dim); font-size: 11px; }
 .woxi-assist-empty { color: var(--woxi-text-dim); font-size: 13px; padding: 14px 6px; }
 .woxi-assist-about { padding: 6px 0 10px 0; }
-.woxi-assist-about-name { font-family: monospace; font-size: 17px; margin-bottom: 6px; padding: 0 6px; }
+.woxi-assist-about-name { font-family: var(--woxi-mono); font-size: 17px; margin-bottom: 6px; padding: 0 6px; }
 .woxi-assist-about-line { font-size: 13px; line-height: 1.5; margin: 3px 0; padding: 0 6px; }
 /* Read-only Woxi documentation body in the About card. */
 .woxi-assist-doc-heading { margin: 12px 6px 4px; color: var(--woxi-text); font-family: var(--woxi-prose); line-height: 1.35; }
@@ -815,12 +918,12 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 .woxi-assist-doc-p { margin: 4px 6px; font-size: 13px; line-height: 1.5; }
 .woxi-assist-doc-list { margin: 4px 6px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
 .woxi-assist-doc-list li { margin: 2px 0; }
-.woxi-assist-doc-inline { background: var(--woxi-surface-2); border-radius: 4px; font-family: monospace; font-size: 12px; padding: 1px 4px; }
+.woxi-assist-doc-inline { background: var(--woxi-surface-2); border-radius: 4px; font-family: var(--woxi-mono); font-size: 12px; padding: 1px 4px; }
 .woxi-assist-doc-h3 .woxi-assist-doc-inline { background: transparent; color: var(--woxi-text); font-size: 13px; padding: 0; }
 .woxi-assist-doc-example { background: var(--woxi-surface-2); border-radius: 6px; margin: 4px 0; padding: 6px 6px; }
-.woxi-assist-doc-input { font-family: monospace; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; }
-.woxi-assist-doc-output { color: var(--woxi-text-dim); font-family: monospace; font-size: 12px; line-height: 1.4; margin-top: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.woxi-assist-doc-code { background: var(--woxi-surface-2); border-radius: 6px; font-family: monospace; font-size: 12px; line-height: 1.4; margin: 4px 0; overflow-wrap: anywhere; padding: 6px 6px; white-space: pre-wrap; }
+.woxi-assist-doc-input { font-family: var(--woxi-mono); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; }
+.woxi-assist-doc-output { color: var(--woxi-text-dim); font-family: var(--woxi-mono); font-size: 12px; line-height: 1.4; margin-top: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.woxi-assist-doc-code { background: var(--woxi-surface-2); border-radius: 6px; font-family: var(--woxi-mono); font-size: 12px; line-height: 1.4; margin: 4px 0; overflow-wrap: anywhere; padding: 6px 6px; white-space: pre-wrap; }
 .woxi-assist-call-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .woxi-assist-call-head .woxi-assist-about-name { margin-bottom: 0; font-size: 19px; line-height: 1.25; }
 /* Section titles sit on a divider and share the rows' text indent. */
@@ -867,7 +970,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
    not shift the card. */
 .woxi-assist-slotgroup { border: 1px solid transparent; border-radius: 8px; }
 .woxi-assist-slotgroup-on { border-color: var(--woxi-accent); }
-.woxi-assist-slot-name { font-family: monospace; font-size: 14px; line-height: 1.2; }
+.woxi-assist-slot-name { font-family: var(--woxi-mono); font-size: 14px; line-height: 1.2; }
 .woxi-assist-slot-on .woxi-assist-slot-name { color: var(--woxi-accent); font-weight: 600; }
 .woxi-assist-slot-role {
   flex: 0 0 auto;
@@ -892,7 +995,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   border-radius: 999px;
   color: var(--woxi-text);
   font: inherit;
-  font-family: monospace;
+  font-family: var(--woxi-mono);
   font-size: 12px;
   padding: 7px 12px;
   min-height: 32px;
@@ -908,7 +1011,7 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   color: var(--woxi-text);
   font: inherit;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
   min-height: 34px;
   padding: 6px 14px;
 }
@@ -941,5 +1044,26 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
 }
 .woxi-assist-issue-link { cursor: pointer; }
 .woxi-assist-issue-link:active { background: var(--woxi-surface-2); border-radius: 8px; }
-.woxi-assist-issue .woxi-assist-chip { flex: 0 0 auto; align-self: center; }
-.woxi-assist-issue-code { background: var(--woxi-surface-2); border-radius: 4px; font-family: monospace; font-size: 12px; padding: 1px 4px; }
+.woxi-assist-issue .woxi-assist-chip { flex: 0 0 auto; align-self: center; font-family: var(--woxi-ui); }
+.woxi-assist-issue-code { background: var(--woxi-surface-2); border-radius: 4px; font-family: var(--woxi-mono); font-size: 12px; padding: 1px 4px; }
+
+/* Transient feedback pill. Anchored below the top bar so it stays visible above sheets,
+   the in-app keyboard and the system IME. */
+#woxi-toast {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--woxi-border);
+  background: var(--woxi-toast-bg);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  z-index: 50;
+  pointer-events: none;
+}

@@ -1,7 +1,7 @@
 // The bar above the keys: idle keys, signature progress, iterator chips, candidate
 // chips and warnings, plus the refresh loop that chooses which of those rows to show.
 
-import { MAX_CHIPS } from "./assist-shared.js";
+import { MAX_CHIPS, overflowKey } from "./assist-shared.js";
 import { escapeHtml } from "./html.js";
 import { BACK_KEY, BARS, CONTEXT_PAGE, EVAL_KEY } from "./keyboard-pages.js";
 
@@ -230,13 +230,7 @@ function chipKeys(names, details, total) {
       classes: dimmed ? "fn chip dim" : "fn chip",
     });
   }
-  const hidden = total - shown;
-  keys.push({
-    label: hidden > 0 ? "+" + hidden : "\u22EF",
-    action: "assist",
-    detail: { kind: "more" },
-    classes: "fn",
-  });
+  keys.push(overflowKey(total - shown, "more"));
   return keys.concat(warningKeys, [BACK_KEY]);
 }
 

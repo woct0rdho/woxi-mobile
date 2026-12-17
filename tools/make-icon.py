@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Generate the Woxi Mobile launcher icon: the traced W on wheels, on Woxi's black.
 
 The artwork is the composition from tools/make-woxi-mobile.py - Woxi's traced mark

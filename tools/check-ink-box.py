@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Compare the curve's ink box between screenshots of the same plot.
 
 Run with adb: python tools/check-ink-box.py shot1.png [shot2.png ...]

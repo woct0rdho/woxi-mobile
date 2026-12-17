@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Compose "Woxi Mobile": the traced W with two wheels under it.
 
 The body is exactly the traced mark (design/woxi-mark.json, produced by

@@ -44,13 +44,21 @@ cargo clippy --profile fast --all-targets -- -D warnings
 cargo test --profile fast -- --test-threads=1
 ```
 
-See `.github/workflows/lint.yml` for lints and tests other than Rust.
+See `.github/workflows/ci.yml` for lints and tests other than Rust.
+
+Enable the git hooks once per clone:
+
+```pwsh
+git config core.hooksPath .githooks
+```
 
 ## Keeping rebuilds warm
 
 Once the first `fast` build has populated `engine/target/fast`, a change to `engine/src` costs about two seconds: the wrapper crate recompiles and the test binary relinks. `cargo clippy` over the same tree is under a second, and `cargo fmt --check` is instant.
 
-A four-minute rebuild means the interpreter itself is being compiled again, and that only happens when `woxi`, `engine/Cargo.toml` or `engine/Cargo.lock` changes, or when its artifacts under `engine/target/fast` are deleted. A commit does not: `woxi`'s build script asks cargo to watch `.git/HEAD` and the branch ref to stamp its own version, but it runs inside the registry copy of the crate, where no `.git` exists, so those watches are dropped (checked by touching both files: the wrapper rebuilt in two seconds, `woxi` stayed fresh). The NDK path is pinned by `tools/build-engine.ps1`, so the environment cargo records for build scripts is the same on every run. `target/fast/build/<crate>-<hash>/` holds what a build script generated; `woxi` generates its tables there, so removing that directory re-runs the script and recompiles `woxi` on the next build. Do not prune target subdirectories by hand: if space is needed, delete `engine/target/<profile>` as a whole and accept one cold build.
+A four-minute rebuild means the interpreter itself is being compiled again, and that only happens when `woxi`, `engine/Cargo.toml` or `engine/Cargo.lock` changes, or when its artifacts under `engine/target/fast` are deleted. A commit does not: `woxi`'s build script asks cargo to watch `.git/HEAD` and the branch ref to stamp its own version, but it runs inside the registry copy of the crate, where no `.git` exists, so those watches are dropped (checked by touching both files: the wrapper rebuilt in two seconds, `woxi` stayed fresh).
+
+The NDK path is pinned by `tools/build-engine.ps1`, so the environment cargo records for build scripts is the same on every run. `target/fast/build/<crate>-<hash>/` holds what a build script generated; `woxi` generates its tables there, so removing that directory re-runs the script and recompiles `woxi` on the next build. Do not prune target subdirectories by hand: if space is needed, delete `engine/target/<profile>` as a whole and accept one cold build.
 
 Clippy is a second graph (check-only units) next to the test build, so it type-checks every dependency once per change to one. Afterward it stays warm across edits of `engine/src`. `--no-deps` keeps the lints to this crate, which is what a plain run does anyway.
 

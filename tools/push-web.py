@@ -10,7 +10,7 @@ Usage (from the repo, with the automation debug build installed and running):
     python tools/push-web.py                          # push all assets and reload
     python tools/push-web.py app/src/main/assets/www/js/assist-bar.js
     python tools/push-web.py --no-reload css/app.css  # path relative to www/ is accepted
-    python tools/push-web.py --clear --no-reload       # drop hot overrides, use APK assets
+    python tools/push-web.py --clear --no-reload      # drop hot overrides, use APK assets
 """
 
 import os

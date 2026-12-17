@@ -418,7 +418,7 @@ test("an options row with a warning drops to two chips", () => {
   );
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "Frame", "Axes", "opts", "⚠ 1", "←"]
+    ["Eval", "Frame", "Axes", "+2", "⚠ 1", "←"]
   );
 });
 
@@ -944,10 +944,10 @@ test("the signature and the options key open the Call card, without an arrow", (
   assert.equal(callKeys()[0].label, "signature");
   assist.renderOptions("Plot", [{ name: "Frame", value: "False" }], []);
   assert.equal(callKeys().length, 1);
-  assert.equal(callKeys()[0].label, "opts");
+  assert.equal(callKeys()[0].label, "⋯");
   assist.sheetOpen = false;
   assist.renderOptions("Plot", [{ name: "Frame", value: "False" }], []);
-  assert.equal(callKeys()[0].label, "opts");
+  assert.equal(callKeys()[0].label, "⋯");
 });
 
 test("every card-opening key opens its page, switches to it, or closes when already there", () => {

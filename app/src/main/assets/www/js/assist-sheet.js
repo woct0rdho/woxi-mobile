@@ -6,6 +6,7 @@
 import { callArgumentRange, identifierEnd, prefixSpan, scanContext } from "./assist-scan.js";
 import { escapeHtml } from "./html.js";
 import { roleLabel, STATUS_LABEL } from "./prototypes.js";
+import { attachSheetDrag, resetSheetDrag } from "./sheet-drag.js";
 
 const EXAMPLE_ROWS = 3;
 
@@ -32,6 +33,7 @@ function buildSheet() {
   root.className = "woxi-hidden";
   root.innerHTML =
     '<div id="woxi-assist-panel">' +
+    '<div class="woxi-sheet-handle" aria-hidden="true"><span></span></div>' +
     '<div id="woxi-assist-head">' +
     '<div id="woxi-assist-tabs">' +
     '<button type="button" class="woxi-assist-tab" data-tab="matches" tabindex="-1">Matches</button>' +
@@ -61,6 +63,16 @@ function buildSheet() {
   root.querySelector("#woxi-assist-close").addEventListener("click", function () {
     self.closeSheet();
   });
+  attachSheetDrag(
+    /** @type {HTMLElement | null} */ (root.querySelector("#woxi-assist-panel")),
+    [
+      /** @type {HTMLElement | null} */ (root.querySelector(".woxi-sheet-handle")),
+      /** @type {HTMLElement | null} */ (root.querySelector("#woxi-assist-head")),
+    ],
+    function () {
+      self.closeSheet();
+    }
+  );
   const tabs = root.querySelectorAll(".woxi-assist-tab");
   for (let i = 0; i < tabs.length; i += 1) {
     tabs[i].addEventListener("click", function (event) {
@@ -152,6 +164,7 @@ function openSheet(tab) {
   // The scrim stops above the keys: the keyboard stays usable, so typing keeps
   // narrowing the list while it is open.
   this.dom.style.bottom = height + "px";
+  resetSheetDrag(/** @type {HTMLElement | null} */ (this.dom.querySelector("#woxi-assist-panel")));
   this.dom.classList.remove("woxi-hidden");
   this.sheetScrollKey = "";
   this.ensureCatalog();
@@ -176,7 +189,12 @@ function closeSheet() {
   if (!this.sheetOpen) return;
   this.sheetOpen = false;
   this.about = null;
-  if (this.dom) this.dom.classList.add("woxi-hidden");
+  if (this.dom) {
+    resetSheetDrag(
+      /** @type {HTMLElement | null} */ (this.dom.querySelector("#woxi-assist-panel"))
+    );
+    this.dom.classList.add("woxi-hidden");
+  }
   // A candidates list requested while the sheet was open used the sheet's larger
   // limit. Ask for the bar's list again so a warning can repaint it.
   if (this.requestCurrentMatches) this.requestCurrentMatches();
@@ -227,7 +245,7 @@ function emptyHint() {
   if (prefix) return 'No match for "' + prefix + '".';
   if (this.catalog && this.catalog.total) {
     return (
-      this.catalog.total + " symbols from Woxi " + this.catalog.version + " \u2014 type a name."
+      this.catalog.total + " symbols from Woxi " + this.catalog.version + " . Type a name."
     );
   }
   return "Type a name to see matches.";
@@ -284,7 +302,7 @@ function optionRows(options, used) {
         escapeHtml(name) +
         escapeHtml(set) +
         "</span>" +
-        '<span class="woxi-assist-desc">' +
+        '<span class="woxi-assist-desc woxi-assist-code">' +
         escapeHtml(value || "") +
         "</span>" +
         "</button>"
@@ -643,17 +661,17 @@ function aboutRows() {
       rows.push('<div class="woxi-assist-about-name">' + escapeHtml(name) + "</div>");
       if (defined) {
         rows.push(
-          '<button type="button" class="woxi-assist-row" tabindex="-1" data-assist-goto="' +
+          '<button type="button" class="woxi-assist-row woxi-assist-goto" tabindex="-1" data-assist-goto="' +
             escapeHtml(name) +
-            '"><span class="woxi-assist-name">defined in entry ' +
+            '"><span class="woxi-assist-label">defined in entry ' +
             (defined.entry + 1) +
-            '</span><span class="woxi-assist-desc">go to definition</span></button>'
+            '</span><span class="woxi-assist-desc">go to definition \u203a</span></button>'
         );
         if (defined.params && defined.params.length) {
           rows.push(
-            '<div class="woxi-assist-about-line">parameters: ' +
+            '<div class="woxi-assist-about-line">parameters: <span class="woxi-assist-code">' +
               escapeHtml(defined.params.join(", ")) +
-              "</div>"
+              "</span></div>"
           );
         }
       } else {
@@ -688,7 +706,7 @@ function aboutRows() {
         meta.arity[1] === null
           ? meta.arity[0] + " or more arguments"
           : meta.arity[0] === meta.arity[1]
-            ? meta.arity[0] + " argument(s)"
+            ? meta.arity[0] + (meta.arity[0] === 1 ? " argument" : " arguments")
             : meta.arity[0] + " to " + meta.arity[1] + " arguments";
       lines.push('<div class="woxi-assist-about-line">' + escapeHtml(arity) + "</div>");
     }
@@ -710,9 +728,9 @@ function aboutRows() {
       );
       if (defined.params && defined.params.length) {
         lines.push(
-          '<div class="woxi-assist-about-line">parameters: ' +
+          '<div class="woxi-assist-about-line">parameters: <span class="woxi-assist-code">' +
             escapeHtml(defined.params.join(", ")) +
-            "</div>"
+            "</span></div>"
         );
       }
     }

@@ -3,6 +3,7 @@
 
 import { activeEntry, focusInput } from "./entries.js";
 import { el, els, keepFocus } from "./runtime.js";
+import { resetSheetDrag } from "./sheet-drag.js";
 
 // A sheet-to-sheet command closes the current sheet and opens the next one. The close path
 // restores focus in a deferred task. That task must not focus the entry behind the new
@@ -12,9 +13,11 @@ let sheetGeneration = 0;
 
 export function openSheet(title, build) {
   sheetGeneration += 1;
+  resetSheetDrag(els.sheet);
   els.sheetTitle.textContent = title;
   els.sheetBody.innerHTML = "";
   build(els.sheetBody);
+  els.sheetBody.scrollTop = 0;
   els.overlay.className = "";
   // The sheet is modal: the entry behind it must not keep taking text from a hardware
   // keyboard while the keystrokes are invisible. (Blurring also drops the IME connection,
@@ -36,6 +39,7 @@ export function closeSheet() {
   ) {
     active.blur();
   }
+  resetSheetDrag(els.sheet);
   els.overlay.className = "woxi-hidden";
   // A sheet is opened over an entry and never takes the caret for itself (see keepFocus),
   // so whatever made the field lose the focus - the native file picker, the window going
@@ -55,8 +59,16 @@ export function sheetButton(label, hint, handler, options) {
   btn.type = "button";
   if (options && options.danger) btn.classList.add("woxi-sheet-item-danger");
   keepFocus(btn);
-  btn.appendChild(el("span", null, label));
-  if (hint) btn.appendChild(el("small", null, hint));
+  const hasCheck = options && options.checked !== undefined;
+  const host = hasCheck ? el("span", "woxi-sheet-item-body") : btn;
+  if (hasCheck) btn.classList.add("woxi-sheet-item-check");
+  host.appendChild(el("span", null, label));
+  if (hint) host.appendChild(el("small", null, hint));
+  if (hasCheck) {
+    btn.appendChild(host);
+    btn.appendChild(el("span", "woxi-sheet-check", options.checked ? "\u2713" : ""));
+    if (options.checked) btn.setAttribute("aria-current", "true");
+  }
   btn.addEventListener("click", function () {
     closeSheet();
     void handler();

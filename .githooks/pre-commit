@@ -1,0 +1,15 @@
+#!/bin/sh
+# Ruff does not run its EXE001/EXE002 rules on Windows or WSL: ruff reads filesystem
+# permission bits, not git's index mode. Windows has no permission bits, so a file staged
+# with a shebang and mode 100644 only fails in Linux CI. Check the index, which is what
+# CI checks out on Linux. Enable the hooks once per clone:
+# `git config core.hooksPath .githooks`
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+for python in python3 python; do
+    if command -v "$python" >/dev/null 2>&1 && "$python" --version >/dev/null 2>&1; then
+        exec "$python" tools/check-executable.py
+    fi
+done
+echo "pre-commit: no python3/python found. Cannot check git executable bits" >&2
+exit 1

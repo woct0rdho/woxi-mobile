@@ -4,12 +4,14 @@
 // Hyperlegible Next) and measures its advance with the canvas. A headless layout (the unit tests)
 // installs a fallback measure with `setFallbackMeasure`. The app never does.
 
-const PLOT_FONT = '"Atkinson Hyperlegible Next", sans-serif';
+const PLOT_FONT = '"Woxi Greek", "Atkinson Hyperlegible Next", sans-serif';
 // Warm the face before the first measurement: the layout is measured once, from the first scene,
 // and a fallback face would size its rails and bands for different glyphs. The app also waits for
 // `document.fonts.ready` before it evaluates a restored notebook, so the warm-up is a head start.
+// Pass a Greek sample too because Woxi Greek is gated by `unicode-range`.
 if (typeof document !== "undefined" && document.fonts && document.fonts.load) {
   document.fonts.load("100px " + PLOT_FONT).catch(function () {});
+  document.fonts.load('100px "Woxi Greek"', "\u03B1").catch(function () {});
 }
 const LABEL_ASCENT = 1854 / 2048;
 const LABEL_LINE = 2288 / 2048;

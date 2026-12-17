@@ -50,6 +50,7 @@ import {
 import { refreshAssist, refreshBarState } from "./refresh.js";
 import * as WoxiRender from "./render-output.js";
 import { el, els, keepFocus, log, nativeCall, runtime, state, toast } from "./runtime.js";
+import { attachSheetDrag } from "./sheet-drag.js";
 import { closeSheet, openSheet, sheetButton } from "./sheets.js";
 import { loadThemeMode, setTheme } from "./theme.js";
 import {
@@ -93,13 +94,25 @@ export function showMenu() {
   });
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return (value >= 100 ? Math.round(value) : value.toFixed(1)) + " " + units[unit];
+}
+
 function fileSummary(file) {
   const parts = [];
   if (file.name === state.fileName) parts.push("current");
   if (Number.isFinite(file.modified)) {
     parts.push(new Date(file.modified).toLocaleString());
   }
-  if (Number.isFinite(file.size)) parts.push(file.size + " B");
+  if (Number.isFinite(file.size)) parts.push(formatBytes(file.size));
   return parts.join(" \u00b7 ");
 }
 
@@ -247,7 +260,7 @@ export function showOptions() {
   openSheet("Options", function (body) {
     body.appendChild(el("div", "woxi-sheet-text", "Theme"));
     const modes = [
-      ["system", "System", "follow the device setting"],
+      ["system", "System", ""],
       ["light", "Light", ""],
       ["dark", "Dark", ""],
     ];
@@ -255,9 +268,14 @@ export function showOptions() {
       const mode = entry[0];
       const selected = state.settings.theme === mode;
       body.appendChild(
-        sheetButton((selected ? "\u2713  " : "     ") + entry[1], entry[2], function () {
-          setTheme(mode);
-        })
+        sheetButton(
+          entry[1],
+          entry[2],
+          function () {
+            setTheme(mode);
+          },
+          { checked: selected }
+        )
       );
     });
   });
@@ -420,6 +438,7 @@ async function boot() {
   els.notebook = document.getElementById("woxi-notebook");
   els.title = document.getElementById("woxi-title");
   els.overlay = document.getElementById("woxi-overlay");
+  els.sheet = document.getElementById("woxi-sheet");
   els.sheetTitle = document.getElementById("woxi-sheet-title");
   els.sheetBody = document.getElementById("woxi-sheet-body");
   els.toast = document.getElementById("woxi-toast");
@@ -428,6 +447,12 @@ async function boot() {
   els.overlay.addEventListener("click", function (event) {
     if (event.target === els.overlay) closeSheet();
   });
+  keepFocus(document.getElementById("woxi-sheet-close")).addEventListener("click", closeSheet);
+  attachSheetDrag(
+    els.sheet,
+    [document.getElementById("woxi-sheet-handle"), document.getElementById("woxi-sheet-head")],
+    closeSheet
+  );
   // Rotation, keyboard and system-bar changes all change the wrapping width.
   window.addEventListener("resize", function () {
     autoGrowAll();
@@ -551,10 +576,22 @@ async function boot() {
     }
   }
   hideSplash();
+  // Textareas built while #woxi-app was hidden had scrollHeight 0. Grow them now that the
+  // shell is laid out, and again once the bundled faces (including unicode-range faces
+  // like Woxi Greek loaded lazily on first Greek text) finish loading.
+  autoGrowAll();
   // The outputs were restored from the file. Wait for the real face before fitting their
   // pictures, then leave the engine idle: evaluation is demand-driven, not a launch step.
   const fonts = window.document.fonts;
-  if (fonts) await fonts.ready;
+  if (fonts) {
+    await fonts.ready;
+    if (fonts.addEventListener) {
+      fonts.addEventListener("loadingdone", function () {
+        autoGrowAll();
+      });
+    }
+  }
+  autoGrowAll();
   for (let i = 0; i < state.entries.length; i += 1) {
     const entry = state.entries[i];
     if (entry.dom) WoxiRender.fitGraphics(entry.dom.output);

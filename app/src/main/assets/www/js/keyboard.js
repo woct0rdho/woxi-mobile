@@ -447,11 +447,25 @@ function Keyboard(handlers) {
 
 // rendering
 
+// True when a key runs a UI command (Eval, Undo/Delete, Cut/Paste, +N/⋯, warning)
+// rather than inserting or displaying Wolfram code. Command keys use the UI sans font so
+// they cannot be mistaken for literal input keys.
+function isCommandKey(key) {
+  if (!key.action) return false;
+  if (key.action !== "assist") return true;
+  const kind = key.detail && key.detail.kind;
+  if (kind === "issues" || kind === "more") return true;
+  // The options overflow key (`+N`/`⋯`) opens the Call card with a UI label. The signature
+  // also opens it, but renders Wolfram parameter names (via `key.html`) and stays monospaced.
+  return kind === "call" && key.html === undefined;
+}
+
 // The classes of one key: its classes, its span, and the app's state for it. Only
 // the app knows whether Undo has anything to undo, so it answers through `keyState`.
 // Splitting the responsibility this way keeps every page defined in this file.
 Keyboard.prototype.keyClasses = function (key) {
   let classes = "woxi-key";
+  if (isCommandKey(key)) classes += " woxi-key-cmd";
   if (key.classes) {
     classes +=
       " " +

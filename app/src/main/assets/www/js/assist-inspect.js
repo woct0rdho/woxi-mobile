@@ -2,7 +2,7 @@
 // The same cache feeds the options row, the call card, the About card and contextFor.
 
 import { scanContext } from "./assist-scan.js";
-import { CALL_KEY, MAX_CHIPS } from "./assist-shared.js";
+import { MAX_CHIPS, overflowKey } from "./assist-shared.js";
 import { BACK_KEY, EVAL_KEY } from "./keyboard-pages.js";
 import { curatedOptions } from "./prototypes.js";
 
@@ -150,10 +150,11 @@ function renderOptions(head, options, extra) {
   // buttons. A warning chip costs one chip slot.
   const limit = MAX_CHIPS - (extra && extra.length ? 1 : 0);
   const shown = [];
+  let available = 0;
   for (let i = 0; i < options.length; i += 1) {
     if (used[options[i].name]) continue;
-    shown.push(options[i]);
-    if (shown.length === limit) break;
+    available += 1;
+    if (shown.length < limit) shown.push(options[i]);
   }
   if (!shown.length) {
     this.renderIdle(extra);
@@ -168,7 +169,7 @@ function renderOptions(head, options, extra) {
       classes: "fn chip",
     });
   }
-  keys.push(CALL_KEY);
+  keys.push(overflowKey(available - shown.length, "call"));
   this.renderRow(keys.concat(extra || [], [BACK_KEY]));
 }
 

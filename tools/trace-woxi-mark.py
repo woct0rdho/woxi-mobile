@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Trace Woxi's "W" mark out of the logo bitmap into an SVG path.
 
 Woxi's only icon asset is `images/logo.png` in ad-si/Woxi - there is no SVG in

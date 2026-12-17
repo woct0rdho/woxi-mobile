@@ -5,7 +5,7 @@ The documentation pages under `tests/cli/**` of the Woxi repository are the
 hand-written reference pages (with executable `scrut` examples). This script:
 - Reads the pages at the pinned Woxi tag/commit (checks out a sparse clone at
   that commit if no local checkout is given).
-- Parses explicit `### \\`Fn[...]\\`` form headings (validated as symbolic forms) and
+- Parses explicit `` ### `Fn[...]` `` form headings (validated as symbolic forms) and
   derives additional forms from validated doc examples by parsing each example
   with Woxi's own parser and classifying its arguments to the page's function.
 - Validates documented examples by evaluating them with the pinned Woxi
@@ -376,7 +376,7 @@ def scan_docs(ci: Path):
                         }
                     )
             if head:
-                # Only the page's own `### \`Name[...]\`` headings.
+                # Only the page's own `` ### `Name[...]` `` headings.
                 for hm in re.finditer(r"(?m)^### `([A-Za-z][A-Za-z0-9]*)\[(.*)\]\`\s*$", text):
                     if hm.group(1) == head:
                         headings.append(

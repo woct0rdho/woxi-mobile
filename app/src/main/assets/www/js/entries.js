@@ -131,6 +131,13 @@ export function autoGrow(textarea) {
   const maxHeight = Math.round(window.innerHeight * MAX_INPUT_HEIGHT_RATIO);
   textarea.style.height = "0px";
   const contentHeight = textarea.scrollHeight;
+  // While the app shell is hidden (e.g. under the splash screen), scrollHeight is 0.
+  // Leave height unset instead of pinning the field to its 2px border.
+  if (contentHeight === 0) {
+    textarea.style.height = "";
+    textarea.style.overflowY = "hidden";
+    return;
+  }
   const height = Math.min(contentHeight + TEXTAREA_BORDER, maxHeight);
   textarea.style.height = height + "px";
   textarea.style.overflowY = contentHeight + TEXTAREA_BORDER > maxHeight ? "auto" : "hidden";

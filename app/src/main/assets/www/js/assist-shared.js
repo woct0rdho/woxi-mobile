@@ -14,17 +14,18 @@ export const PROTOCOL = {
 // The candidate/option row never shows more than this many name chips.
 export const MAX_CHIPS = 3;
 
-// The action keys shared by every row. A row adds its own keys between Eval and Back.
-// Every bar button has the same width (the page's key count divides the row equally).
-// The options row's call key is labelled `opts`. The function signature itself opens the
-// same Call card. Every card-opening key opens the sheet on its page, or closes the
-// sheet when that page is already shown.
-export const CALL_KEY = {
-  label: "opts",
-  action: "assist",
-  detail: { kind: "call" },
-  classes: "fn",
-};
+// Builds the sheet-opening overflow key (`+N` when items are hidden, `⋯` when every
+// item is already shown) shared by the completion row (`kind: "more"`) and the options
+// row (`kind: "call"`). Every card-opening key opens the sheet on its page, switches to
+// its page when open on another page, or closes the sheet when that page is already shown.
+export function overflowKey(hidden, kind) {
+  return {
+    label: hidden > 0 ? "+" + hidden : "\u22EF",
+    action: "assist",
+    detail: { kind: kind },
+    classes: "fn",
+  };
+}
 
 // The text left in the current argument after the name being typed. An options slot is
 // empty before and after the caret. `identifierEnd` skips the rest of a name, and

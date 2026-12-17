@@ -19,6 +19,7 @@ export const els = {
   notebook: null,
   title: null,
   overlay: null,
+  sheet: null,
   sheetTitle: null,
   sheetBody: null,
   toast: null,

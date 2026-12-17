@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Per-frame continuity of a 3D plot gesture, from a screen recording.
 
 A rotation, pan or zoom is only smooth if every frame moves the picture by about the same
