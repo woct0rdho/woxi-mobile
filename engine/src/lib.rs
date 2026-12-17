@@ -83,6 +83,10 @@ mod output;
 mod plot;
 mod scene3d;
 mod svg;
+// Link-time `--wrap` multiplexer for Android's 128-key `PTHREAD_KEYS_MAX` cap. Compiled on host
+// too so its `#[cfg(test)]` suite runs under `cargo test --lib`.
+#[cfg(any(target_os = "android", test))]
+mod tls;
 mod warnings;
 
 use jni::errors::LogErrorAndDefault;
