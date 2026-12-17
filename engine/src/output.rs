@@ -1,21 +1,31 @@
 //! Output items: what one evaluated statement renders as, in Jupyter's output shapes.
 
-use crate::json::json_escape;
+use serde_json::{json, Map, Value};
 
-pub(crate) fn item(kind: &str, text: &str, svg: Option<&str>) -> String {
-    match svg {
-        Some(svg) => format!(
-            "{{\"type\":\"{}\",\"text\":\"{}\",\"svg\":\"{}\"}}",
-            kind,
-            json_escape(text),
-            json_escape(svg)
-        ),
-        None => format!(
-            "{{\"type\":\"{}\",\"text\":\"{}\"}}",
-            kind,
-            json_escape(text)
-        ),
+use crate::json::json_escape;
+use crate::warnings::FormattedWarning;
+
+pub(crate) fn item(kind: &str, text: &str) -> String {
+    text_item(kind, text, None)
+}
+
+pub(crate) fn text_item(kind: &str, text: &str, mathml: Option<&str>) -> String {
+    let mut obj = Map::new();
+    obj.insert("type".into(), json!(kind));
+    obj.insert("text".into(), json!(text));
+    if let Some(mathml) = mathml {
+        obj.insert("mathml".into(), json!(mathml));
     }
+    Value::Object(obj).to_string()
+}
+
+pub(crate) fn warning_item(warning: &FormattedWarning) -> String {
+    json!({
+        "type": "warning",
+        "text": warning.text,
+        "spans": warning.spans,
+    })
+    .to_string()
 }
 
 /// A `graphics` item: the markup, and optionally the interactive-view handle of a 2D plot
@@ -57,15 +67,14 @@ pub(crate) fn graphics_item_with_plot(
 /// frontend turns it into an `<audio controls>` player. An empty `audio` still shows the
 /// player chrome (for file-backed `Audio` whose bytes the host cannot read).
 pub(crate) fn sound_item(audio: &woxi::AudioOutput) -> String {
-    let mut fields = vec![
-        "\"type\":\"sound\"".to_string(),
-        format!("\"audio\":\"{}\"", json_escape(&audio.base64)),
-        format!("\"mime\":\"{}\"", json_escape(&audio.mime)),
-    ];
+    let mut obj = Map::new();
+    obj.insert("type".into(), json!("sound"));
+    obj.insert("audio".into(), json!(audio.base64));
+    obj.insert("mime".into(), json!(audio.mime));
     if let Some(label) = &audio.label {
-        fields.push(format!("\"label\":\"{}\"", json_escape(label)));
+        obj.insert("label".into(), json!(label));
     }
-    format!("{{{}}}", fields.join(","))
+    Value::Object(obj).to_string()
 }
 
 /// A `graphics` item for a 3D picture whose geometry is drawn by the client. The SVG is

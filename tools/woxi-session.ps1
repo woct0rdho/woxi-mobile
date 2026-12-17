@@ -15,10 +15,25 @@
 $script:WoxiPackage = 'com.woctordho.woximobile'
 $script:WoxiLogCursor = 0
 
-function Get-WoxiLogRaw {
+function Get-WoxiLogCursor {
+  $tail = Invoke-Adb -Arguments @('logcat', '-d', '-t', '1', '-s', 'Woxi:*')
+  if ($tail -match '(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})') {
+    return $Matches[1]
+  }
+  $now = (Invoke-Adb -Arguments @('shell', "date '+%m-%d %H:%M:%S.000'")).Trim()
+  if ($now -match '^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}$') { return $now }
+  return ''
+}
+
+function Get-WoxiLogRaw([string]$since = '') {
   # adb returns one multi-line string. Split it so Select-String matches lines (the lines
   # end in CRLF on Windows, and a stray CR breaks an anchored pattern).
-  return ((Invoke-Adb -Arguments @('logcat', '-d', '-s', 'Woxi:*')) -split '\r?\n')
+  $args = if ($since) {
+    @('logcat', '-d', '-T', $since, '-s', 'Woxi:*')
+  } else {
+    @('logcat', '-d', '-s', 'Woxi:*')
+  }
+  return @((Invoke-Adb -Arguments $args) -split '\r?\n' | Where-Object { $_ -and $_ -notmatch '^--------- beginning of ' })
 }
 
 # All logcat lines (every tag), split, for diagnosing the WebView.
@@ -55,13 +70,14 @@ function Invoke-WoxiAction([string]$action, [string]$argument = '') {
 # action waits for its own line and not for an earlier one.
 function Invoke-WoxiActionWait([string]$action, [string]$argument = '', [int]$timeoutSec = 12) {
   $marker = 'test: done ' + [regex]::Escape($action) + '$'
-  $before = Get-WoxiLogRaw
+  $cursor = Get-WoxiLogCursor
+  $before = Get-WoxiLogRaw $cursor
   $beforeAll = $before.Count
   $beforeDone = @($before | Select-String -Pattern $marker).Count
   Invoke-WoxiAction $action $argument
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
-    $all = Get-WoxiLogRaw
+    $all = Get-WoxiLogRaw $cursor
     if (@($all | Select-String -Pattern $marker).Count -gt $beforeDone) {
       $new = @($all | Select-Object -Skip $beforeAll | ForEach-Object { ConvertTo-WoxiText $_ })
       return @(
@@ -70,7 +86,7 @@ function Invoke-WoxiActionWait([string]$action, [string]$argument = '', [int]$ti
         }
       )
     }
-    Start-Sleep -Milliseconds 50
+    Start-Sleep -Milliseconds 100
   }
   return @('(no reply within ' + $timeoutSec + 's)')
 }
@@ -92,12 +108,13 @@ function Test-WoxiAlive([int]$timeoutSec = 4) {
   # A dead WebView renderer logs nothing. Return false instead of waiting the full
   # timeout used by the old 20 s probe.
   $marker = 'test: done kb$'
-  $beforeAll = (Get-WoxiLogRaw | Measure-Object).Count
+  $cursor = Get-WoxiLogCursor
+  $beforeAll = (Get-WoxiLogRaw $cursor).Count
   Invoke-WoxiAction 'kb' ''
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   $step = 0
   while ((Get-Date) -lt $deadline) {
-    $all = Get-WoxiLogRaw
+    $all = Get-WoxiLogRaw $cursor
     if (@($all | Select-Object -Skip $beforeAll | Select-String -Pattern $marker).Count -gt 0) {
       return $true
     }
@@ -140,7 +157,7 @@ function Reset-WoxiSession([string]$Apk = '', [int]$settleSec = 6) {
 # uid, which is what "process is bad" means. Nothing in the app can clear that flag:
 # the phone has to be restarted.
 function Test-WoxiRendererBlocked {
-  $lines = ((Invoke-Adb -Arguments @('logcat', '-d')) -split "`n")
+  $lines = ((Invoke-Adb -Arguments @('logcat', '-d', '-t', '200', '-s', 'ActivityManager:*')) -split '\r?\n')
   return ($lines | Where-Object { $_ -match 'Unable to launch app .*woximobile' -and $_ -match 'process is bad' }).Count -gt 0
 }
 

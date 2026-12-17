@@ -11,7 +11,6 @@ import { addEntry, focusEntry, renderNotebook, updateTitle } from "./entries.js"
 import { invalidateEvaluations } from "./evaluation-generation.js";
 import * as WoxiNotebook from "./notebook.js";
 import { DEFAULT_NAME, displayTitle, isEvaluated } from "./notebook-model.js";
-import * as WoxiRender from "./render-output.js";
 import { errMessage, log, nativeInvoke, nativeSend, runtime, state, toast } from "./runtime.js";
 import { invalidateSession, startFreshSession } from "./session.js";
 
@@ -123,7 +122,7 @@ function replaceDocument(name, parsedEntries, options = {}) {
       const items = Array.isArray(parsed.items) && parsed.items.length ? parsed.items : null;
       entry.items = items;
       entry.evaluatedInput = isEvaluated(entry) ? parsed.input || "" : null;
-      entry.output = items ? WoxiRender.renderItems(items).html : "";
+      entry.output = "";
       entry.widgets = [];
     }
     if (!state.entries.length) addEntry("", { render: false });

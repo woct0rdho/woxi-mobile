@@ -8,6 +8,8 @@
 param(
     [string[]]$Cases = @(),
     [switch]$NoBuild,
+    [switch]$Debug,
+    [string]$Abi = 'arm64-v8a',
     [switch]$KeepNotebook,
     [int]$CaseTimeoutSeconds = 60,
     [string]$Screenshot = ''
@@ -15,7 +17,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
-. (Join-Path $PSScriptRoot 'adbfunc.ps1')
+. (Join-Path $PSScriptRoot 'woxi-session.ps1')
 function Resolve-JavaHome {
     if ($Env:JAVA_HOME -and (Test-Path (Join-Path $Env:JAVA_HOME 'bin\java.exe'))) { return }
     if ($Env:WOXI_JAVA_HOME) {
@@ -50,95 +52,62 @@ if ($Cases.Count -eq 0) {
     )
 }
 
-function Invoke-AppAction {
-    param([string]$Action, [string]$Argument = '')
-    # The whole command is passed as one shell string: adb forwards it verbatim,
-    # so arguments containing spaces or braces survive the device shell.
-    $cmd = 'am start -n com.woctordho.woximobile/.MainActivity --es woxi_action ' + $Action
-    if ($Argument) {
-        $escaped = $Argument -replace '"', '\"'
-        $cmd += ' --es woxi_arg "' + $escaped + '"'
-    }
-    Invoke-Adb -Arguments @('shell', $cmd) | Out-Null
-}
-
-function Get-AppLogLines {
-    return @((Invoke-Adb -Arguments @('logcat', '-d', '-s', 'Woxi:*')) -split '\r?\n')
-}
-
-function Wait-AppLog([string]$Pattern, [int]$TimeoutSeconds = 30) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ((Get-AppLogLines | Select-String -Pattern $Pattern | Measure-Object).Count -gt 0) {
-            return $true
-        }
-        Start-Sleep -Milliseconds 100
-    }
-    return $false
-}
-
-function Invoke-AppActionWait {
+function Invoke-RequiredAction {
     param([string]$Action, [string]$Argument = '', [int]$TimeoutSeconds = 30)
-    $marker = 'test: done ' + [regex]::Escape($Action) + '$'
-    $before = (Get-AppLogLines | Select-String -Pattern $marker | Measure-Object).Count
-    Invoke-AppAction -Action $Action -Argument $Argument
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ((Get-AppLogLines | Select-String -Pattern $marker | Measure-Object).Count -gt $before) {
-            return
-        }
-        Start-Sleep -Milliseconds 100
+    $reply = Invoke-WoxiActionWait -action $Action -argument $Argument -timeoutSec $TimeoutSeconds
+    if ($reply.Count -eq 1 -and $reply[0] -like '(no reply within *') {
+        throw "no completion marker for action '$Action' within $TimeoutSeconds seconds"
     }
-    throw "no completion marker for action '$Action' within $TimeoutSeconds seconds"
+    return $reply
 }
 
 function Wait-AppReady {
     # `page finished` only says the WebView loaded. The in-page hook has to answer
-    # before an `add` intent is safe to send. Retry the harmless dump action.
+    # before an `add` intent is safe to send.
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
-        Invoke-AppAction -Action 'dump'
-        if (Wait-AppLog 'test: done dump$' 2) {
-            return
-        }
+        if (Test-WoxiAlive 2) { return }
     }
-    throw 'the app hook did not answer a dump action'
+    throw 'the app hook did not answer a probe action'
 }
+
+$variant = if ($Debug) { 'debug' } else { 'release' }
+$task = if ($Debug) { ':app:assembleDebug' } else { ':app:assembleRelease' }
+$apk = Join-Path $repo ("app\build\outputs\apk\{0}\app-{0}.apk" -f $variant)
 
 if (-not $NoBuild) {
     Write-Host '=== building ==='
-    $build = & .\gradlew.bat :app:assembleRelease --no-daemon --console=plain -PwoxiAutomation=true 2>&1 | Out-String
+    $gradleArgs = @($task, '--no-daemon', '--console=plain', '-PwoxiAutomation=true')
+    if ($Abi) { $gradleArgs += "-Pabi=$Abi" }
+    $build = & .\gradlew.bat @gradleArgs 2>&1 | Out-String
     if ($build -notmatch 'BUILD SUCCESSFUL') { Write-Host $build; throw 'build failed' }
-    Write-Host '=== installing ==='
-    Write-Host (Invoke-Adb -Arguments @('install', '-r', (Join-Path $repo 'app\build\outputs\apk\release\app-release.apk')))
 }
 
 if (-not $KeepNotebook) {
     # Clean install: a reinstall gives the app a fresh uid, which is the only reliable
     # way to clear a wedged WebView renderer on this ROM (see the README's device notes).
-    Invoke-Adb -Arguments @('uninstall', 'com.woctordho.woximobile') | Out-Null
-    Invoke-Adb -Arguments @('install', (Join-Path $repo 'app\build\outputs\apk\release\app-release.apk')) | Out-Null
+    Write-Host '=== clean installing ==='
+    Invoke-Adb -Arguments @('uninstall', $script:WoxiPackage) | Out-Null
+    Write-Host (Invoke-Adb -Arguments @('install', $apk))
+} elseif (-not $NoBuild) {
+    Write-Host '=== installing ==='
+    Write-Host (Invoke-Adb -Arguments @('install', '-r', $apk))
 }
 
 # Clear the log so the dump below only contains this run.
 Invoke-Adb -Arguments @('logcat', '-c') | Out-Null
-Invoke-Adb -Arguments @('shell', 'am', 'start', '-n', 'com.woctordho.woximobile/.MainActivity') | Out-Null
+Invoke-Adb -Arguments @('shell', 'am', 'start', '-n', "$($script:WoxiPackage)/.MainActivity") | Out-Null
 Write-Host '=== waiting for the app hook ==='
 Wait-AppReady
 
 foreach ($case in $Cases) {
     Write-Host ("add: " + $case)
-    Invoke-AppActionWait -Action 'add' -Argument $case -TimeoutSeconds $CaseTimeoutSeconds
+    Invoke-RequiredAction -Action 'add' -Argument $case -TimeoutSeconds $CaseTimeoutSeconds | Out-Null
 }
 
-Invoke-AppActionWait -Action 'dump' -TimeoutSeconds $CaseTimeoutSeconds
-Invoke-AppActionWait -Action 'dom' -TimeoutSeconds $CaseTimeoutSeconds
+$dumpLines = Invoke-RequiredAction -Action 'dump' -TimeoutSeconds $CaseTimeoutSeconds
+$domLines = Invoke-RequiredAction -Action 'dom' -TimeoutSeconds $CaseTimeoutSeconds
 
 Write-Host '=== notebook dump ==='
-# adb returns one multi-line string, so split it before filtering.
-$logLines = (Invoke-Adb -Arguments @('logcat', '-d', '-s', 'Woxi:*')) -split "`n"
-$logLines |
-    Select-String -Pattern 'dump |dom: ' |
-    Select-Object -Last 40 |
-    ForEach-Object { ($_.Line -replace '^.*Woxi\s+:\s*', '') }
+@($dumpLines + $domLines) | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
 
 Save-AdbScreenshot -Path $Screenshot

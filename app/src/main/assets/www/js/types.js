@@ -191,6 +191,7 @@
  * A key on the in-app keyboard or the action bar.
  * @typedef {{
  *   label: string,
+ *   head?: string,
  *   insert?: string,
  *   call?: boolean,
  *   icon?: string,

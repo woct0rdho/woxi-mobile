@@ -4,7 +4,7 @@
 
 Each notebook is a real `.ipynb` file in app-private storage, `filesDir/notebooks/`. The default notebook is `Untitled.ipynb`. `New notebook` reserves the next free name (`Untitled 2.ipynb`, ...), and the `Notebooks...` sheet lists the files in that directory (along with any failed snapshot that has not reached disk yet). An untouched new notebook is not written: a single reserved name stays in memory until its first edit or rename, and switching away from it (or starting a new page) releases the reservation. `Clear notebook` empties the current notebook in place, keeping its file name, and saves through normal autosave.
 
-The file name is the notebook title. `NotebookNames.canonical` is the single rule shared by the rename form, imports and lookups: ASCII control characters (`\u0000–\u001F`, `\u007F`) and illegal file-name characters are removed, a trailing `.ipynb` in any case is normalized, and the stem is truncated by UTF-8 bytes with room for `.ipynb` and `.new` so emoji/CJK titles stay within the 255-byte limit.
+The file name is the notebook title. `NotebookNames.canonical` is the single rule shared by the rename form, imports and lookups: ASCII control characters (`\u0000-\u001F`, `\u007F`) and illegal file-name characters are removed, a trailing `.ipynb` in any case is normalized, and the stem is truncated by UTF-8 bytes with room for `.ipynb` and `.new` so emoji/CJK titles stay within the 255-byte limit.
 
 The Storage Access Framework is the import/export boundary (implemented in `SafTransfer.kt`):
 - `Import notebook...` streams the picked document (capped at 50 MB) into a staging file under `cacheDir/pending-imports/`, then hands its `id` and display name to the page so it can be fetched via `/imports/<id>` and validated before allocating a workspace name. The staging file is deleted on close (and stale staging files are swept on page start).
@@ -15,7 +15,7 @@ Android app-private storage needs no permission and is included in Auto Backup (
 
 In the Notebooks sheet, tapping a row opens the notebook. `⋮` opens Rename and Delete. Both dialogs stay modal (buttons disabled, sheet dismiss locked) while the local file operation runs. Rename never overwrites an existing or reserved name. Deleting asks for confirmation. Deleting the current notebook opens the newest remaining one (unless superseded by another open), or creates a fresh `Untitled` when none is left.
 
-## Bridge, writer and durability
+## Bridge, writer, and durability
 
 The WebView and Kotlin communicate over a single origin-pinned `WebViewCompat.addWebMessageListener` channel (`window.WoxiBridge`) scoped to `https://woxi.local`. Messages use a short (<100 B) one-line JSON header parsed inline on the UI thread, optionally followed by `\n` and an unescaped raw string payload (for autosave/rename snapshots and engine/plot/query replies), avoiding double-escaping and `evaluateJavascript` compilation. UI/clipboard calls run inline, engine/plot/query calls forward directly to `NativeEngine`, and file operations (including UTF-8 encoding of snapshot payloads) run on a single `woxi-files` background executor in FIFO order. Each `JavaScriptReplyProxy` is bound to its `Document`, and a `PAGE_TOKEN` sent in `beginPage` lets `NativeBridge`, `NotebookFiles` and `NativeEngine` reject stale queued work after a reload.
 

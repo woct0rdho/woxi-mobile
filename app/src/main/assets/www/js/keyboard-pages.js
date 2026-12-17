@@ -2,7 +2,7 @@
 // graph between pages. Nothing here needs the DOM. `keyboard.js` renders and gestures it.
 
 // A function key inserts `Name[]` with the caret inside. A hold inserts the named
-// skeleton from help.json. `extra` can add a grid span or a small-font class.
+// skeleton from help.json. `extra` can add a grid span or extra key classes.
 function fn(label, extra) {
   const key = { label: label, call: true, classes: "fn" };
   return extra ? Object.assign(key, extra) : key;
@@ -84,7 +84,8 @@ const PAGES = {
       fn("D"),
       fn("Sum"),
       fn("Simplify"),
-      fn("FullSimplify", { span: 2 }),
+      fn("FullSimpl", { head: "FullSimplify" }),
+      fn("Reduce"),
       fn("NSolve"),
       fn("Integrate"),
       fn("Product"),
@@ -97,8 +98,8 @@ const PAGES = {
       fn("Factor"),
       fn("FindFit"),
       fn("Maximize"),
-      fn("Reduce"),
-      fn("NIntegrate", { classes: "fn xs" }),
+      fn("NDSolve"),
+      fn("NIntegrate"),
       fn("Residue"),
       fn("Together"),
       fn("FindRoot"),
@@ -193,11 +194,7 @@ const PAGES = {
       { label: "k" },
       { label: "l" },
       { label: "\u23CE", insert: "\n", icon: "enter" },
-      {
-        label: "\u21E7",
-        action: "shift",
-        classes: "fn",
-      },
+      { label: "\u21E7", action: "shift", classes: "fn" },
       { label: "z" },
       { label: "x" },
       { label: "c" },
@@ -206,11 +203,7 @@ const PAGES = {
       { label: "n" },
       { label: "m" },
       { label: "\u03BB", shiftLabel: "\u039B" },
-      {
-        label: "\u21E7",
-        action: "shift",
-        classes: "fn",
-      },
+      { label: "\u21E7", action: "shift", classes: "fn" },
       { label: "\u03B1", shiftLabel: "\u0391" },
       { label: "\u03B2", shiftLabel: "\u0392" },
       { label: "\u2423", insert: " ", icon: "space", span: 6 },
@@ -229,37 +222,47 @@ const PAGES = {
       fn("Plot3D"),
       fn("ListPlot3D"),
       fn("ContourPlot3D"),
-      fn("SphericalPlot3D", { classes: "fn xxs" }),
-      fn("ParametricPlot", { classes: "fn xs" }),
+      fn("SphericalPlot3D"),
+      fn("ParamPlot", { head: "ParametricPlot" }),
       fn("ListLinePlot"),
       fn("RegionPlot"),
-      fn("RevolutionPlot3D", { classes: "fn xxs" }),
-      fn("ParametricPlot3D", { classes: "fn xxs" }),
+      fn("RevolPlot3D", { head: "RevolutionPlot3D" }),
+      fn("ParamPlot3D", { head: "ParametricPlot3D" }),
       fn("Histogram"),
       fn("RegionPlot3D"),
       fn("Manipulate"),
     ],
   },
-  wonder: {
-    id: "wonder",
-    cols: 4,
+  linalg: {
+    id: "linalg",
+    cols: 6,
+    // Left 3 columns: linear algebra (core, systems/vec, spectral/decompositions).
+    // Right 3 columns: number theory & combinatorics (primes/rep, modular, base/counting).
     keys: [
-      fn("JuliaSetPlot"),
-      fn("MoleculePlot3D", { classes: "fn xs" }),
-      fn("GeoGraphics"),
-      fn("Play"),
-      fn("TuringMachine"),
-      fn("PeriodicTablePlot", { classes: "fn xxxs" }),
-      fn("CountryData"),
-      fn("SoundNote"),
-      fn("CellularAutomaton", { classes: "fn xxxs" }),
-      fn("ChemicalData"),
-      fn("CityData"),
-      fn("MusicScore"),
-      fn("RulePlot"),
-      fn("ElementData"),
-      fn("AstronomicalData", { classes: "fn xxs" }),
-      fn("Spectrogram"),
+      fn("Det"),
+      fn("RowReduce"),
+      fn("Eigensystem"),
+      fn("FactorInteger"),
+      fn("GCD"),
+      fn("BaseForm"),
+      fn("Inverse"),
+      fn("LinearSolve"),
+      fn("QRDecomp", { head: "QRDecomposition" }),
+      fn("Prime"),
+      fn("ExtendedGCD"),
+      fn("EulerPhi"),
+      fn("Transpose"),
+      fn("NullSpace"),
+      fn("MatrixExp"),
+      fn("NextPrime"),
+      fn("PowerMod"),
+      fn("PartitionsP"),
+      fn("MatrixForm"),
+      fn("Norm"),
+      fn("SVD", { head: "SingularValueDecomposition" }),
+      fn("ContinuedFrac", { head: "ContinuedFraction" }),
+      fn("ChineseRem", { head: "ChineseRemainder" }),
+      fn("Multinomial"),
     ],
   },
 };
@@ -273,11 +276,11 @@ const PAGES = {
 //                           |
 //                          plot
 //                           |
-//                         wonder
+//                         linalg
 //
 // Every middle page swipes up to letters and down to plot. The letters and plot pages
 // swipe left to functions and right to symbols, and down/up to math. Down from plot
-// reaches the wonder page. Its other directions end the axis.
+// reaches the linalg page. Its other directions end the axis.
 //
 // The page a swipe came from is remembered together with the direction that led to
 // it, and only the exact opposite swipe uses that memory (so every swipe is undone by
@@ -290,8 +293,8 @@ const NEXT = {
   symbols: { left: "math", right: "code", up: "letters", down: "plot" },
   code: { left: "symbols", right: null, up: "letters", down: "plot" },
   letters: { left: "functions", right: "symbols", up: null, down: "math" },
-  plot: { left: "functions", right: "symbols", up: "math", down: "wonder" },
-  wonder: { left: null, right: null, up: "plot", down: null },
+  plot: { left: "functions", right: "symbols", up: "math", down: "linalg" },
+  linalg: { left: null, right: null, up: "plot", down: null },
 };
 const OPPOSITE = { left: "right", right: "left", up: "down", down: "up" };
 

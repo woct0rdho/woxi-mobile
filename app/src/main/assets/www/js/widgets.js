@@ -68,7 +68,9 @@ function modelState(record) {
 function viewFromHtml(value) {
   const text = String(value === undefined || value === null ? "" : value).trim();
   if (!text) return {};
-  return /^<svg\b/i.test(text) ? { svg: text } : { text: text };
+  if (/^<svg\b/i.test(text)) return { svg: text };
+  if (/^<math\b/i.test(text)) return { mathml: text };
+  return { text: text };
 }
 
 // A root VBox plus its HTML view and control models, or null when the graph contains a
@@ -190,9 +192,10 @@ function modelRecord(name, view, moduleName, state) {
 }
 
 function addViewModel(models, viewId, view) {
-  if (view && view.svg) {
+  const markup = view && (view.svg || view.mathml);
+  if (markup) {
     models[viewId] = modelRecord("HTMLModel", "HTMLView", CONTROLS_MODULE, {
-      value: String(view.svg),
+      value: String(markup),
       description: "",
       placeholder: "",
     });
@@ -209,7 +212,7 @@ function buildPanel(entry, cellId, entryIndex, itemIndex, item) {
   if (!controls.length || !item.body) return null;
   const values = valuesOf(entry, itemIndex, item);
   const view = viewOf(entry, itemIndex, item);
-  if (!view || (!view.svg && !view.text)) return null;
+  if (!view || (!view.svg && !view.mathml && !view.text)) return null;
 
   const base = modelId(cellId, entryIndex, itemIndex, "");
   const viewId = base + "v";

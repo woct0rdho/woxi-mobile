@@ -184,72 +184,37 @@ globalThis.XMLSerializer = class {
   }
 };
 
-const { manipulateView, renderItems } =
+const { manipulateView, mountItems, renderItems } =
   await import("../app/src/main/assets/www/js/render-output.js");
 
-// A typeset SVG as the engine writes it: width/height in the layout's pixels, no viewBox,
-// the layout size on the root, written by `engine/src/typeset.rs`.
 const ROOT =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="15" data-woxi-font-size="14">' +
-  '<g fill="black"><g transform="translate(0.0,0.0)">' +
-  '<text x="0" y="11.2" font-family="monospace" font-size="14.0">x</text></g></g></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="15">' +
+  '<g><text x="0" y="11.2" font-family="monospace" font-size="14.0">x</text></g></svg>';
 
-function typeset(svg) {
-  return renderItems(JSON.stringify([{ type: "text", text: "x", svg: svg }])).html;
+function graphic(svg) {
+  return renderItems(JSON.stringify([{ type: "graphics", svg: svg }])).html;
 }
 
-test("a typeset result is re-expressed in em against the recorded layout size", () => {
-  const html = typeset(ROOT);
-  assert.match(html, /width="2\.714em"/);
-  assert.match(html, /height="1\.071em"/);
+test("a graphic svg adds a fallback viewBox and keeps pixel dimensions", () => {
+  const html = graphic(ROOT);
+  assert.match(html, /width="38"/);
+  assert.match(html, /height="15"/);
   assert.match(html, /viewBox="0 0 38 15"/);
-  assert.match(html, /class="woxi-svg"/);
-  assert.match(html, /data-woxi-font-size="14"/);
-  // The runs keep the layout's own numbers.
-  assert.match(html, /font-size="14\.0"/);
+  assert.match(html, /class="woxi-graphic"/);
 });
 
-test("the class is added once, and an existing viewBox is kept", () => {
-  const html = typeset(ROOT.replace('height="15"', 'height="15" viewBox="0 0 1 1"'));
+test("an existing class is preserved alongside woxi-graphic, and an existing viewBox is kept", () => {
+  const html = graphic(ROOT.replace("<svg ", '<svg class="custom" viewBox="0 0 1 1" '));
   assert.equal((html.match(/<svg[^>]*class="/g) || []).length, 1);
+  assert.match(html, /class="custom woxi-graphic"/);
   assert.equal((html.match(/viewBox="/g) || []).length, 1);
   assert.match(html, /viewBox="0 0 1 1"/);
 });
 
-test("a larger styled run does not change the layout scale", () => {
-  // `Style[x, 24] + y`: the layout was asked for 14 px and one glyph is 24.
-  const styled = ROOT.replace('width="38" height="15"', 'width="41" height="26"').replace(
-    'font-size="14.0">x',
-    'font-size="24.0">x'
-  );
-  const html = typeset(styled);
-  assert.match(html, /width="2\.929em"/);
-  assert.match(html, /height="1\.857em"/);
-});
-
-test("a document without the recorded size keeps its pixels", () => {
-  // A document the engine's pass refused: its width is already the layout's size, so
-  // there is nothing to divide by.
-  const html = typeset(ROOT.replace(' data-woxi-font-size="14"', ""));
-  assert.match(html, /width="38"/);
-  assert.doesNotMatch(html, /em"/);
-  assert.match(html, /class="woxi-svg"/);
-});
-
-test("a width inside the drawing is not the canvas", () => {
-  // `RawBoxes[FrameBox[...]]`: the frame is a <rect> with its own width.
-  const framed =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="24" data-woxi-font-size="14">' +
-    '<g fill="black"><rect x="0.5" y="0.5" width="16.8" height="22.7"/></g></svg>';
-  const html = typeset(framed);
-  assert.match(html, /width="1\.286em"/);
-  assert.match(html, /<rect x="0\.5" y="0\.5" width="16\.8" height="22\.7"\/>/);
-});
-
-test("an svg without a size keeps its pixels and still gets the class", () => {
-  const html = typeset('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>');
-  assert.doesNotMatch(html, /em"/);
-  assert.match(html, /class="woxi-svg"/);
+test("an svg without a size keeps no viewBox and still gets woxi-graphic", () => {
+  const html = graphic('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>');
+  assert.doesNotMatch(html, /viewBox=/);
+  assert.match(html, /class="woxi-graphic"/);
 });
 
 test("a sound item renders an audio player from its data URI", () => {
@@ -422,24 +387,21 @@ test("an empty answer renders nothing", () => {
   assert.equal(result.html, "");
 });
 
-// A question panel: another renderer drew it, so the root carries the font size instead
-// of each run, and it already has a viewBox.
-const PANEL =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="268" height="172" viewBox="0 0 268 172"' +
-  ' font-family="monospace" font-size="14">' +
-  '<text x="14" y="20">hi</text></svg>';
-
-test("a document that drew itself is a picture, not a box layout", () => {
-  const html = typeset(PANEL);
+test("a drawing panel graphic keeps its pixels and does not scroll", () => {
+  const panel =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="268" height="172" viewBox="0 0 268 172"' +
+    ' font-family="monospace" font-size="14">' +
+    '<text x="14" y="20">hi</text></svg>';
+  const html = graphic(panel);
   assert.match(html, /woxi-out-graphic/);
+  assert.doesNotMatch(html, /woxi-out-scroll/);
   assert.match(html, /class="woxi-graphic"/);
-  assert.doesNotMatch(html, /woxi-out-math/);
-  // It keeps its pixels. Only a layout is re-expressed in em.
   assert.match(html, /width="268"/);
-  assert.doesNotMatch(html, /em"/);
 });
 
-test("a manipulate view is a picture or the value as result text", () => {
+test("a manipulate view renders MathML, a graphic, or result text", () => {
+  const mathml = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>';
+  assert.match(manipulateView({ mathml, text: "x" }), /class="woxi-out-math"/);
   assert.match(manipulateView({ svg: ROOT }), /class="woxi-graphic"/);
   assert.equal(manipulateView({ text: "25" }), '<div class="woxi-out-text">25</div>');
   assert.equal(manipulateView(undefined), '<div class="woxi-out-text"></div>');
@@ -497,4 +459,117 @@ test("an imported svg is stripped of active content", () => {
   assert.match(safeHtml, /fill="url\(#g1\)"/);
   assert.match(safeHtml, /href="#g1"/);
   assert.match(safeHtml, /data:image\/png;base64,iVBORw0KGgo=/);
+});
+
+test("MathML is rendered and scrubbed against an explicit allowlist", () => {
+  const dirty =
+    '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" onclick="alert(1)">' +
+    "<script>alert(1)</script>" +
+    '<mrow style="background:url(https://evil.example/a)" class="wm-frame">' +
+    '<mi style="color:rgb(255,0,0)" href="javascript:alert(1)">x</mi>' +
+    '<mrow class="wm-link" href="https://example.com"><mtext>ok</mtext></mrow>' +
+    '<mo style="color:expression(alert(1))">+</mo>' +
+    '<mn>1</mn></mrow><a href="https://evil.example"><mi>bad</mi></a></math>';
+  const html = renderItems([{ type: "text", text: "x + 1", mathml: dirty }]).html;
+  assert.match(html, /^<div class="woxi-out woxi-out-math"><math\b/);
+  assert.doesNotMatch(html, /script|onclick|javascript:|evil\.example|expression|<a\b/i);
+  assert.match(html, /class="wm-frame"/);
+  assert.match(html, /<mi style="color:rgb\(255,0,0\)">x<\/mi>/);
+  assert.match(html, /class="wm-link" href="https:\/\/example\.com"/);
+  assert.match(html, /<mo>\+<\/mo><mn>1<\/mn>/);
+});
+
+test("malformed MathML falls back to plain text", () => {
+  const html = renderItems([{ type: "text", text: "1 + x", mathml: "<math><broken></math>" }]).html;
+  assert.equal(html, '<div class="woxi-out woxi-out-text">1 + x</div>');
+});
+
+test("transparent monospace graphic SVGs scroll while opaque-background graphics shrink", () => {
+  const transparentGraphic =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">' +
+    '<rect fill="none" stroke="currentColor" width="40" height="20"/>' +
+    '<text font-family="monospace" fill="currentColor">a</text></svg>';
+  assert.match(graphic(transparentGraphic), /woxi-out-graphic woxi-out-scroll/);
+
+  const opaquePlot =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">' +
+    '<rect fill="white" width="40" height="20"/>' +
+    '<text font-family="monospace" fill="black">a</text></svg>';
+  assert.doesNotMatch(graphic(opaquePlot), /woxi-out-scroll/);
+});
+
+test("warnings render W1 structured spans and plain-text reloaded fallbacks", () => {
+  const spanned = renderItems([
+    {
+      type: "warning",
+      text: "Power::infy: Infinite expression 1/0 encountered.",
+      spans: [
+        ["g", "Power::infy:"],
+        ["t", " Infinite expression "],
+        ["c", "1/0"],
+        ["t", " encountered."],
+      ],
+    },
+  ]).html;
+  assert.equal(
+    spanned,
+    '<div class="woxi-out woxi-out-warning"><span class="woxi-warn-tag">Power::infy:</span> Infinite expression <span class="woxi-warn-code">1/0</span> encountered.</div>'
+  );
+
+  const plainSingle = renderItems([
+    { type: "warning", text: "Part::part_w$1: Part 5 does not exist." },
+  ]).html;
+  assert.match(plainSingle, /<span class="woxi-warn-tag">Part::part_w\$1:<\/span> Part 5/);
+
+  const plainMulti = renderItems([{ type: "warning", text: "  1\n  -\n  0" }]).html;
+  assert.match(plainMulti, /<span class="woxi-warn-pre"> {2}1\n {2}-\n {2}0<\/span>/);
+});
+
+test("mountItems imports sanitized MathML and SVG nodes directly via document.importNode", () => {
+  const prevDoc = globalThis.document;
+  const imported = [];
+  const replaced = [];
+  try {
+    globalThis.document = {
+      importNode(node, deep) {
+        assert.equal(deep, true);
+        imported.push(node.localName);
+        return { imported: true, localName: node.localName };
+      },
+    };
+    const container = {
+      html: "",
+      set innerHTML(value) {
+        this.html = value;
+      },
+      querySelectorAll(selector) {
+        assert.equal(selector, "span[data-woxi-slot]");
+        const matches = [...this.html.matchAll(/<span data-woxi-slot="(\d+)"><\/span>/g)];
+        return matches.map((m) => ({
+          getAttribute: () => m[1],
+          parentNode: {
+            replaceChild(next) {
+              replaced.push(next);
+            },
+          },
+        }));
+      },
+    };
+    const items = [
+      {
+        type: "text",
+        text: "x",
+        mathml: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>',
+      },
+      { type: "graphics", svg: ROOT },
+    ];
+    const result = mountItems(container, items);
+    assert.deepEqual(result.items, items);
+    assert.deepEqual(imported, ["math", "svg"]);
+    assert.equal(replaced.length, 2);
+    assert.doesNotMatch(container.html, /<math|<svg/);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
 });

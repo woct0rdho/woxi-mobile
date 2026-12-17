@@ -10,7 +10,7 @@
 // Keys that are letters, digits, operators or constants insert their label (or the
 // text their `insert` names, such as a pair or `*Degree`), and action keys (Eval,
 // Backspace, the bar commands) act on the entry. Vertical swipes change the level:
-// up shows the letters page, down the plot page and then the wonder page. Sideways
+// up shows the letters page, down the plot page and then the linalg page. Sideways
 // swipes move inside the middle row - algebra, functions, math, symbols, code - and
 // every page keeps four key rows, so the keyboard height never changes.
 //
@@ -102,7 +102,7 @@ function labelFor(key, shifted) {
 function insertFor(key, shifted) {
   if (shifted && key.shiftInsert !== undefined) return key.shiftInsert;
   if (key.insert !== undefined) return key.insert;
-  if (key.call) return key.label + "[|]";
+  if (key.call) return (key.head || key.label) + "[|]";
   return labelFor(key, shifted);
 }
 
@@ -296,7 +296,7 @@ Keyboard.prototype.beginSlide = function (surface, dir) {
     this.viewOf(surface).appendChild(layer);
     // The incoming layer was built detached (clientWidth 0), so its font fit has to run
     // again now that it has a width.
-    if (surface === "bar") this.fitBar(layer);
+    this.fitKeys(layer);
     this.slide.incoming = layer;
   }
   this.viewOf(surface).classList.add("woxi-kb-dragging");
@@ -463,14 +463,14 @@ function isCommandKey(key) {
 // The classes of one key: its classes, its span, and the app's state for it. Only
 // the app knows whether Undo has anything to undo, so it answers through `keyState`.
 // Splitting the responsibility this way keeps every page defined in this file.
-Keyboard.prototype.keyClasses = function (key) {
+Keyboard.prototype.keyClasses = function (key, autoFit) {
   let classes = "woxi-key";
   if (isCommandKey(key)) classes += " woxi-key-cmd";
-  if (key.classes) {
+  const keyClasses = key.classes ? key.classes.split(" ") : [];
+  if (keyClasses.length) {
     classes +=
       " " +
-      key.classes
-        .split(" ")
+      keyClasses
         .map(function (name) {
           return "woxi-key-" + name;
         })
@@ -479,7 +479,10 @@ Keyboard.prototype.keyClasses = function (key) {
   if (key.span) classes += " woxi-key-span-" + key.span;
   // Symbol keys draw their icon as an SVG (see makeKey). The class belongs to the key
   // state so a `refreshKeyStates` rewrite does not drop it.
-  if (iconOf(key)) classes += " woxi-key-iconbtn";
+  const hasIcon = Boolean(iconOf(key));
+  if (hasIcon) classes += " woxi-key-iconbtn";
+  const fit = Boolean(autoFit) || keyClasses.indexOf("chip") >= 0 || keyClasses.indexOf("sig") >= 0;
+  if (fit && !hasIcon) classes += " woxi-key-autofit";
   const state = this.handlers.keyState ? this.handlers.keyState(key) : "";
   if (state) {
     classes +=
@@ -509,18 +512,18 @@ Keyboard.prototype.refreshKeyStates = function () {
   }
 };
 
-Keyboard.prototype.makeKey = function (key) {
-  const classes = this.keyClasses(key);
+Keyboard.prototype.makeKey = function (key, autoFit) {
+  const classes = this.keyClasses(key, autoFit);
   const btn = el("button", classes);
   // The context bar renders rich labels (the signature highlights the argument the
   // caret is in). Every other key is plain text, except the symbol keys (Back, right
   // arrow, Shift, Enter, Space): drawing them as SVGs from one 24x24 grid keeps stroke,
   // size and centering identical across fonts and devices. A shift key shows its hollow
-  // or filled arrow by the current mode. Chips and the signature wrap their content in
-  // `.woxi-key-fit`, which `fitBar` measures and shrinks.
+  // or filled arrow by the current mode. Chips, the signature, and 4/6-col pad keys
+  // wrap their content in `.woxi-key-fit`, which `fitKeys` measures and shrinks.
   const icon = iconOf(key);
   const keyClasses = (key.classes || "").split(" ");
-  const fit = keyClasses.indexOf("chip") >= 0 || keyClasses.indexOf("sig") >= 0;
+  const fit = Boolean(autoFit) || keyClasses.indexOf("chip") >= 0 || keyClasses.indexOf("sig") >= 0;
   if (key.html !== undefined) {
     btn.innerHTML = fit ? '<span class="woxi-key-fit">' + key.html + "</span>" : key.html;
   } else if (icon) {
@@ -574,17 +577,28 @@ Keyboard.prototype.buildBar = function (barPage, into) {
     node.style.gridColumn = "span " + (key.span || 1);
     into.appendChild(node);
   });
-  this.fitBar(into);
+  this.fitKeys(into);
 };
 
-// Shrinks a chip or signature label until it fits its key. The equal-width bar can be as
-// narrow as six buttons on a phone. A long function name is still recognizable as a
-// small outline, whereas a truncated name loses its meaning. Measurement is of the
-// content wrapper's real box, because a button with `text-overflow: ellipsis` reports a
-// rounded scrollWidth even while a fraction of a pixel still clips.
-Keyboard.prototype.fitBar = function (into) {
+// Re-fits both the action bar and the active pad page (after splash hide, font load, or resize).
+Keyboard.prototype.fit = function () {
+  this.fitKeys(this.actionsEl);
+  this.fitKeys(this.keysEl);
+};
+
+// Shrinks any `.woxi-key-autofit` label (context chips, signature, or 4/6-column pad keys)
+// from its CSS tier ceiling until it fits its cell width. Clears prior inline overrides in
+// one pass before measuring so rotation/font-load refills from the CSS tier without
+// thrashing layout. Measurement is of the content wrapper's real box, because a button with
+// `text-overflow: ellipsis` reports a rounded scrollWidth even while a fraction of a pixel
+// still clips.
+Keyboard.prototype.fitKeys = function (into) {
   if (!into || !into.isConnected || !into.querySelectorAll) return;
-  const keys = into.querySelectorAll(".woxi-key-chip, .woxi-key-sig");
+  const keys = into.querySelectorAll(".woxi-key-autofit");
+  if (!keys.length) return;
+  for (let i = 0; i < keys.length; i += 1) {
+    keys[i].style.fontSize = "";
+  }
   for (let i = 0; i < keys.length; i += 1) {
     const node = keys[i];
     const label = node.querySelector(".woxi-key-fit");
@@ -599,7 +613,7 @@ Keyboard.prototype.fitBar = function (into) {
     const signature = node.classList.contains("woxi-key-sig");
     const min = signature ? 5 : 5.5;
     // A label's width scales with the font size, so jump to the size that fits (rounded
-    // down to the 0.5 px step) and verify. One layout per overflowing chip instead of
+    // down to the 0.5 px step) and verify. One layout per overflowing key instead of
     // one forced layout for every half-pixel step.
     let fitted = Math.floor(((available - 0.5) / width) * size * 2) / 2;
     if (fitted < min) fitted = min;
@@ -660,10 +674,12 @@ Keyboard.prototype.buildPage = function (pageId, into) {
   into.setAttribute("data-page", page.id);
   into.setAttribute("data-cols", String(page.cols));
   into.style.gridTemplateColumns = "repeat(" + page.cols + ", 1fr)";
+  const autoFit = page.cols <= 6;
   for (let i = 0; i < page.keys.length; i++) {
-    const node = this.makeKey(page.keys[i]);
+    const node = this.makeKey(page.keys[i], autoFit);
     into.appendChild(node);
   }
+  this.fitKeys(into);
 };
 
 // Shift applies to the letters page only. Other pages always insert what they show.

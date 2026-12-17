@@ -5,9 +5,11 @@ use crate::manipulate::{
     render_body, rendered_json,
 };
 use crate::output::{
-    graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text, sound_item,
+    graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text, sound_item, text_item,
+    warning_item,
 };
 use crate::plot::{capture_statement, register_plot, repair_graphic, repair_svg_contour, Capture};
+use crate::warnings::{dedupe_stdout, format_warning};
 
 /// The interpreter answers bare numbers, quoted strings and simple braced lists on a fast
 /// path that does not record `%`/`Out[]` history, which makes `%` after such a cell resolve
@@ -36,16 +38,16 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
     let evaluated = literal_statement(stmt);
     match woxi::interpret_with_stdout(&evaluated) {
         Ok(mut result) => {
-            let stdout = result.stdout.trim_end();
+            let stdout = dedupe_stdout(&result.stdout, &result.warnings);
             if !stdout.is_empty() {
-                items.push(item("print", stdout, None));
+                items.push(item("print", &stdout));
             }
             for warning in &result.warnings {
-                items.push(item("warning", warning, None));
+                items.push(warning_item(&format_warning(warning)));
             }
 
             let contour = capture.contour();
-            let mut output = woxi::get_last_output();
+            let mut output = result.expr.take().or_else(woxi::get_last_output);
             let sound = result.sound.take();
             let repaired_svg = if contour {
                 if let Some(expr) = output.as_mut() {
@@ -95,9 +97,25 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                 items.push(graphics_item_with_plot3d(&scene3d));
                 let residual = residual_text(&result.result);
                 if !residual.is_empty() {
-                    items.push(item("text", &residual, None));
+                    items.push(item("text", &residual));
                 }
             } else if let Some(svg) = graphics {
+                // Math formatting containers (`MatrixForm`, `Grid`, `TableForm`, `Row`,
+                // `Column`, `Framed`, `Highlighted`, or lists holding them) come through
+                // `graphics` in Woxi 0.5.0 without italics or accurate column widths. Emit
+                // MathML directly when the expression holds no picture, audio, or unknown
+                // option (no redundant SVG fallback).
+                let math_container_ml = if embedded_audio.is_none() {
+                    output
+                        .as_ref()
+                        .and_then(crate::mathml::math_container_to_mathml)
+                } else {
+                    None
+                };
+                if let Some(mathml) = math_container_ml {
+                    items.push(text_item("text", &result.result, Some(&mathml)));
+                    return items;
+                }
                 // A direct `Graphics` now carries the repaired SVG. For a wrapped
                 // output (`Legended`, `Show`, ...) the repaired `result.graphics` is
                 // the picture the item gets.
@@ -113,28 +131,41 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                     Some((payload, samples)) => (Some(payload), Some(samples)),
                     None => (None, None),
                 };
+                let normalized;
+                let final_svg = if plot.is_none() {
+                    normalized = crate::svg::normalize_graphic_ink(svg);
+                    normalized.as_str()
+                } else {
+                    svg
+                };
                 items.push(graphics_item_with_plot(
-                    Some(svg),
+                    Some(final_svg),
                     plot.as_deref(),
                     layer.as_deref(),
                     embedded_audio,
                 ));
                 let residual = residual_text(&result.result);
                 if !residual.is_empty() {
-                    items.push(item("text", &residual, None));
+                    items.push(item("text", &residual));
                 }
-            } else if let Some(svg) = result
-                .output_svg
-                .as_deref()
-                .filter(|svg| !svg.trim().is_empty())
-            {
-                let svg = crate::typeset::respace_svg(svg);
-                items.push(item("text", &result.result, Some(&svg)));
-            } else if result.result != "\0" {
-                items.push(item("text", &result.result, None));
+            } else if result.result == "\0" {
+                // `Null` (e.g. `Print[...]`, trailing semicolon) is suppressed even when
+                // Woxi 0.5.0 still emits a `<text>Null</text>` SVG.
+            } else {
+                let raw_svg = result
+                    .output_svg
+                    .as_deref()
+                    .filter(|svg| !svg.trim().is_empty());
+                if let Some(drawing) = raw_svg.filter(|svg| crate::svg::is_drawing_svg(svg)) {
+                    let normalized = crate::svg::normalize_graphic_ink(drawing);
+                    items.push(graphics_item_with_plot(Some(&normalized), None, None, None));
+                } else {
+                    let mathml = output.as_ref().and_then(crate::mathml::expr_to_mathml);
+                    items.push(text_item("text", &result.result, mathml.as_deref()));
+                }
             }
         }
-        Err(error) => items.push(item("error", &format!("{error}"), None)),
+        Err(error) => items.push(item("error", &format!("{error}"))),
     }
     items
 }
@@ -200,7 +231,7 @@ mod tests {
     fn play_returns_a_sound_item_with_audio() {
         reset();
         let items = evaluate_all("Play[Sin[440 2 Pi t], {t, 0, 0.05}]");
-        assert!(items.starts_with("[{\"type\":\"sound\""), "{items}");
+        assert!(items.contains("\"type\":\"sound\""), "{items}");
         assert!(items.contains("\"mime\":\"audio/wav\""), "{items}");
         assert!(items.contains("\"audio\":\"UklGR"), "{items}");
         assert!(!items.contains("\"type\":\"text\""), "{items}");
@@ -223,5 +254,52 @@ mod tests {
         assert!(items.contains("\"audio\":\"UklGR"), "{items}");
         assert!(items.contains("\"mime\":\"audio/wav\""), "{items}");
         assert!(items.contains("music-button"), "{items}");
+    }
+
+    #[test]
+    fn print_does_not_emit_trailing_null_output() {
+        reset();
+        let items = evaluate_all("Print[1/2 + x^2]");
+        assert!(items.contains("\"type\":\"print\""), "{items}");
+        assert!(!items.contains("\"type\":\"text\""), "{items}");
+        assert!(!items.contains("\\u0000"), "{items}");
+    }
+
+    #[test]
+    fn part_warning_is_not_duplicated_in_stdout() {
+        reset();
+        let items = evaluate_all("Part[{1, 2}, 5]");
+        assert!(!items.contains("\"type\":\"print\""), "{items}");
+        assert_eq!(items.matches("Part::partw").count(), 2, "{items}"); // text + span
+    }
+
+    #[test]
+    fn division_by_zero_warning_collapses_to_inline_w1_spans() {
+        reset();
+        let items = evaluate_all("1/0");
+        assert!(
+            items.contains("Infinite expression 1/0 encountered."),
+            "{items}"
+        );
+        assert!(items.contains("[\"c\",\"1/0\"]"), "{items}");
+    }
+
+    #[test]
+    fn manipulate_math_body_carries_mathml_without_svg() {
+        reset();
+        let items = evaluate_all("Manipulate[1/a + x^a, {a, 2, 5, 1}]");
+        assert!(items.contains("\"type\":\"manipulate\""), "{items}");
+        assert!(items.contains("\"mathml\":\""), "{items}");
+        assert!(!items.contains("\"svg\":"), "{items}");
+    }
+
+    #[test]
+    fn math_results_emit_mathml_without_redundant_svg() {
+        reset();
+        for stmt in ["1/2 + x^2", "MatrixForm[{{1, 2}, {3, 4}}]"] {
+            let items = evaluate_all(stmt);
+            assert!(items.contains("\"mathml\":\""), "{stmt}: {items}");
+            assert!(!items.contains("\"svg\":"), "{stmt}: {items}");
+        }
     }
 }

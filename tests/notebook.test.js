@@ -94,8 +94,9 @@ test("the file is nbformat 4.5 and only code cells are taken", () => {
 });
 
 test("an evaluated entry's engine items become notebook outputs and parse back", () => {
+  const mathml = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>';
   const items = [
-    { type: "text", text: "x^3/3", svg: '<svg width="40" height="15"></svg>' },
+    { type: "text", text: "x^3/3", mathml },
     { type: "print", text: "hi" },
   ];
   const notebook = JSON.parse(
@@ -116,7 +117,8 @@ test("an evaluated entry's engine items become notebook outputs and parse back",
   assert.equal(outputs[0].output_type, "execute_result");
   assert.equal(outputs[0].execution_count, 7);
   assert.deepEqual(outputs[0].data["text/plain"], ["x^3/3"]);
-  assert.match(outputs[0].data["image/svg+xml"].join(""), /<svg width="40"/);
+  assert.equal(outputs[0].data["application/mathml+xml"].join(""), mathml);
+  assert.equal(outputs[0].data["image/svg+xml"], undefined);
   assert.equal(outputs[1].output_type, "stream");
   assert.equal(outputs[1].name, "stdout");
   // A cell that was never evaluated contributes no outputs and no execution count.
@@ -128,6 +130,7 @@ test("an evaluated entry's engine items become notebook outputs and parse back",
   assert.equal(parsed.entries[0].executionCount, 7);
   assert.equal(parsed.entries[0].items[0].type, "text");
   assert.equal(parsed.entries[0].items[0].text, "x^3/3");
+  assert.equal(parsed.entries[0].items[0].mathml, mathml);
   assert.equal(parsed.entries[0].items[1].type, "print");
 });
 
@@ -298,7 +301,7 @@ test("foreign text, SVG, streams and errors become renderable items", () => {
       {
         output_type: "execute_result",
         execution_count: 1,
-        data: { "text/plain": ["x^3/3"], "image/svg+xml": ["<svg/>"] },
+        data: { "text/plain": ["x^3/3"], "application/mathml+xml": ["<math/>"] },
       },
       {
         output_type: "display_data",
@@ -534,7 +537,13 @@ test("serialization is compact and follows cell edits through its cache", () => 
     cellId: "abcdef12",
     input: "x = 1",
     executionCount: 1,
-    items: [{ type: "text", text: "y", svg: "<svg><g/></svg>" }],
+    items: [
+      {
+        type: "text",
+        text: "y",
+        mathml: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi></math>',
+      },
+    ],
   };
   const state = { entries: [entry] };
   const first = serialize(state);
@@ -581,4 +590,73 @@ test("Manipulate keeps per-entry caching active and refreshes when widgets repla
   manip.widgets = [{ values: { a: "2" }, view: { text: "2" } }];
   const second = JSON.parse(serialize({ entries: [manip] }));
   assert.deepEqual(second.cells[0].outputs[0].data["text/plain"], ["2"]);
+});
+
+test("MathML round-trips via application/mathml+xml without SVG", () => {
+  const mathml = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>';
+  const saved = serialize({
+    entries: [
+      {
+        cellId: "ml123456",
+        input: "x",
+        executionCount: 1,
+        items: [{ type: "text", text: "x", mathml }],
+      },
+      {
+        cellId: "mm123456",
+        input: "Manipulate[a x, {a, 1, 3}]",
+        executionCount: 2,
+        items: [
+          {
+            type: "manipulate",
+            body: "a x",
+            controls: [{ kind: "continuous", name: "a", min: 1, max: 3, initial: "1" }],
+            initial: { text: "x", mathml },
+          },
+        ],
+      },
+    ],
+  });
+  const notebook = JSON.parse(saved);
+  assert.equal(notebook.cells[0].outputs[0].data["application/mathml+xml"].join(""), mathml);
+  assert.equal(notebook.cells[0].outputs[0].data["image/svg+xml"], undefined);
+  assert.equal(notebook.cells[1].outputs[0].data["application/mathml+xml"].join(""), mathml);
+  assert.equal(notebook.cells[1].outputs[0].data["image/svg+xml"], undefined);
+  const parsed = parse(saved);
+  assert.equal(parsed.entries[0].items[0].mathml, mathml);
+  assert.equal(parsed.entries[0].items[0].svg, undefined);
+  assert.equal(parsed.entries[1].items[0].initial.mathml, mathml);
+  assert.equal(parsed.entries[1].items[0].initial.text, "x");
+});
+
+test("foreign SVG figure placeholders and audio SVGs stay graphics items", () => {
+  const items = itemsFromOutputs(
+    [
+      {
+        output_type: "display_data",
+        data: { "image/svg+xml": ["<svg/>"], "text/plain": ["<Figure size 640x480 with 1 Axes>"] },
+      },
+      {
+        output_type: "execute_result",
+        execution_count: 1,
+        data: { "image/svg+xml": ["<svg/>"], "text/plain": ["-Graphics-"] },
+      },
+      {
+        output_type: "execute_result",
+        execution_count: 2,
+        data: {
+          "image/svg+xml": ["<svg/>"],
+          "text/plain": ["MusicScore[...]"],
+          "audio/wav": ["UklGRg=="],
+        },
+      },
+    ],
+    null,
+    ""
+  );
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["graphics", "graphics", "graphics"]
+  );
+  assert.equal(items[2].audio, "UklGRg==");
 });

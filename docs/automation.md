@@ -63,7 +63,7 @@ Get-WoxiLog 'plotperf'
 - `godef` jumps to the definition under the caret.
 - `evalall` evaluates every entry in order. The log reports whether there was any input and when the run finished.
 
-### Keyboard, sheets and layout
+### Keyboard, sheets, and layout
 
 - `kb` logs the keyboard's state: page, shift, visible height.
 - `shift` toggles shift. `shift double` simulates two quick taps, which the adb harness is too slow to produce.
@@ -88,7 +88,7 @@ Get-WoxiLog 'plotperf'
 - `savebench` saves the current notebook once and logs the timing split: `serialize` (building the JSON), `bytes`, `save` (the rest of the save call, i.e. the bridge handoff), `write` (until the native write's callback clears the dirty flag) and `total`.
 - `serialize` logs the notebook as JSON, which is what a round-trip check compares.
 
-### Typing help
+### Input assistance
 
 - `assist` dumps the context state (`idle`, `signature`, `candidates`, `options`, `iterator`, `value`), the full context decision (`Plot/arg2/2 slots/past`), the candidate prefix and first matches, the caret, the entry text and the center of every bar key in device pixels, which is what a tap test needs.
 - `assistaccept [name]` accepts a match (the first one by default).
@@ -133,7 +133,7 @@ python tools\check-pan-frames.py $Env:TEMP\swipe.mp4 --card 90,560,1070,1200 --m
 
 For a single before/after comparison, `tools/check-ink-box.py shot1.png shot2.png ...` prints the box and pixel count of the series color in each screenshot. Two screenshots of the same view - one at rest, one with a finger down and one pixel of movement (which mounts the canvas), then back to the same range - must agree to within a pixel or two: a larger box while the finger is down is the canvas drawing the curve at a different scale than the picture, which is what a gesture reads as a zoom.
 
-## Debugging in an emulator
+## Debugging in emulator
 
 An emulator is the better environment for gesture work: a standard ROM, and it can be rebooted in seconds when the WebView gets itself into a bad state.
 

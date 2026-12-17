@@ -55,8 +55,38 @@ export function addEntry(input, options) {
   };
   const index = options?.index ?? state.entries.length;
   state.entries.splice(index, 0, entry);
-  if (options?.render !== false) renderNotebook();
+  if (options?.render !== false) insertEntryDom(entry, index);
   return entry;
+}
+
+// Inserts a single newly added entry into the notebook list without rebuilding siblings.
+export function insertEntryDom(entry, index) {
+  if (!els.notebook) return;
+  const node = buildEntry(entry);
+  const reference = els.notebook.children[index] || null;
+  els.notebook.insertBefore(node, reference);
+  refreshClasses();
+  if (els.notebook.getClientRects && els.notebook.getClientRects().length > 0) {
+    autoGrow(entry.dom.input);
+  }
+}
+
+// Removes a single entry from the notebook DOM, releasing only handles no sibling holds.
+export function removeEntryDom(entry) {
+  if (!entry || !entry.dom) return;
+  const output = entry.dom.output;
+  let stale = [];
+  if (output) {
+    WoxiRender.stopAudio(output);
+    WoxiPlot3d.detach(output);
+    stale = WoxiPlot.detach(output);
+  }
+  if (entry.dom.root && entry.dom.root.parentNode) {
+    entry.dom.root.parentNode.removeChild(entry.dom.root);
+  }
+  if (stale.length) WoxiPlot.release(stale, els.notebook);
+  entry.dom = null;
+  refreshClasses();
 }
 
 function entryById(id) {
@@ -148,7 +178,11 @@ export function renderNotebook() {
   // belong to the engine handle, not to the markup, and a rebuild must not drop them.
   const seeds = [];
   for (let s = 0; s < state.entries.length; s += 1) {
-    const previous = state.entries[s].dom;
+    const entry = state.entries[s];
+    const previous = entry.dom;
+    if (previous && previous.output && previous.output.querySelector(".woxi-plot")) {
+      entry.output = WoxiPlot.markupOf(previous.output);
+    }
     seeds.push(previous ? WoxiPlot.seedsOf(previous.output) : []);
   }
   // Detach the plot controllers first, but release their handles only after the
@@ -260,7 +294,11 @@ function buildEntry(entry) {
     }
   });
   const output = el("div", "woxi-entry-output");
-  output.innerHTML = entry.output || "";
+  if (entry.items && !entry.output) {
+    WoxiRender.mountItems(output, entry.items);
+  } else {
+    output.innerHTML = entry.output || "";
+  }
 
   main.appendChild(input);
   main.appendChild(output);
@@ -395,8 +433,8 @@ function wireManipulateBlock(block, entry) {
       } catch (err) {
         parsed = null;
       }
-      if (!parsed || (!parsed.svg && !parsed.text)) return;
-      view.innerHTML = WoxiRender.manipulateView(parsed);
+      if (!parsed || (!parsed.svg && !parsed.mathml && parsed.text === undefined)) return;
+      WoxiRender.mountManipulateView(view, parsed);
       WoxiRender.fitGraphics(view);
       if (entry && Number.isInteger(itemIndex)) {
         syncControlState();

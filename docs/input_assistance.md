@@ -2,7 +2,7 @@
 
 Portrait phones only. Measured on the emulator (1080*2400 px, 440 dpi, 393*873 dp. WebView viewport 393*827) or in a host probe against the interpreter.
 
-## The action bar
+## Action bar
 
 One row, one state, still 51 dp - it is the action bar's first page, so nothing moves:
 
@@ -35,7 +35,7 @@ An empty iterator `{}` is the iterator row. Any other caret inside a call is the
 
 The requests that fill a state (completion, options, diagnostics) never switch it. A late answer is applied only while the caret still asks for it: a completion list is dropped when the prefix is no longer before the caret, an options answer when the caret moved out of the options slot, and a warning is dropped when the text changed. A repaint from a late warning (`refreshBar`) follows the same context decision, so a warning arriving while the iterator row is showing adds its warning chip to that row instead of turning it back into the signature.
 
-## The action bar and the menu
+## The bar and the menu
 
 The bar is the keyboard's first pages. Every page uses an equal-width grid: the fixed pages (cell and text) have four keys each (four equal columns), and the context page uses a six-column row: its chip rows divide it among 4, 5 or 6 equal buttons, while the signature row has Eval, the signature (spanning 4 columns, or 3 beside a warning) and Back. The menu is the sheet behind the Menu button: the split follows the notebook apps, the toolbar holds what is used while writing a cell and the menu holds what changes the whole notebook or is rare.
 
@@ -61,7 +61,7 @@ Every fixed page is defined in `keyboard-pages.js`'s `BARS`. Page 1 is the conte
 
 The cell and text pages are one-shot commands: after Undo/Redo/Cut/Copy/Paste/Format, a new or deleted entry, focusing another entry, or any typing (pad key or hardware keyboard), the bar returns to the context page. Swiping to page 2 or 3 therefore cannot leave typing without its signature, completion and warning row.
 
-## The sheet
+## Assistance sheet
 
 Four tabs, opened by the sheet button (`+N`/`⋯`, Matches page), the function signature or the options row's `+N`/`⋯` button (Call page), or the warning chip (`⚠ N`, Issues page). Every card-opening key opens the card on its page, switches to its page when the card is open on another page, and closes the card when that page is already shown:
 - Matches - the long list, with description, status and documentation category per row.
@@ -73,7 +73,7 @@ The Call card's `Insert skeleton` replaces the call it describes with the skelet
 
 The sheet's Close button stays at the top right for discoverability, and closes the card from any page and from states reached by typing while the card is open.
 
-## Function buttons: one meaning, everywhere
+## Function buttons
 
 Every key and chip whose label is a Wolfram function does the same two things, whether it sits on a pad page, in the action bar or in the completion row:
 
@@ -94,23 +94,25 @@ Details that keep it predictable:
 
 The keyboard handles presses with delegated pointer events on the pad and action-bar surfaces (touch, pen and mouse), with pointer capture on the surface and `touch-action: none`. A press fires the hold after 380 ms, cancels the pending hold on 10 px of movement (so a flick is still a flick), and turns a drag past 26 px into a page slide. The tap runs on release, and a hold that wrote its second action suppresses the tap and hands release to `onHoldRelease` (which restores the entry's focus). A pointer stream that disappears without a pointerup (`lostpointercapture` or `pointercancel`) resets the surface instead of wedging it. A synthesized click with `detail` 0 (accessibility activation) still presses the key.
 
-## The keypad pages
+## Keyboard pages
 
-Eight pages of four key rows each, defined in `keyboard-pages.js`: `math` is the home page (digits, arithmetic, `x`, `y`, `Pi`, the five common function keys, `( )`, `,`, `.`, `=`, and the right-caret key). Up from `math` is `letters`, down is `plot` and then `wonder`, left is `functions` and then `algebra`, right is `symbols` and then `code`. Every middle page swipes up to `letters` and down to `plot`, and `plot` swipes down to `wonder` (whose other directions end the axis).
+Eight pages of four key rows each, defined in `keyboard-pages.js`: `math` is the home page (digits, arithmetic, `x`, `y`, `Pi`, the five common function keys, `( )`, `,`, `.`, `=`, and the right-caret key). Up from `math` is `letters`, down is `plot` and then `linalg`, left is `functions` and then `algebra`, right is `symbols` and then `code`. Every middle page swipes up to `letters` and down to `plot`, and `plot` swipes down to `linalg` (whose other directions end the axis).
 
 Columns are semantic families that stay aligned across pages: `math` column 1 `Sin / Cos / Tan / Log` continues as `functions` column 1 `ArcSin / ArcCos / ArcTan / Log10`, and `math` column 6 `/ * - +` continues as `symbols` column 1 `/ * - +`.
 
 `functions` holds the elementary numeric functions (`N`, `Abs`, `Exp`, `Gamma`, complex, rounding, extrema, binomial) and constants (`E`, `I`, `Infinity`, `°`).
 
-`algebra` holds solving, calculus, sums/series, rewriting (`Simplify`, `FullSimplify`, `Expand`, `Factor`, `Together`), fitting (`Fit`, `FindFit`) and optimization/assumptions. `FullSimplify` sits in the upper-right corner of the six-column page, spanning two cells directly to the right of `Simplify`.
+`algebra` holds solving (`Solve`, `NSolve`, `DSolve`, `NDSolve`), calculus, sums/series, rewriting (`Simplify`, `Expand`, `Factor`, `Together`), `FullSimplify` beside `Simplify` above fitting/root-finding (`Fit`, `FindFit`, `FindRoot`), and `Reduce` above optimization/assumptions (`Minimize`, `Maximize`, `Assuming`).
 
 `code` holds conditionals, loops, scoping/functions, list construction/selection (`Table`, `Range`, `Array`, `Select`), summaries (`Length`, `Total`, `Mean`, `Sort`) and session tools (`Clear`, `ClearAll`, `Evaluate`, `Print`).
 
 `plot` merges the 2D and 3D plot heads in four columns, with each 2D key directly above its 3D sibling (`Plot`/`Plot3D`, `ListPlot`/`ListPlot3D`, `ContourPlot`/`ContourPlot3D`, `RegionPlot`/`RegionPlot3D`, `ParametricPlot`/`ParametricPlot3D`) and `Manipulate` in the bottom-right cell.
 
-`wonder` sits below `plot` and is the page for Woxi's wider capabilities: patterns and machines (`JuliaSetPlot`, `TuringMachine`, `CellularAutomaton`, `RulePlot`, with `CellularAutomaton` directly above `RulePlot`), matter (`MoleculePlot3D`, `PeriodicTablePlot`, `ChemicalData`, `ElementData`), Earth and sky (`GeoGraphics`, `CountryData`, `CityData`, `AstronomicalData`), and sound and music (`Play`, `SoundNote`, `MusicScore`, `Spectrogram`).
+`linalg` sits below `plot` in six columns, pairing standalone linear algebra on the left (`Det`, `Inverse`, `Transpose`, `MatrixForm`, `RowReduce`, `LinearSolve`, `NullSpace`, `Norm`, `Eigensystem`, `QRDecomp`, `MatrixExp`, `SVD`) with concise-output number theory and combinatorics on the right (`FactorInteger`, `Prime`, `NextPrime`, `ContinuedFrac`, `GCD`, `ExtendedGCD`, `PowerMod`, `ChineseRem`, `BaseForm`, `EulerPhi`, `PartitionsP`, `Multinomial`). Abbreviated labels (`QRDecomp`, `SVD`, `ContinuedFrac`, `ChineseRem`) carry `head` so both tap insertion and hold-to-insert skeleton lookup use the full Wolfram symbol name.
 
-`letters` is QWERTY with five Greek keys (`α`, `β`, `λ`, `θ`, `φ`. Shift gives `Α`, `Β`, `Λ`, `Θ`, `Φ`), symmetric Shift keys at the ends of row 3, `λ` under `l`, and a six-cell centered space bar with `α β` to its left and `θ φ` to its right. `plot` and `wonder` use four columns, the word pages six, `math` and `symbols` seven, and `letters` ten. Every page keeps four rows, so swiping never changes the keyboard height.
+`letters` is QWERTY with five Greek keys (`α`, `β`, `λ`, `θ`, `φ`. Shift gives `Α`, `Β`, `Λ`, `Θ`, `Φ`), symmetric Shift keys at the ends of row 3, `λ` under `l`, and a six-cell centered space bar with `α β` to its left and `θ φ` to its right.
+
+`plot` uses four columns, the word pages (`algebra`, `functions`, `code`, `linalg`) six, `math` and `symbols` seven, and `letters` ten. Every page keeps four rows, so swiping never changes the keyboard height.
 
 `symbols` is a composition palette: its seven columns are single-character bases (`/ * - +`, `= : ; !`, `< > & |`, `@ ~ # ^`, `_ ? ' .`, the pair keys `[ ]` `{ }` `( )` `" "`, and `\`, `$`, `%`, the precision mark). A multi-character Wolfram operator is typed by tapping its characters in order (`-` `>` for `->`, `:` `=` for `:=`, `=` three times for `===`, `/` `.` for `/.`, `@` `@` for `@@`, `/` `@` for `/@`, `;` `;` for `;;`, `/` `;` for `/;`, `<` `|` `|` `>` for `<| |>`). Double-tapping `[ ]` gives `[[|]]` for Part because the pair inserts `[|]` with the caret inside. The backslash sits at the top right, symmetric with `/` at the top left. Comma is not repeated on `symbols` (it composes with nothing. Comma is on `math`, and period is on `math` and `symbols`).
 
@@ -179,7 +181,7 @@ What is not the same as the app keyboard:
 - Shift+Enter is not intercepted (the app keyboard has no newline key), so the field inserts a newline where the WebView reports the Shift modifier. Enter alone evaluates.
 - The math editor has no IME connection, so IME composition (CJK input, predictive text) only applies in sheet text fields such as Rename. There each composition update is one undo step.
 
-## Matching: finding a name without noise
+## Identifier matching
 
 The matcher is tiered, because a phone bar shows three suggestions and a sheet shows a page: the order decides whether the feature helps or gets in the way. VSCode's fuzzy scorer and fzf's boundary bonuses were the reference, but Wolfram names have one useful structure - CamelCase words - and that is what the tiers exploit.
 
@@ -272,13 +274,13 @@ Eight messages, one envelope (`{msg_type, content}` in, `{msg_type, status, cont
 
 Priorities: NORMAL for everything the user is waiting on, BACKGROUND for the one-off catalog. Gesture frames still overtake both.
 
-## What is not implemented, and why
+## Not implemented
 
 - Association keys (`assoc["..."]`). Woxi stores associations in a separate value store. `lookup_env_as_expr` deliberately returns just the symbol for them, so reading the keys would mean evaluating user code while typing. Only a literal `<|...|>` in the same entry could be read safely, which is a narrow enough case to skip for now.
 - Go to definition is in the menu and in the About card. "Find references" is still absent (the jump is the useful half).
 - Option values cover the declared default and a small curated table of safe values (`True`/`False`, `Automatic`, `All`, `Full`, `Red`/`Blue`/`Dashed`/`Thick`, `"Orthographic"`, ...), not a complete allowed-values list. Woxi exposes only `Options[f]`, one declared default per option (`Frame` -> `False`, `Axes` -> `True`, `PlotRange` -> `{Full, Automatic}`), and its LSP, documentation and source have no per-option set of allowed values and no `AllowedValues`-style API. A complete list would need an upstream API/table or a much larger curated table with provenance. `Method -> "..."` and arbitrary option expressions still have to be typed.
 - Overlay squiggles, bracket matching and ghost text need a mirrored layer under the textarea. Everything above lives in the bar and the sheet instead.
-- There is no page indicator on the keypad: the eight pages are reached by swiping from `math` (up `letters`, down `plot` then `wonder`, left `functions` then `algebra`, right `symbols` then `code`). The action bar has the cell page (`Undo`/`Redo`/`Insert`/`Delete`), the text page (`Cut`/`Copy`/`Paste`/`Format`) and the context page.
+- There is no page indicator on the keyboard: the eight pages are reached by swiping from `math` (up `letters`, down `plot` then `linalg`, left `functions` then `algebra`, right `symbols` then `code`). The action bar has the cell page (`Undo`/`Redo`/`Insert`/`Delete`), the text page (`Cut`/`Copy`/`Paste`/`Format`) and the context page.
 
 ## Test hooks
 

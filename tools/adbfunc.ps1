@@ -100,14 +100,31 @@ function Invoke-Adb {
 
 function Save-AdbScreenshot {
     param([Parameter(Mandatory = $true)][string]$Path)
-    $remote = '/sdcard/woxi_shot.png'
-    Invoke-Adb -Arguments @('shell', 'screencap', '-p', $remote) | Out-Null
-    Invoke-Adb -Arguments @('pull', $remote, $Path) | Out-Null
-    if (Test-Path $Path) {
-        Write-Host ("screenshot: {0} ({1} bytes)" -f $Path, (Get-Item $Path).Length)
+    $serial = Resolve-AdbSerial
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    $dir = [System.IO.Path]::GetDirectoryName($fullPath)
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $script:AdbPath
+    $psi.Arguments = "-s $serial exec-out screencap -p"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $fs = [System.IO.File]::Open($fullPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+    try {
+        $proc.StandardOutput.BaseStream.CopyTo($fs)
+    } finally {
+        $fs.Dispose()
+    }
+    $err = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -eq 0 -and (Test-Path $fullPath) -and (Get-Item $fullPath).Length -gt 8) {
+        Write-Host ("screenshot: {0} ({1} bytes)" -f $Path, (Get-Item $fullPath).Length)
         return $true
     }
-    Write-Host "screenshot FAILED: $Path"
+    if (Test-Path $fullPath) { Remove-Item $fullPath -Force -ErrorAction SilentlyContinue }
+    Write-Host ("screenshot FAILED: {0} ({1})" -f $Path, $err.Trim())
     return $false
 }
 

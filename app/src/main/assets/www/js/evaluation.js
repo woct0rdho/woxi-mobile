@@ -137,25 +137,26 @@ export async function runEntry(entry) {
     // Replacing the output drops the controllers of the previous picture, and with
     // them its handle (the new evaluation registers a fresh one).
     detachPlotControllers(entry);
-    const rendered = WoxiRender.renderItems(json);
+    WoxiRender.stopAudio(entry.dom.output);
+    const rendered = WoxiRender.mountItems(entry.dom.output, json);
     // The engine items are the notebook's outputs (the `.ipynb` export serializes them).
-    // The rendered markup below is the live view. An unreadable answer keeps neither.
+    // Only interactive plots (and unreadable-answer banners) cache serialized HTML.
+    // Math and static graphics remount straight from `entry.items` without re-serializing.
     entry.items = rendered.items && rendered.items.length ? rendered.items : null;
     entry.evaluatedInput = input;
     entry.executionCount = executionCount;
     entry.widgets = [];
-    WoxiRender.stopAudio(entry.dom.output);
-    entry.dom.output.innerHTML = rendered.html;
     wireManipulate(entry.dom.output, entry);
     WoxiRender.wireAudio(entry.dom.output);
     // Trim the empty margins Woxi's plot layout reserves (see render-output.js).
-    // Do it before the markup is stored, so a later re-render keeps the trim.
     WoxiRender.fitGraphics(entry.dom.output);
     // Plots that carry a view handle become draggable and pinchable, and ask for a
     // fresh picture when the view moves (plot-interact.js). Their samples come from
     // this answer, so the first gesture draws from them.
     attachPlots(entry, rendered.items);
-    entry.output = WoxiPlot.markupOf(entry.dom.output);
+    const keepMarkup =
+      rendered.items === null || Boolean(entry.dom.output.querySelector(".woxi-plot"));
+    entry.output = keepMarkup ? WoxiPlot.markupOf(entry.dom.output) : "";
     if (trackPerf) {
       const t2 = window.performance.now();
       entry.perf = {
@@ -179,9 +180,8 @@ export async function runEntry(entry) {
     entry.executionCount = executionCount;
     entry.widgets = [];
     WoxiRender.stopAudio(entry.dom.output);
-    entry.dom.output.innerHTML =
-      '<div class="woxi-out woxi-out-error">' + WoxiRender.escapeHtml(message) + "</div>";
-    entry.output = WoxiPlot.markupOf(entry.dom.output);
+    WoxiRender.mountItems(entry.dom.output, entry.items);
+    entry.output = "";
     persist();
   }
 }

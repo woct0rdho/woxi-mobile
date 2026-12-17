@@ -98,7 +98,7 @@ function outputsFor(entry, executionCount, views, entryIndex) {
     switch (item.type) {
       case "text": {
         const data = { "text/plain": splitLines(item.text) };
-        if (item.svg) data["image/svg+xml"] = splitLines(item.svg);
+        if (item.mathml) data["application/mathml+xml"] = splitLines(item.mathml);
         out.push(executeResult(data, executionCount));
         break;
       }
@@ -121,8 +121,9 @@ function outputsFor(entry, executionCount, views, entryIndex) {
       }
       case "manipulate": {
         const view = WoxiWidgets.viewOf(entry, i, item);
-        if (!view || (!view.svg && !view.text)) break;
+        if (!view || (!view.svg && !view.mathml && !view.text)) break;
         const data = { "text/plain": splitLines(view.text || "") };
+        if (view.mathml) data["application/mathml+xml"] = splitLines(view.mathml);
         if (view.svg) data["image/svg+xml"] = splitLines(view.svg);
         const root = views && views[entryIndex + ":" + i];
         if (root) {
@@ -272,17 +273,23 @@ function outputToItems(output, models, input) {
     const panel = WoxiWidgets.panel(models, widgetView.model_id);
     const body = WoxiWidgets.manipulateBody(input);
     if (panel && body) {
+      const initial = Object.assign({}, panel.initial);
+      const mathml = joinLines(data["application/mathml+xml"]);
+      const plain = joinLines(data["text/plain"]);
+      if (mathml && !initial.mathml) initial.mathml = mathml;
+      if (plain && initial.text === undefined) initial.text = plain;
       return [
         {
           type: "manipulate",
           body: body,
           controls: panel.controls,
-          initial: panel.initial,
+          initial: initial,
         },
       ];
     }
   }
   const text = joinLines(data["text/plain"]);
+  const mathml = joinLines(data["application/mathml+xml"]);
   const svg = joinLines(data["image/svg+xml"]);
   const plot3d = data["application/vnd.woxi.plot3d"];
   if (plot3d && typeof plot3d === "object") return [{ type: "graphics", plot3d: plot3d }];
@@ -294,11 +301,13 @@ function outputToItems(output, models, input) {
     }
   }
   const audio = audioMime ? joinLines(data[audioMime]) : "";
+  if (mathml && !audioMime) {
+    return [{ type: "text", text: text, mathml: mathml }];
+  }
   if (svg) {
     return [
       {
-        type: text ? "text" : "graphics",
-        text: text || undefined,
+        type: "graphics",
         svg: svg,
         audio: audioMime ? audio : undefined,
         mime: audioMime || undefined,

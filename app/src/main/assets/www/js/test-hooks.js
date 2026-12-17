@@ -47,7 +47,9 @@ function findVisibleKey(label) {
   const page = PAGES[runtime.keyboard.pageId];
   for (let i = 0; page && i < page.keys.length; i++) {
     const key = page.keys[i];
-    if (key.label === label || key.shiftLabel === label) return { key: key, page: page.id };
+    if (key.label === label || key.head === label || key.shiftLabel === label) {
+      return { key: key, page: page.id };
+    }
   }
   const barKeys = runtime.keyboard.barKeysOf(runtime.keyboard.barPage);
   for (let k = 0; k < barKeys.length; k++) {
@@ -79,7 +81,7 @@ function findKey(label, contextKeys) {
   for (const id of Object.keys(PAGES)) {
     const keys = PAGES[id].keys;
     for (let i = 0; i < keys.length; i++) {
-      if (keys[i].label === label || keys[i].shiftLabel === label) {
+      if (keys[i].label === label || keys[i].head === label || keys[i].shiftLabel === label) {
         return { key: keys[i], page: id };
       }
     }
@@ -99,6 +101,7 @@ function domSummary() {
   let outputs = 0;
   let errors = 0;
   let svgs = 0;
+  let maths = 0;
   let graphics = 0;
   let manipulates = 0;
   for (let i = 0; i < state.entries.length; i++) {
@@ -108,6 +111,7 @@ function domSummary() {
     if (out.children.length) outputs += 1;
     errors += out.querySelectorAll(".woxi-out-error").length;
     svgs += out.querySelectorAll("svg").length;
+    maths += out.querySelectorAll("math").length;
     graphics += out.querySelectorAll(".woxi-out-graphic").length;
     manipulates += out.querySelectorAll(".woxi-manipulate").length;
   }
@@ -120,6 +124,8 @@ function domSummary() {
     errors +
     " svgs=" +
     svgs +
+    " maths=" +
+    maths +
     " graphics=" +
     graphics +
     " manipulates=" +
@@ -158,14 +164,12 @@ export function createTestAction(menu) {
           return;
         }
         if (argument) {
-          void evaluateEntry(entry).then(
-            function () {
-              log("insert: evaluated " + argument);
-            },
-            function (err) {
-              log("insert: failed " + (err instanceof Error ? err.message : String(err)));
-            }
-          );
+          try {
+            await evaluateEntry(entry);
+            log("insert: evaluated " + argument);
+          } catch (err) {
+            log("insert: failed " + (err instanceof Error ? err.message : String(err)));
+          }
         }
         break;
       }
@@ -193,27 +197,25 @@ export function createTestAction(menu) {
         focusEntry(added);
         autoGrow(added.dom.input);
         const tEval = nowMs();
-        void evaluateEntry(added).then(
-          function () {
-            log(
-              "add: evaluated " +
-                (argument || "").slice(0, 40) +
-                " | setup=" +
-                Math.round(tEval - tSetup) +
-                "ms eval=" +
-                Math.round(nowMs() - tEval) +
-                "ms engine=" +
-                (added.perf ? added.perf.engineMs + "ms" : "-") +
-                " render=" +
-                (added.perf ? added.perf.renderMs + "ms" : "-") +
-                " json=" +
-                (added.perf ? added.perf.bytesJson + "B" : "-")
-            );
-          },
-          function (err) {
-            log("add: failed " + (err instanceof Error ? err.message : String(err)));
-          }
-        );
+        try {
+          await evaluateEntry(added);
+          log(
+            "add: evaluated " +
+              (argument || "").slice(0, 40) +
+              " | setup=" +
+              Math.round(tEval - tSetup) +
+              "ms eval=" +
+              Math.round(nowMs() - tEval) +
+              "ms engine=" +
+              (added.perf ? added.perf.engineMs + "ms" : "-") +
+              " render=" +
+              (added.perf ? added.perf.renderMs + "ms" : "-") +
+              " json=" +
+              (added.perf ? added.perf.bytesJson + "B" : "-")
+          );
+        } catch (err) {
+          log("add: failed " + (err instanceof Error ? err.message : String(err)));
+        }
         break;
       }
       case "keys": {
@@ -249,14 +251,12 @@ export function createTestAction(menu) {
           return e.input.trim();
         });
         log("evalall: inputs=" + hasInput);
-        void evaluateAll().then(
-          function () {
-            log("evalall: done");
-          },
-          function (err) {
-            log("evalall: failed " + (err instanceof Error ? err.message : String(err)));
-          }
-        );
+        try {
+          await evaluateAll();
+          log("evalall: done");
+        } catch (err) {
+          log("evalall: failed " + (err instanceof Error ? err.message : String(err)));
+        }
         break;
       }
       case "dom":
@@ -1025,14 +1025,14 @@ export function createTestAction(menu) {
         const viewEl = block.querySelector(".woxi-manipulate-view");
         let fraction = parseFloat(argument);
         if (isNaN(fraction)) fraction = 0.75;
-        const beforeSvg = viewEl.querySelector("svg");
-        const beforeMarkup = beforeSvg ? beforeSvg.outerHTML : "";
+        const beforeNode = viewEl.querySelector("svg, math");
+        const beforeMarkup = beforeNode ? beforeNode.outerHTML : viewEl.innerHTML;
         const target = Number(slider.min) + (Number(slider.max) - Number(slider.min)) * fraction;
         slider.value = String(target);
         slider.dispatchEvent(new window.Event("input", { bubbles: true }));
         setTimeout(function () {
-          const svg = viewEl.querySelector("svg");
-          const afterMarkup = svg ? svg.outerHTML : "";
+          const node = viewEl.querySelector("svg, math");
+          const afterMarkup = node ? node.outerHTML : viewEl.innerHTML;
           let firstDiff = -1;
           for (let i = 0; i < Math.min(beforeMarkup.length, afterMarkup.length); i++) {
             if (beforeMarkup.charAt(i) !== afterMarkup.charAt(i)) {

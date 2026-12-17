@@ -7,10 +7,12 @@ import {
   activeEntry,
   addEntry,
   focusEntry,
-  renderNotebook,
+  insertEntryDom,
+  removeEntryDom,
   scrollEntryIntoView,
   selectionOf,
   setEntrySelection,
+  wireManipulate,
 } from "./entries.js";
 import { attachPlots, clearOutput, evaluateEntry, submitActive } from "./evaluation.js";
 import {
@@ -21,7 +23,8 @@ import {
 import { redoEntry, undoEntry } from "./history.js";
 import { persist } from "./notebook-store.js";
 import * as WoxiPlot from "./plot-interact.js";
-import { nativeInvoke, nativeSend, runtime, state, toast } from "./runtime.js";
+import * as WoxiRender from "./render-output.js";
+import { els, nativeInvoke, nativeSend, runtime, state, toast } from "./runtime.js";
 import { closeSheet } from "./sheets.js";
 import { replaceInEntry, selectRange, setCaret } from "./typing.js";
 
@@ -117,10 +120,10 @@ function handleKeyLongPress(key) {
   // A suggestion chip carries its name and what the engine knows about it.
   if (key.action === "assist" && key.detail && key.detail.kind === "accept") {
     wrapped = runtime.assist.wrap(key.detail) === true;
-  } else if (!key.action && key.call === true && key.label) {
+  } else if (!key.action && key.call === true && (key.head || key.label)) {
     // Only `call` keys wrap. Zero-argument calls (`NotebookDirectory`, `Break[]`) are
     // handled by `applySkeleton`, which falls back to the tap.
-    wrapped = runtime.assist.applySkeleton(key.label) === true;
+    wrapped = runtime.assist.applySkeleton(key.head || key.label) === true;
   }
   if (wrapped) return true;
   // A hold with nothing to wrap is the tap. The keyboard performs it on release, so the
@@ -142,17 +145,24 @@ function duplicateActive() {
   if (!entry || !entry.dom) return;
   // The copied markup addresses the same plot handles. Seed the new controllers with
   // what the original already has, or the duplicate is a still picture.
+  const index = state.entries.indexOf(entry) + 1;
   const seeds = WoxiPlot.seedsOf(entry.dom.output);
-  const copy = addEntry(entry.input, { index: state.entries.indexOf(entry) + 1, render: false });
-  copy.output = entry.output;
+  const hasPlot = Boolean(entry.dom.output.querySelector(".woxi-plot"));
+  const copy = addEntry(entry.input, { index, render: false });
+  copy.output = hasPlot ? WoxiPlot.markupOf(entry.dom.output) : entry.output;
   copy.items = entry.items ? structuredClone(entry.items) : null;
   copy.evaluatedInput = entry.evaluatedInput;
   copy.executionCount = entry.executionCount;
   copy.widgets = entry.widgets ? structuredClone(entry.widgets) : [];
-  renderNotebook();
-  // renderNotebook rebuilds the copied HTML and wires its controls, but it has no old
-  // controller to seed the new plots from. Attach them once with the original's seeds.
-  attachPlots(copy, null, seeds);
+  insertEntryDom(copy, index);
+  if (copy.dom) {
+    wireManipulate(copy.dom.root, copy);
+    WoxiRender.wireAudio(copy.dom.output);
+    if (els.notebook && els.notebook.getClientRects && els.notebook.getClientRects().length > 0) {
+      WoxiRender.fitGraphics(copy.dom.output);
+    }
+    attachPlots(copy, null, seeds);
+  }
   focusEntry(copy);
   scrollEntryIntoView(copy);
   persist();
@@ -168,7 +178,7 @@ function deleteActive() {
   }
   const index = state.entries.indexOf(entry);
   state.entries.splice(index, 1);
-  renderNotebook();
+  removeEntryDom(entry);
   focusEntry(state.entries[Math.min(index, state.entries.length - 1)]);
   persist();
 }

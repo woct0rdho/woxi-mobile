@@ -13,10 +13,13 @@ Usage (from the repo, with the automation debug build installed and running):
     python tools/push-web.py --clear --no-reload      # drop hot overrides, use APK assets
 """
 
+import base64
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 
 PKG = "com.woctordho.woximobile"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,13 +64,41 @@ def remote_script(script):
     return quote(script)
 
 
+def encode_base64_lines(data):
+    encoded = base64.b64encode(data).decode("ascii")
+    return "\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76))
+
+
 def push_file(rel, data):
     rel_remote = "files/hot/www/" + rel.replace("\\", "/")
     directory = os.path.dirname(rel_remote)
-    script = f"mkdir -p {quote(directory)} && cat > {quote(rel_remote)}"
-    result = adb("shell", f"run-as {PKG} sh -c {remote_script(script)}", data=data)
+    script = f"mkdir -p {quote(directory)} && base64 -d > {quote(rel_remote)}"
+    payload = (encode_base64_lines(data) + "\n").encode("ascii") if data else b""
+    result = adb("shell", f"run-as {PKG} sh -c {remote_script(script)}", data=payload)
     if result.returncode != 0 or result.stderr.strip():
         raise SystemExit(f"push failed for {rel}: {result.stderr.decode('utf-8', 'replace').strip()}")
+
+
+def push_files(entries):
+    if len(entries) == 1:
+        push_file(*entries[0])
+        return
+    # Stream a base64-encoded tar archive in one shell call (avoids mksh heredoc temp files
+    # in /data/local, which fail under run-as, and keeps binary assets intact on Windows).
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for rel, data in entries:
+            info = tarfile.TarInfo(name=rel.replace("\\", "/"))
+            info.size = len(data)
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(data))
+    payload = (encode_base64_lines(buf.getvalue()) + "\n").encode("ascii")
+    script = "mkdir -p files/hot/www && base64 -d | tar -xf - -C files/hot/www"
+    result = adb("shell", f"run-as {PKG} sh -c {remote_script(script)}", data=payload)
+    if result.returncode != 0 or result.stderr.strip():
+        err = result.stderr.decode("utf-8", "replace").strip()
+        out = result.stdout.decode("utf-8", "replace").strip()
+        raise SystemExit(f"batch push failed: {err or out}")
 
 
 def resolve_argument(arg):
@@ -106,16 +137,18 @@ def main(argv):
         for directory, _, names in os.walk(WWW):
             for name in sorted(names):
                 files.append(os.path.join(directory, name))
-    pushed = 0
+    entries = []
     for path in files:
         rel = os.path.relpath(path, WWW)
         if rel.startswith(".."):
             raise SystemExit(f"asset is outside {WWW}: {path}")
         with open(path, "rb") as handle:
-            data = handle.read()
-        push_file(rel.replace(os.sep, "/"), data)
-        pushed += 1
-        print(f"pushed {rel}")
+            entries.append((rel, handle.read()))
+    if entries:
+        push_files([(rel.replace(os.sep, "/"), data) for rel, data in entries])
+        for rel, _ in entries:
+            print(f"pushed {rel}")
+    pushed = len(entries)
     if reload:
         request_reload()
     print(f"{pushed} file(s) pushed to files/hot/www")

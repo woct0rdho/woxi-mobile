@@ -1,16 +1,16 @@
 // Interpreter output -> notebook HTML.
 // The engine answers with Woxi's structured output items:
-// {"type":"text","text":"x^3/3","svg":"<svg ...>"}    typeset result
-// {"type":"graphics","svg":"<svg ...>"}               plot / graphics
+// {"type":"text","text":"x^3/3","mathml":"<math ...>"} typeset math result (or plain text)
+// {"type":"graphics","svg":"<svg ...>"}                plot / graphic / drawing panel
 // {"type":"graphics","svg":"...","audio":"...","mime":"audio/wav"}  music score
-// {"type":"sound","audio":"...","mime":"audio/wav"} playable audio
-// {"type":"print","text":"..."}                       Print output
-// {"type":"warning","text":"..."}                     interpreter message
-// {"type":"error","text":"..."}                       parse / evaluation error
+// {"type":"sound","audio":"...","mime":"audio/wav"}    playable audio
+// {"type":"print","text":"..."}                        Print output
+// {"type":"warning","text":"...","spans":[["g"|"t"|"c"|"p","..."]]} interpreter message
+// {"type":"error","text":"..."}                        parse / evaluation error
 // {"type":"manipulate","body":"...","controls":[...],
-//  "initial":{"svg":"..."}}                           interactive controls
-// This module turns them into the HTML the notebook renders, and re-creates the
-// Manipulate controls and sound/music buttons that live-update their view.
+//  "initial":{"mathml":"...","text":"..."}|{"svg":"..."}|{"text":"..."}} interactive panel
+// This module sanitizes MathML/SVG strictly via DOMParser and mounts them with
+// `document.importNode`, skipping XMLSerializer + innerHTML re-parsing.
 
 import { escapeHtml } from "./html.js";
 import { html as plot3dHtml } from "./plot3d.js";
@@ -18,7 +18,58 @@ import * as shape from "./svg-shape.js";
 import { DEFAULT_SLIDER_STEP, SLIDER_STEPS } from "./widgets.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
+const SAFE_MATHML_TAGS = new Set([
+  "math",
+  "mrow",
+  "mi",
+  "mn",
+  "mo",
+  "mtext",
+  "mspace",
+  "mfrac",
+  "msqrt",
+  "mroot",
+  "msub",
+  "msup",
+  "msubsup",
+  "munder",
+  "mover",
+  "munderover",
+  "mtable",
+  "mtr",
+  "mtd",
+  "mpadded",
+  "mphantom",
+  "mstyle",
+]);
+const SAFE_MATHML_ATTRS = new Set([
+  "xmlns",
+  "display",
+  "mathvariant",
+  "stretchy",
+  "form",
+  "lspace",
+  "rspace",
+  "largeop",
+  "movablelimits",
+  "symmetric",
+  "minsize",
+  "maxsize",
+  "accent",
+  "accentunder",
+  "linethickness",
+  "width",
+  "height",
+  "depth",
+  "dir",
+  "class",
+  "style",
+  "columnspan",
+  "rowspan",
+  "href",
+]);
 const SAFE_SVG_TAGS = new Set([
   "svg",
   "g",
@@ -90,7 +141,99 @@ const LOCAL_FRAGMENT = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const SAFE_RASTER_DATA = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const EXTERNAL_URL_REF = /url\s*\(\s*['"]?(?!#)/i;
 const UNSAFE_STYLE = /expression\s*\(|javascript:|@import|<!--/i;
-const NUMERIC_DIM = /^[0-9.]+$/;
+const NUMERIC_DIM = /^(?:\d+\.?\d*|\.\d+)$/;
+const SAFE_MATHML_HREF = /^https?:\/\/\S+$/i;
+const WARNING_TAG = /^([A-Za-z0-9$`]+::[A-Za-z0-9$_]+:)/;
+
+function isSafeMathMLAttribute(attr) {
+  const name = attr.name.toLowerCase();
+  if (!SAFE_MATHML_ATTRS.has(name)) return false;
+  const value = String(attr.value || "");
+  if (name === "xmlns") return value === MATHML_NS;
+  if (name === "href") return SAFE_MATHML_HREF.test(value.trim());
+  if (name === "style") return !UNSAFE_STYLE.test(value) && !EXTERNAL_URL_REF.test(value);
+  return true;
+}
+
+function sanitizeMathMLElement(element) {
+  const attrs = Array.from(element.attributes);
+  for (let i = 0; i < attrs.length; i += 1) {
+    if (!isSafeMathMLAttribute(attrs[i])) element.removeAttribute(attrs[i].name);
+  }
+  const children = Array.from(element.childNodes);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.nodeType === 3) continue;
+    if (child.nodeType === 1) {
+      const childTag = (child.localName || child.nodeName).toLowerCase();
+      const childNs = child.namespaceURI;
+      if ((childNs === null || childNs === MATHML_NS) && SAFE_MATHML_TAGS.has(childTag)) {
+        sanitizeMathMLElement(child);
+        continue;
+      }
+    }
+    element.removeChild(child);
+  }
+}
+
+function parseMathMLElement(mathml) {
+  if (typeof mathml !== "string" || !mathml.trim()) return null;
+  if (typeof globalThis.DOMParser !== "function") return null;
+  const doc = new globalThis.DOMParser().parseFromString(mathml, "application/xml");
+  const root = doc && doc.documentElement;
+  if (!root || (root.localName || root.nodeName).toLowerCase() !== "math") return null;
+  if (root.namespaceURI !== null && root.namespaceURI !== MATHML_NS) return null;
+  if (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0) return null;
+  sanitizeMathMLElement(root);
+  return root;
+}
+
+function addClass(element, cls) {
+  if (!cls) return;
+  const existing = (element.getAttribute("class") || "").trim();
+  if (!existing) {
+    element.setAttribute("class", cls);
+    return;
+  }
+  const parts = existing.split(/\s+/);
+  if (!parts.includes(cls)) element.setAttribute("class", existing + " " + cls);
+}
+
+function isMonospaceScrollSvg(root, baseW, baseH) {
+  if (root.hasAttribute("font-size")) return false;
+  let hasBackground = false;
+  let hasMusic = false;
+  let hasNestedSvg = false;
+  let textCount = 0;
+  let monoCount = 0;
+  const rootMono = root.getAttribute("font-family") === "monospace";
+  const stack = Array.from(root.childNodes || []);
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || node.nodeType !== 1) continue;
+    const tag = (node.localName || node.nodeName).toLowerCase();
+    if (tag === "rect" && baseW > 0 && baseH > 0) {
+      const fill = (node.getAttribute("fill") || "").trim().toLowerCase();
+      if (fill && fill !== "none" && fill !== "transparent") {
+        const w = parseFloat(node.getAttribute("width") || "0");
+        const h = parseFloat(node.getAttribute("height") || "0");
+        if (w >= baseW * BACKGROUND_COVERAGE && h >= baseH * BACKGROUND_COVERAGE) {
+          hasBackground = true;
+        }
+      }
+    }
+    if (tag === "svg") hasNestedSvg = true;
+    if ((node.getAttribute("class") || "").includes("music-button")) hasMusic = true;
+    if (tag === "text") {
+      textCount += 1;
+      const ff = node.getAttribute("font-family");
+      if (ff === "monospace" || (!ff && rootMono)) monoCount += 1;
+    }
+    const children = node.childNodes || [];
+    for (let i = 0; i < children.length; i += 1) stack.push(children[i]);
+  }
+  return !hasBackground && !hasMusic && textCount > 0 && (hasNestedSvg || monoCount === textCount);
+}
 
 function isSafeSvgAttribute(tag, attr) {
   const name = attr.name.toLowerCase();
@@ -135,59 +278,54 @@ function sanitizeSvgElement(element) {
 
 // Notebook files can be edited or imported, so SVG is parsed strictly as XML and scrubbed
 // against an element/attribute allowlist (failing closed if DOMParser is unavailable).
-// Rewrites the root viewBox, em dimensions (when `base` is given) and class on the DOM node.
-function openTag(svg, cls, base) {
-  if (typeof svg !== "string" || !svg.trim()) return "";
-  if (
-    typeof globalThis.DOMParser !== "function" ||
-    typeof globalThis.XMLSerializer !== "function"
-  ) {
-    return "";
-  }
+// Adds a fallback `viewBox` from numeric `width`/`height` and appends `cls`.
+function parseSvgElement(svg, cls, isPlot) {
+  if (typeof svg !== "string" || !svg.trim()) return null;
+  if (typeof globalThis.DOMParser !== "function") return null;
   const doc = new globalThis.DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc && doc.documentElement;
-  if (!root || (root.localName || root.nodeName).toLowerCase() !== "svg") return "";
-  if (root.namespaceURI !== null && root.namespaceURI !== SVG_NS) return "";
-  if (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0) return "";
+  if (!root || (root.localName || root.nodeName).toLowerCase() !== "svg") return null;
+  if (root.namespaceURI !== null && root.namespaceURI !== SVG_NS) return null;
+  if (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0) return null;
   sanitizeSvgElement(root);
-  const width = root.getAttribute("width");
-  const height = root.getAttribute("height");
+  const width = (root.getAttribute("width") || "").trim();
+  const height = (root.getAttribute("height") || "").trim();
+  let baseW = 0;
+  let baseH = 0;
   if (width && height && NUMERIC_DIM.test(width) && NUMERIC_DIM.test(height)) {
+    baseW = parseFloat(width);
+    baseH = parseFloat(height);
     if (!root.hasAttribute("viewBox")) {
       root.setAttribute("viewBox", "0 0 " + width + " " + height);
     }
-    if (base > 0) {
-      root.setAttribute("width", (parseFloat(width) / base).toFixed(3) + "em");
-      root.setAttribute("height", (parseFloat(height) / base).toFixed(3) + "em");
-    }
   }
-  if (!root.hasAttribute("class")) root.setAttribute("class", cls);
-  return new globalThis.XMLSerializer().serializeToString(root);
+  addClass(root, cls);
+  return { root, scrollable: !isPlot && isMonospaceScrollSvg(root, baseW, baseH) };
 }
 
-// The font size the box layout was asked for, written by the engine's typesetting pass
-// on the root element. It is not the largest run: `Style[x, 24]` keeps the 14 px layout
-// and draws one glyph larger. A document without it is one the pass refused: it keeps
-// the layout's own pixels instead of being re-expressed in em.
-function layoutFontSize(svg) {
-  const found = /^<svg\b[^>]*\sdata-woxi-font-size="([0-9.]+)"/.exec(String(svg));
-  return found ? parseFloat(found[1]) : 0;
+function serializeXml(node) {
+  if (typeof globalThis.XMLSerializer !== "function") return "";
+  return new globalThis.XMLSerializer().serializeToString(node);
 }
 
-// A typeset result keeps the layout's own scale: its size is re-expressed in em against
-// the size the layout used, and `.woxi-out-math` sets that size (14 px), so a result
-// draws at the layout's scale instead of being stretched or shrunk to a fixed CSS
-// height. Wide results scroll rather than shrink. Only the opening tag is rewritten, so
-// a `width` in the drawing (`<rect>` of a frame) cannot be mistaken for the canvas. A
-// document the pass refused has no recorded size and keeps its pixels.
-function typesetSvg(svg) {
-  return openTag(svg, "woxi-svg", layoutFontSize(svg));
+// Emits a sanitized SVG/MathML root either as a placeholder slot for `mountItems` to swap
+// via `document.importNode` (avoiding XMLSerializer + innerHTML re-parsing) or as XML text.
+// Nodes parsed without an explicit `xmlns` (namespaceURI === null) fall back to serialized
+// markup so the HTML parser upgrades them into the right foreign-content namespace.
+function emitXmlNode(node, imports, expectedNs) {
+  if (imports && node.namespaceURI === expectedNs) {
+    const index = imports.length;
+    imports.push(node);
+    return '<span data-woxi-slot="' + index + '"></span>';
+  }
+  return serializeXml(node);
 }
 
 // A graphic keeps its pixel size: `fitGraphics` trims it to its ink and CSS shrinks it
 // to the card, never stretches it (only a plot fills).
 function graphicSvg(svg) {
-  return openTag(svg, "woxi-graphic");
+  const parsed = parseSvgElement(svg, "woxi-graphic", false);
+  return parsed ? serializeXml(parsed.root) : "";
 }
 
 // A `data:` URI from an engine sound item, or "" when the host had no audio bytes.
@@ -213,14 +351,6 @@ function soundHtml(item) {
     (src ? ' src="' + escapeHtml(src) + '"' : "") +
     "></audio></div>"
   );
-}
-
-// A document that names a font size on its root is not a box layout: the layout writes a
-// size per run, so a root size means another renderer drew the picture (`QuestionObject`
-// is the one Woxi produces). Such a document is shown as a picture, not as math: a
-// question panel is a form with its own margins and must not be em-sized or stretched.
-function isDrawing(svg) {
-  return /^<svg\b[^>]*\sfont-size=/.test(String(svg));
 }
 
 // Trimming a graphics SVG to its ink (see `fitGraphics`) keeps this much margin, as a
@@ -296,11 +426,11 @@ function controlHtml(control, index) {
   );
 }
 
-function manipulateHtml(item, index) {
+function manipulateHtml(item, index, imports) {
   const controls = item.controls || [];
   const parts = [];
   for (let i = 0; i < controls.length; i++) parts.push(controlHtml(controls[i], i));
-  const view = manipulateView(item.initial);
+  const view = manipulateViewHtml(item.initial, imports);
 
   return (
     '<div class="woxi-out woxi-manipulate" data-woxi-body="' +
@@ -308,7 +438,7 @@ function manipulateHtml(item, index) {
     '" data-woxi-item="' +
     index +
     '">' +
-    '<div class="woxi-out-graphic woxi-manipulate-view">' +
+    '<div class="woxi-manipulate-view">' +
     view +
     "</div>" +
     (parts.length ? '<div class="woxi-manipulate-controls">' + parts.join("") + "</div>" : "") +
@@ -316,12 +446,27 @@ function manipulateHtml(item, index) {
   );
 }
 
-// The view of a `Manipulate`: a picture when the body is a graphic, otherwise its value as
-// text in the same face and size as a stored result. `plot-interact.js` refreshes the same
-// view, so the first render and a slider change cannot disagree about the typography.
-function manipulateView(view) {
-  if (view && view.svg) return graphicSvg(view.svg);
+function manipulateViewHtml(view, imports) {
+  if (view && view.mathml) {
+    const math = parseMathMLElement(view.mathml);
+    if (math) {
+      return '<div class="woxi-out-math">' + emitXmlNode(math, imports, MATHML_NS) + "</div>";
+    }
+  }
+  if (view && view.svg) {
+    const parsed = parseSvgElement(view.svg, "woxi-graphic", false);
+    if (parsed) {
+      const cls = parsed.scrollable ? "woxi-out-graphic woxi-out-scroll" : "woxi-out-graphic";
+      return '<div class="' + cls + '">' + emitXmlNode(parsed.root, imports, SVG_NS) + "</div>";
+    }
+  }
   return '<div class="woxi-out-text">' + escapeHtml((view && view.text) || "") + "</div>";
+}
+
+// The view of a `Manipulate`: typeset math when the body carries MathML or math text+SVG,
+// a picture when the body is a graphic, otherwise plain result text.
+function manipulateView(view) {
+  return manipulateViewHtml(view, null);
 }
 
 // The fields of a plot payload that outlive the session, as one object: what the markup
@@ -334,18 +479,58 @@ function plotSummary(plot) {
   return { id: plot.id, x: plot.x, y: plot.y, s: plot.s, dn: plot.dn };
 }
 
-function itemToHtml(item, index) {
+function warningHtml(item) {
+  if (Array.isArray(item.spans) && item.spans.length) {
+    let body = "";
+    for (let i = 0; i < item.spans.length; i += 1) {
+      const span = item.spans[i];
+      if (!Array.isArray(span) || span.length < 2) continue;
+      const kind = span[0];
+      const text = escapeHtml(span[1]);
+      if (kind === "g") body += '<span class="woxi-warn-tag">' + text + "</span>";
+      else if (kind === "c") body += '<span class="woxi-warn-code">' + text + "</span>";
+      else if (kind === "p") body += '<span class="woxi-warn-pre">' + text + "</span>";
+      else body += text;
+    }
+    return '<div class="woxi-out woxi-out-warning">' + body + "</div>";
+  }
+  const raw = String(item.text || "");
+  if (raw.includes("\n") && /(?:^|\n) {2}/.test(raw)) {
+    return (
+      '<div class="woxi-out woxi-out-warning"><span class="woxi-warn-pre">' +
+      escapeHtml(raw) +
+      "</span></div>"
+    );
+  }
+  const match = WARNING_TAG.exec(raw);
+  if (match) {
+    return (
+      '<div class="woxi-out woxi-out-warning"><span class="woxi-warn-tag">' +
+      escapeHtml(match[1]) +
+      "</span>" +
+      escapeHtml(raw.slice(match[1].length)) +
+      "</div>"
+    );
+  }
+  return '<div class="woxi-out woxi-out-warning">' + escapeHtml(raw) + "</div>";
+}
+
+function itemToHtml(item, index, imports) {
   if (!item || !item.type) return "";
   switch (item.type) {
-    case "text":
-      if (!item.svg) {
-        return '<div class="woxi-out woxi-out-text">' + escapeHtml(item.text) + "</div>";
+    case "text": {
+      if (item.mathml) {
+        const math = parseMathMLElement(item.mathml);
+        if (math) {
+          return (
+            '<div class="woxi-out woxi-out-math">' +
+            emitXmlNode(math, imports, MATHML_NS) +
+            "</div>"
+          );
+        }
       }
-      // A text item is typeset math unless the document says it drew itself (a question
-      // panel). That one is a picture and is sized and trimmed like a graphic.
-      return isDrawing(item.svg)
-        ? '<div class="woxi-out woxi-out-graphic">' + graphicSvg(item.svg) + "</div>"
-        : '<div class="woxi-out woxi-out-math">' + typesetSvg(item.svg) + "</div>";
+      return '<div class="woxi-out woxi-out-text">' + escapeHtml(item.text || "") + "</div>";
+    }
     case "graphics": {
       // A 3D scene is drawn by `plot3d.js`. The engine item carries its geometry and
       // camera instead of a megabyte of SVG.
@@ -358,10 +543,13 @@ function itemToHtml(item, index) {
         ? ' data-woxi-plot="' + escapeHtml(JSON.stringify(plotSummary(item.plot))) + '"'
         : "";
       const src = item.audio ? audioDataUri(item.audio, item.mime) : "";
+      const parsed = parseSvgElement(item.svg, "woxi-graphic", Boolean(item.plot));
+      const svgMarkup = parsed ? emitXmlNode(parsed.root, imports, SVG_NS) : "";
       return (
         '<div class="woxi-out woxi-out-graphic' +
         (item.plot ? " woxi-plot" : "") +
         (src ? " woxi-music" : "") +
+        (parsed && parsed.scrollable && !src ? " woxi-out-scroll" : "") +
         '"' +
         view +
         ">" +
@@ -370,7 +558,7 @@ function itemToHtml(item, index) {
             escapeHtml(src) +
             '"></audio>'
           : "") +
-        graphicSvg(item.svg) +
+        svgMarkup +
         "</div>"
       );
     }
@@ -379,13 +567,26 @@ function itemToHtml(item, index) {
     case "print":
       return '<div class="woxi-out woxi-out-print">' + escapeHtml(item.text) + "</div>";
     case "warning":
-      return '<div class="woxi-out woxi-out-warning">' + escapeHtml(item.text) + "</div>";
+      return warningHtml(item);
     case "error":
       return '<div class="woxi-out woxi-out-error">' + escapeHtml(item.text) + "</div>";
     case "manipulate":
-      return manipulateHtml(item, index);
+      return manipulateHtml(item, index, imports);
     default:
       return '<div class="woxi-out woxi-out-text">' + escapeHtml(item.text || "") + "</div>";
+  }
+}
+
+function hydrateSlots(container, imports) {
+  if (!imports.length || !container.querySelectorAll) return;
+  const slots = container.querySelectorAll("span[data-woxi-slot]");
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    const index = Number(slot.getAttribute("data-woxi-slot"));
+    const node = Number.isInteger(index) ? imports[index] : null;
+    if (!node || !slot.parentNode) continue;
+    imports[index] = null;
+    slot.parentNode.replaceChild(document.importNode(node, true), slot);
   }
 }
 
@@ -406,8 +607,49 @@ function renderItems(json) {
   }
   const items = parsed.items;
   let html = "";
-  for (let i = 0; i < items.length; i++) html += itemToHtml(items[i], i);
+  for (let i = 0; i < items.length; i++) html += itemToHtml(items[i], i, null);
   return { items: items, html: html };
+}
+
+// Renders an engine answer directly into `container`, importing sanitized SVG/MathML nodes
+// with `document.importNode` to skip the `XMLSerializer` + `innerHTML` re-parse pass.
+function mountItems(container, json) {
+  const canImport =
+    typeof globalThis.document !== "undefined" && typeof document.importNode === "function";
+  if (!canImport) {
+    const rendered = renderItems(json);
+    container.innerHTML = rendered.html;
+    return { items: rendered.items };
+  }
+  const parsed = parseItems(json);
+  if (parsed.items === null) {
+    container.innerHTML =
+      '<div class="woxi-out woxi-out-error">Unreadable engine answer: ' +
+      escapeHtml(parsed.error) +
+      "</div>";
+    return { items: null };
+  }
+  const items = parsed.items;
+  const imports = [];
+  let html = "";
+  for (let i = 0; i < items.length; i += 1) html += itemToHtml(items[i], i, imports);
+  container.innerHTML = html;
+  hydrateSlots(container, imports);
+  return { items: items };
+}
+
+// Mounts an updated `Manipulate` view directly into `container`, using `document.importNode`
+// for sanitized SVG/MathML when available.
+function mountManipulateView(container, view) {
+  const canImport =
+    typeof globalThis.document !== "undefined" && typeof document.importNode === "function";
+  if (!canImport) {
+    container.innerHTML = manipulateViewHtml(view, null);
+    return;
+  }
+  const imports = [];
+  container.innerHTML = manipulateViewHtml(view, imports);
+  hydrateSlots(container, imports);
 }
 
 // The items of an engine answer, or the reason it is not readable.
@@ -658,6 +900,8 @@ export {
   fitGraphics,
   graphicSvg,
   manipulateView,
+  mountItems,
+  mountManipulateView,
   plotSummary,
   renderItems,
   stopAudio,

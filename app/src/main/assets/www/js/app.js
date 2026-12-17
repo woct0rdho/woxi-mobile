@@ -513,6 +513,7 @@ async function boot() {
   // Rotation, keyboard and system-bar changes all change the wrapping width.
   window.addEventListener("resize", function () {
     autoGrowAll();
+    if (runtime.keyboard) runtime.keyboard.fit();
   });
   // A caret-handle drag on Android reports only `selectionchange` - no click, keyup or
   // select - so the bar, and the selection copy used while the field is blurred, have
@@ -649,6 +650,7 @@ async function boot() {
   // shell is laid out, and again once the bundled faces (including unicode-range faces
   // like Woxi Greek loaded lazily on first Greek text) finish loading.
   autoGrowAll();
+  if (runtime.keyboard) runtime.keyboard.fit();
   // The outputs were restored from the file. Wait for the real face before fitting their
   // pictures, then leave the engine idle: evaluation is demand-driven, not a launch step.
   const fonts = window.document.fonts;
@@ -657,10 +659,12 @@ async function boot() {
     if (fonts.addEventListener) {
       fonts.addEventListener("loadingdone", function () {
         autoGrowAll();
+        if (runtime.keyboard) runtime.keyboard.fit();
       });
     }
   }
   autoGrowAll();
+  if (runtime.keyboard) runtime.keyboard.fit();
   WoxiRender.fitGraphics(els.notebook);
   // Whichever notebook was loaded, it is now ready to be typed into: the active entry
   // owns the caret, so the caret is visible before the first tap in the text.

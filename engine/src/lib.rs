@@ -3,7 +3,7 @@
 //! The wrapper exposes the notebook interface the frontend needs, because the helpers
 //! that turn interpreter output into these JSON items are internal to Woxi:
 //! - `evaluateAll(input)`  -> JSON array of output items
-//! - `evaluateManipulate(body, bindingsJson)` -> JSON `{svg|text}`
+//! - `evaluateManipulate(body, bindingsJson)` -> JSON `{mathml,text}|{svg}|{text}`
 //! - `plotRequest(json)` -> JSON reply, see below
 //! - `queryRequest(json)` -> JSON reply for typing help, see below
 //! - `clear()`, `setDarkMode(enabled)`
@@ -14,11 +14,11 @@
 //! `display_data`, `error` is `error`.
 //!
 //! ```json
-//! [{"type":"text","text":"x^3/3","svg":"<svg ...>"},
+//! [{"type":"text","text":"x^3/3","mathml":"<math ...>"},
 //!  {"type":"graphics","svg":"<svg ...>","plot":{"id":3,"x":[-6.28,6.28],"y":[-1,1]}},
 //!  {"type":"graphics","plot3d":{"camera":{...},"vertices":"...","indices":"..."}},
 //!  {"type":"print","text":"..."},
-//!  {"type":"warning","text":"..."},
+//!  {"type":"warning","text":"...","spans":[["g","Head::tag:"],["t"," ..."]]},
 //!  {"type":"error","text":"..."},
 //!  {"type":"manipulate","body":"...","controls":[...],"initial":{"svg":"..."}}]
 //! ```
@@ -78,10 +78,12 @@ mod assist;
 mod eval;
 mod json;
 mod manipulate;
+mod mathml;
 mod output;
 mod plot;
 mod scene3d;
-mod typeset;
+mod svg;
+mod warnings;
 
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JString};
@@ -116,6 +118,26 @@ pub(crate) fn with_env<'frame, T: Default>(
     unowned.with_env(f).resolve::<LogErrorAndDefault>()
 }
 
+pub(crate) fn with_string_or<'frame, F>(
+    unowned: EnvUnowned<'frame>,
+    input: JString<'frame>,
+    panic_json: &'static str,
+    f: F,
+) -> jstring
+where
+    F: FnOnce(&str) -> String + std::panic::UnwindSafe,
+{
+    with_env(unowned, |env| {
+        let text = read_string(env, &input)?;
+        // A Rust panic must not take the app down. Report it in the caller's expected JSON shape.
+        let result = match std::panic::catch_unwind(|| f(&text)) {
+            Ok(value) => value,
+            Err(_) => panic_json.to_string(),
+        };
+        write_string(env, &result)
+    })
+}
+
 pub(crate) fn with_string<'frame, F>(
     unowned: EnvUnowned<'frame>,
     input: JString<'frame>,
@@ -124,15 +146,7 @@ pub(crate) fn with_string<'frame, F>(
 where
     F: FnOnce(&str) -> String + std::panic::UnwindSafe,
 {
-    with_env(unowned, |env| {
-        let text = read_string(env, &input)?;
-        // A Rust panic must not take the app down. Report it as a normal error item.
-        let result = match std::panic::catch_unwind(|| f(&text)) {
-            Ok(value) => value,
-            Err(_) => "{\"error\":\"interpreter panicked\"}".to_string(),
-        };
-        write_string(env, &result)
-    })
+    with_string_or(unowned, input, "{\"error\":\"interpreter panicked\"}", f)
 }
 
 #[no_mangle]
@@ -141,13 +155,18 @@ pub extern "system" fn Java_com_woctordho_woximobile_NativeEngine_evaluateAll<'f
     _class: JClass<'frame>,
     input: JString<'frame>,
 ) -> jstring {
-    with_string(unowned, input, |text| {
-        let result = evaluate_all(text);
-        // `Options[f] = ...` can arrive in this entry. Do not let a cached option name
-        // set outlive the evaluation that defined it.
-        crate::assist::complete::clear_option_cache();
-        result
-    })
+    with_string_or(
+        unowned,
+        input,
+        "[{\"type\":\"error\",\"text\":\"interpreter panicked\"}]",
+        |text| {
+            let result = evaluate_all(text);
+            // `Options[f] = ...` can arrive in this entry. Do not let a cached option name
+            // set outlive the evaluation that defined it.
+            crate::assist::complete::clear_option_cache();
+            result
+        },
+    )
 }
 
 #[no_mangle]

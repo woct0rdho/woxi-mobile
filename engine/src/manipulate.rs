@@ -1,7 +1,8 @@
 //! Manipulate: reading a control spec and re-rendering the body with new slider values.
 
+use serde_json::{json, Map, Value};
+
 use crate::assist::status::{walk_structure, Delimiter};
-use crate::json::json_escape;
 use crate::plot::{capture_statement, repair_svg_contour};
 
 /// One control of a `Manipulate[...]`, parsed from the source text.
@@ -125,61 +126,56 @@ pub(crate) fn parse_manipulate(stmt: &str) -> Option<(String, Vec<Control>)> {
     Some((body, controls))
 }
 
+fn rendered_value(rendered: Option<&Rendered>) -> Value {
+    match rendered {
+        Some(Rendered::Graphic(svg)) => json!({ "svg": svg }),
+        Some(Rendered::Math { text, mathml }) => json!({ "text": text, "mathml": mathml }),
+        Some(Rendered::Text(text)) => json!({ "text": text }),
+        None => json!({}),
+    }
+}
+
 pub(crate) fn manipulate_json(
     body: &str,
     controls: &[Control],
     initial: Option<&Rendered>,
 ) -> String {
-    let mut json = String::from("{\"type\":\"manipulate\",\"body\":\"");
-    json.push_str(&json_escape(body));
-    json.push_str("\",\"controls\":[");
-    for (index, control) in controls.iter().enumerate() {
-        if index > 0 {
-            json.push(',');
-        }
-        json.push_str("{\"kind\":\"");
-        json.push_str(control.kind);
-        json.push_str("\",\"name\":\"");
-        json.push_str(&json_escape(&control.name));
-        json.push_str("\",\"initial\":\"");
-        json.push_str(&json_escape(&control.initial));
-        json.push('"');
-        if let Some(min) = control.min {
-            json.push_str(&format!(",\"min\":{min}"));
-        }
-        if let Some(max) = control.max {
-            json.push_str(&format!(",\"max\":{max}"));
-        }
-        if let Some(step) = control.step {
-            json.push_str(&format!(",\"step\":{step}"));
-        }
-        if !control.values.is_empty() {
-            json.push_str(",\"values\":[");
-            for (i, value) in control.values.iter().enumerate() {
-                if i > 0 {
-                    json.push(',');
-                }
-                json.push_str(&format!("\"{}\"", json_escape(value)));
+    let encoded_controls: Vec<Value> = controls
+        .iter()
+        .map(|control| {
+            let mut obj = Map::new();
+            obj.insert("kind".into(), json!(control.kind));
+            obj.insert("name".into(), json!(control.name));
+            obj.insert("initial".into(), json!(control.initial));
+            if let Some(min) = control.min.filter(|v| v.is_finite()) {
+                obj.insert("min".into(), json!(min));
             }
-            json.push(']');
-        }
-        json.push('}');
-    }
-    json.push_str("],\"initial\":");
-    json.push_str(&rendered_json(initial));
-    json.push('}');
-    json
+            if let Some(max) = control.max.filter(|v| v.is_finite()) {
+                obj.insert("max".into(), json!(max));
+            }
+            if let Some(step) = control.step.filter(|v| v.is_finite()) {
+                obj.insert("step".into(), json!(step));
+            }
+            if !control.values.is_empty() {
+                obj.insert("values".into(), json!(control.values));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    json!({
+        "type": "manipulate",
+        "body": body,
+        "controls": encoded_controls,
+        "initial": rendered_value(initial),
+    })
+    .to_string()
 }
 
-/// One evaluated view as the JSON the client reads: the picture, or the text of a body
-/// that is not a graphic. `{}` when the body produced neither (the client keeps what it
+/// One evaluated view as the JSON the client reads: the picture, typeset math (MathML +
+/// plain text), or plain text. `{}` when the body produced none (the client keeps what it
 /// shows).
 pub(crate) fn rendered_json(rendered: Option<&Rendered>) -> String {
-    match rendered {
-        Some(Rendered::Graphic(svg)) => format!("{{\"svg\":\"{}\"}}", json_escape(svg)),
-        Some(Rendered::Text(text)) => format!("{{\"text\":\"{}\"}}", json_escape(text)),
-        None => "{}".to_string(),
-    }
+    rendered_value(rendered).to_string()
 }
 
 /// Renders a `Manipulate` body with its initial control values.
@@ -195,11 +191,11 @@ pub(crate) fn manipulate_initial(body: &str, controls: &[Control]) -> Option<Ren
     render_body(body, &bindings)
 }
 
-/// What a `Manipulate` body evaluated to. The view holds a picture, so a body that is
-/// not a graphic - including a typeset result, whose SVG is laid out for a line of text
-/// rather than for this box - reports the text the interpreter printed instead.
+/// What a `Manipulate` body evaluated to: a picture, typeset math (MathML + plain text),
+/// or plain text when neither is available.
 pub(crate) enum Rendered {
     Graphic(String),
+    Math { text: String, mathml: String },
     Text(String),
 }
 
@@ -217,15 +213,40 @@ pub(crate) fn render_body(body: &str, bindings: &[(String, String)]) -> Option<R
         format!("With[{{{}}}, {}]", assignments.join(", "), body)
     };
     let result = woxi::interpret_with_stdout(&expression).ok()?;
+    let expr = result.expr.as_ref();
     if let Some(svg) = result.graphics.filter(|svg| !svg.trim().is_empty()) {
+        if let Some(mathml) = expr.and_then(crate::mathml::math_container_to_mathml) {
+            return Some(Rendered::Math {
+                text: result.result.trim().to_string(),
+                mathml,
+            });
+        }
         // A contour body gets the same junction cleanup as a top-level contour, so
         // a slider view and its saved picture show clean crossings too.
         let svg = if capture_statement(&expression).contour() {
             repair_svg_contour(&svg)
         } else {
-            svg
+            crate::svg::normalize_graphic_ink(&svg)
         };
         return Some(Rendered::Graphic(svg));
+    }
+    if result.result == "\0" {
+        return None;
+    }
+    if let Some(drawing) = result
+        .output_svg
+        .as_deref()
+        .filter(|svg| !svg.trim().is_empty() && crate::svg::is_drawing_svg(svg))
+    {
+        return Some(Rendered::Graphic(crate::svg::normalize_graphic_ink(
+            drawing,
+        )));
+    }
+    if let Some(mathml) = expr.and_then(crate::mathml::expr_to_mathml) {
+        return Some(Rendered::Math {
+            text: result.result,
+            mathml,
+        });
     }
     let text = result.result.trim();
     (!text.is_empty()).then(|| Rendered::Text(text.to_string()))
@@ -238,61 +259,25 @@ pub(crate) fn is_plain_symbol(name: &str) -> bool {
             .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '@')
 }
 
-/// Tiny parser for the flat `{"name":"InputForm"}` binding objects we produce.
+/// Decodes the flat `{"name":"InputForm"}` binding object sent by the frontend.
 pub(crate) fn parse_bindings(json: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let bytes: Vec<char> = json.chars().collect();
-    let mut index = 0;
-    while index < bytes.len() {
-        // key
-        while index < bytes.len() && bytes[index] != '"' {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        index += 1;
-        let mut key = String::new();
-        while index < bytes.len() && bytes[index] != '"' {
-            if bytes[index] == '\\' && index + 1 < bytes.len() {
-                index += 1;
-            }
-            key.push(bytes[index]);
-            index += 1;
-        }
-        index += 1;
-        // colon + value
-        while index < bytes.len() && bytes[index] != '"' {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        index += 1;
-        let mut value = String::new();
-        while index < bytes.len() && bytes[index] != '"' {
-            if bytes[index] == '\\' && index + 1 < bytes.len() {
-                index += 1;
-                if bytes[index] == 'n' {
-                    value.push('\n');
-                    index += 1;
-                    continue;
-                }
-            }
-            value.push(bytes[index]);
-            index += 1;
-        }
-        index += 1;
-        if !key.is_empty() {
-            out.push((key, value));
-        }
-    }
-    out
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    map.into_iter()
+        .filter(|(key, _)| !key.is_empty())
+        .filter_map(|(key, value)| match value {
+            serde_json::Value::String(s) => Some((key, s)),
+            serde_json::Value::Number(n) => Some((key, n.to_string())),
+            serde_json::Value::Bool(b) => Some((key, if b { "True" } else { "False" }.to_string())),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_manipulate, split_top_level};
+    use super::{parse_bindings, parse_manipulate, split_top_level};
 
     #[test]
     fn split_top_level_keeps_associations_strings_and_nested_comments() {
@@ -325,5 +310,23 @@ mod tests {
             discrete[0].values,
             vec![r#"<|"k" -> 1, "v" -> 2|>"#, r#"<|"k" -> 3|>"#]
         );
+    }
+
+    #[test]
+    fn parse_bindings_decodes_json_types_and_ignores_invalid() {
+        let mut parsed =
+            parse_bindings(r#"{"a":"x + \"1\"","n":2.5,"ok":true,"no":false,"":1,"bad":[1]}"#);
+        parsed.sort();
+        assert_eq!(
+            parsed,
+            vec![
+                ("a".to_string(), "x + \"1\"".to_string()),
+                ("n".to_string(), "2.5".to_string()),
+                ("no".to_string(), "False".to_string()),
+                ("ok".to_string(), "True".to_string()),
+            ]
+        );
+        assert!(parse_bindings("not json").is_empty());
+        assert!(parse_bindings("[1, 2]").is_empty());
     }
 }

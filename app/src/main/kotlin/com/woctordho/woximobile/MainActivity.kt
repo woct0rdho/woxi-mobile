@@ -252,6 +252,22 @@ class MainActivity : ComponentActivity() {
 
         wv.webViewClient =
             object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): Boolean {
+                    val url = request.url
+                    if (url.host == "woxi.local" && url.scheme.equals("https", ignoreCase = true)) {
+                        return false
+                    }
+                    if (url.scheme.equals("https", ignoreCase = true) ||
+                        url.scheme.equals("http", ignoreCase = true)
+                    ) {
+                        ignoreFailure { startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                    }
+                    return true
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,
@@ -285,6 +301,8 @@ class MainActivity : ComponentActivity() {
                                             relative.endsWith(".css") -> "text/css"
                                             relative.endsWith(".html") -> "text/html"
                                             relative.endsWith(".ttf") -> "font/ttf"
+                                            relative.endsWith(".otf") -> "font/otf"
+                                            relative.endsWith(".woff2") -> "font/woff2"
                                             relative.endsWith(".png") -> "image/png"
                                             else -> "application/octet-stream"
                                         }
