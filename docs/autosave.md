@@ -44,20 +44,24 @@ The writer emits nbformat 4.5 with:
 - standard `metadata.widgets` when a cell has a supported `Manipulate` panel
 - `application/vnd.woxi.plot3d` for interactive 3D plot scenes (the single Woxi-specific MIME type)
 
-It does not write `metadata.title` or a Woxi-specific metadata object. The reader accepts foreign text/SVG/stream outputs and standard ipywidgets model graphs, ignores `text/html`, and skips non-code cells (reporting how many were skipped). SVG markup is parsed strictly as XML via `DOMParser` (`image/svg+xml`) and scrubbed against an element/attribute allowlist (allowing only local `#id` fragments and raster `data:image/*` URIs on `<image>`, failing closed if `DOMParser` is unavailable). All asset responses also carry a strict Content-Security-Policy (`script-src 'self'`, `object-src 'none'`).
+It does not write `metadata.title` or a Woxi-specific metadata object. The reader accepts foreign text/MathML/SVG/stream outputs and standard ipywidgets model graphs, ignores `text/html`, and skips non-code cells (reporting how many were skipped). SVG markup is parsed strictly as XML via `DOMParser` (`image/svg+xml`) and scrubbed against a tag allowlist plus attribute blocklist and URL/style validation (allowing only local `#id` fragments and raster `data:image/*` URIs on `<image>`, failing closed if `DOMParser` is unavailable). MathML (`application/mathml+xml`) is likewise parsed via `DOMParser` (`application/xml`) and scrubbed against an explicit allowlist, falling back to plain text if malformed or unavailable. All asset responses also carry a strict Content-Security-Policy (`script-src 'self'`, `object-src 'none'`).
 
 | Engine item | Persisted as |
 |---|---|
-| typeset text | `execute_result`: `text/plain`, `image/svg+xml` |
+| typeset text | `execute_result`: `text/plain`, `application/mathml+xml` |
 | graphics / 2D plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
 | 3D plot | `execute_result`: `application/vnd.woxi.plot3d` |
 | sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, `text/plain` label (or empty) |
 | `MusicScore` / graphics with embedded audio | `execute_result`: `image/svg+xml` plus `audio/<mime>`, empty `text/plain` |
-| `Manipulate` | standard widget-view MIME plus `metadata.widgets`, SVG/text fallback |
+| `Manipulate` | standard widget-view MIME plus `metadata.widgets`, `application/mathml+xml`/`image/svg+xml`/`text/plain` fallback |
 | `Print` | stdout `stream` |
 | warning | stderr `stream` |
 | error | stderr `stream` with `Error: ` prefix |
 | evaluated, no output | `outputs: []` with a count |
+
+## Manipulate panels
+
+`Manipulate` panels are stored as standard ipywidgets 2.0 state (`VBoxModel`, `HTMLModel`/`LabelModel`, `FloatSliderModel`, `IntSliderModel`, `DropdownModel`, `CheckboxModel` under `@jupyter-widgets/controls` 2.0.0) plus `application/vnd.jupyter.widget-view+json`. The Woxi body is extracted from the cell source via the shared structural walker (`assist-scan.js`'s `walkStructure`, handling nested brackets, `<|...|>` associations, strings and nested comments).
 
 ## Restore and session replay
 
@@ -65,14 +69,10 @@ Boot creates `WoxiClient` before calling `beginPage()` (so even a fresh fallback
 
 `session.js` rebuilds the interpreter session lazily on the first evaluation or `Manipulate` interaction by replaying evaluated entries in execution-count order (with null-count evaluated entries appended in notebook order). An entry is evaluated iff it has an integer `executionCount` or at least one output item. There is no separate flag or mutable counter to drift.
 
-## Manipulate panels
-
-`Manipulate` panels are stored as standard ipywidgets 2.0 state (`VBoxModel`, `HTMLModel`/`LabelModel`, `FloatSliderModel`, `IntSliderModel`, `DropdownModel`, `CheckboxModel` under `@jupyter-widgets/controls` 2.0.0) plus `application/vnd.jupyter.widget-view+json`. The Woxi body is extracted from the cell source via the shared structural walker (`assist-scan.js`'s `walkStructure`, handling nested brackets, `<|...|>` associations, strings and nested comments).
-
 ## Triggers
 
 - Input edits, evaluation results, structure changes, clear entry/notebook, duplicate, undo/redo, `Manipulate` updates: trailing 800 ms debounce, 5 s max defer per attempt.
 - `Activity.onPause`, `pagehide`, `visibilitychange` (`hidden`): immediate flush handoff. `Activity.onStop`: flush, pause WebView, bounded drain.
 - Before import, export, new or stored-file open: flush first (export awaits completion so the file on disk is current before streaming).
 - Rename/delete: modal sheet locks until the RPC resolves. Current-notebook rename carries the serialized snapshot directly and restarts autosave if a failed rename leaves unsaved edits.
-- Theme changes: saved in `woxi.settings`. Changing the resolved theme re-evaluates evaluated cells and uses normal autosave.
+- Theme changes: saved in `woxi.settings` (`localStorage`). Changing the resolved theme updates `[data-theme]` so MathML and `currentColor` SVGs adapt immediately, re-themes live interactive 2D plots in place via `rethemePlots`, and forwards `setTheme` to the native window and interpreter for newly evaluated cells (without re-evaluating existing cells or triggering notebook autosave).

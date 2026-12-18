@@ -35,7 +35,12 @@ foreach ($step in $Steps.Split(';')) {
   $argument = if ($parts.Length -gt 1) { $parts[1] } else { '' }
   Invoke-WoxiActionWait $name $argument | Out-Null
 }
-$record.WaitForExit()
+Start-Sleep -Milliseconds 300
+if (-not $record.HasExited) {
+    & $adb -s $serial shell pkill -INT screenrecord 2>$null | Out-Null
+    $record.WaitForExit(4000) | Out-Null
+}
+if (-not $record.HasExited) { $record.WaitForExit() }
 Invoke-Adb -Arguments @('pull', $remote, $Out) | Out-Null
 Invoke-Adb -Arguments @('shell', 'rm', '-f', $remote) | Out-Null
 Write-Output $Out

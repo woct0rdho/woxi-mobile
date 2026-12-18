@@ -15,7 +15,17 @@
 // padding, set as the SVG's CSS size) keeps the card's size and the user-to-pixel scale constant
 // from picture to picture.
 
-import { LABEL_LINE, labelBox, labelInk, PLOT_FONT, textBox, textWidth } from "./plot-metrics.js";
+import {
+  fontPrefix,
+  itemWidth,
+  LABEL_LINE,
+  labelBox,
+  labelInk,
+  PLOT_FONT,
+  textBox,
+} from "./plot-metrics.js";
+import { linearAutoTicks } from "./plot-ticks.js";
+import { parseMathMLElement } from "./render-output.js";
 
 // The renderer's own measurements on its 360 px canvas: a plain dot is 2.3 px wide and an
 // `Automatic` marker 3.5 px, so their radii are these fractions of the image width. The minimums
@@ -28,6 +38,86 @@ const MIN_DASH_CSS_PX = 0.5;
 // width. A filled curve's area has no stroke.
 const WOXI_REFERENCE_WIDTH = 360;
 const STEM_WIDTH_FRACTION = 1 / WOXI_REFERENCE_WIDTH;
+// Base font size (`--woxi-fs-md`) used for `.woxi-plot-ml` MathML overlay elements, scaled via
+// CSS `transform: scale(...)` so we never write `.style.fontSize` (enforced by typography test).
+const MATHML_BASE_PX = 14;
+// Woxi's `CROSSING_LABEL_CLEARANCE` in `plot_axes.rs` (in display points on a 360-unit width).
+const CROSSING_CLEARANCE_PT = 2.6;
+
+// Woxi 0.5.0 default light/dark theme palettes (`woxi/src/functions/plot.rs` and
+// `ThemeColors`). Pinned against live `woxi` output by `pins_woxi_light_and_dark_theme_palettes`.
+const LIGHT_TO_DARK = {
+  "#FFFFFF": "#1A1A1A",
+  "#666666": "#999999",
+  "#CCCCCC": "#444444",
+  "#808080": "#808080",
+  "#404040": "#999999",
+  "#333333": "#E0E0E0",
+  "#000000": "#E0E0E0",
+};
+const DARK_TO_LIGHT = {
+  "#1A1A1A": "#FFFFFF",
+  "#999999": "#666666",
+  "#555555": "#666666",
+  "#444444": "#CCCCCC",
+  "#808080": "#808080",
+  "#A0A0A0": "#404040",
+  "#E0E0E0": "#333333",
+};
+
+function swapThemeColor(color, map) {
+  if (typeof color !== "string") return color;
+  const mapped = map[color.trim().toUpperCase()];
+  return mapped || color;
+}
+
+function swapRunsTheme(runs, map) {
+  if (!runs || !runs.length) return runs;
+  return runs.map(function (run) {
+    return run.c ? Object.assign({}, run, { c: swapThemeColor(run.c, map) }) : run;
+  });
+}
+
+// Swaps only Woxi's default dark/light palette on a scene so theme toggles take effect in the
+// current frame without a round trip. Explicit user colors (e.g. `Red`) stay untouched.
+/**
+ * @param {import('./types.js').Scene} scene
+ * @param {boolean} isDark
+ * @returns {import('./types.js').Scene}
+ */
+function rethemeScene(scene, isDark) {
+  const target = !!isDark;
+  if (!scene || !!scene.dark === target) return scene;
+  const map = target ? LIGHT_TO_DARK : DARK_TO_LIGHT;
+  return {
+    box: scene.box,
+    frame: scene.frame,
+    rect: scene.rect,
+    bg: swapThemeColor(scene.bg, map),
+    fs: scene.fs ? { c: swapThemeColor(scene.fs.c, map), w: scene.fs.w } : scene.fs,
+    rails: scene.rails,
+    at: scene.at,
+    dark: target,
+    lines: scene.lines.map(function (line) {
+      return Object.assign({}, line, { c: swapThemeColor(line.c, map) });
+    }),
+    ticks: scene.ticks.map(function (tick) {
+      const l = tick.l
+        ? Object.assign({}, tick.l, {
+            c: swapThemeColor(tick.l.c, map),
+            u: swapRunsTheme(tick.l.u, map),
+          })
+        : tick.l;
+      return Object.assign({}, tick, { c: swapThemeColor(tick.c, map), l: l });
+    }),
+    texts: scene.texts.map(function (text) {
+      return Object.assign({}, text, {
+        c: swapThemeColor(text.c, map),
+        u: swapRunsTheme(text.u, map),
+      });
+    }),
+  };
+}
 
 // A coordinate in the space the gesture maths works in: data units, or decades on a
 // logarithmic axis.
@@ -167,22 +257,25 @@ function fillBaseline(fill, view, log) {
  * @param {import('./types.js').Scene} scene
  * @param {{ ax: number, bx: number, ay: number, by: number }} mapping
  * @param {import('./types.js').LogAxes|null} log
+ * @param {{ x: number | null, y: number | null }} [axisPositions]
  * @returns {{ base: number, tip: number }|null}
  */
-function tickPlace(tick, scene, mapping, log) {
+function tickPlace(tick, scene, mapping, log, axisPositions) {
   if (tick.k !== "a") return { base: tick.b, tip: tick.e };
   const baseAxis = tick.o === "x" ? "y" : "x";
-  let line = null;
-  for (let i = 0; i < scene.lines.length; i += 1) {
-    if (scene.lines[i].o === baseAxis && scene.lines[i].k === "a") {
-      line = scene.lines[i];
-      break;
+  let base = axisPositions ? axisPositions[baseAxis] : undefined;
+  if (base === undefined) {
+    let line = null;
+    for (let i = 0; i < scene.lines.length; i += 1) {
+      if (scene.lines[i].o === baseAxis && scene.lines[i].k === "a") {
+        line = scene.lines[i];
+        break;
+      }
     }
+    if (!line) return null;
+    base = axisPosition(line, mapping, log, scene.frame, scene.rails);
   }
-  // An axis tick without its axis line is a malformed scene: the engine pairs the two. Skip the
-  // tick instead of drawing it at a base the picture made up. (Tests build a scene with the line.)
-  if (!line) return null;
-  const base = axisPosition(line, mapping, log, scene.frame, scene.rails);
+  if (base === null) return null;
   const length = Math.abs(tick.e - tick.b);
   const direction = tick.e >= tick.b ? 1 : -1;
   return { base: base, tip: base + direction * length };
@@ -231,30 +324,74 @@ function layoutOf(scene) {
     if (value > set[field]) set[field] = value;
     if (font > fonts[field]) fonts[field] = font;
   };
+  // If Woxi placed an unframed axis on/near a frame edge and reserved an outer margin inside
+  // `scene.box` for its tick labels (e.g. `Histogram`, `LogPlot`, `ReImPlot`, `DiscretePlot`, or
+  // `Plot[Sin[x], {x, 1, 5}]`), keep that side in an outer band instead of an internal rail so
+  // the axis stays at the frame edge instead of moving inward on top of solid bars or curves.
+  const margin = {
+    l: frame[0] - scene.box[0],
+    r: scene.box[0] + scene.box[2] - (frame[0] + frame[2]),
+    t: frame[1] - scene.box[1],
+    b: scene.box[1] + scene.box[3] - (frame[1] + frame[3]),
+  };
+  const outside = { l: false, r: false, t: false, b: false };
+  for (let i = 0; i < scene.ticks.length; i += 1) {
+    const tick = scene.ticks[i];
+    if (tick.k !== "a" || !tick.l || !Number.isFinite(tick.b)) continue;
+    const box = labelBox(tick.l);
+    const minMargin = tick.l.s * 0.25;
+    if (tick.o === "x") {
+      if (box.y1 > 0 && tick.b + box.y1 > frame[1] + frame[3] + FIT_SLACK && margin.b > minMargin) {
+        outside.b = true;
+      }
+      if (box.y0 < 0 && tick.b + box.y0 < frame[1] - FIT_SLACK && margin.t > minMargin) {
+        outside.t = true;
+      }
+    } else {
+      if (box.x0 < 0 && tick.b + box.x0 < frame[0] - FIT_SLACK && margin.l > minMargin) {
+        outside.l = true;
+      }
+      if (box.x1 > 0 && tick.b + box.x1 > frame[0] + frame[2] + FIT_SLACK && margin.r > minMargin) {
+        outside.r = true;
+      }
+    }
+  }
+  const extendOverhang = function (side, tick, box, font) {
+    if (!Number.isFinite(tick.at)) return;
+    if (side === "t" || side === "b") {
+      const leftOver = frame[0] - (tick.at + box.x0);
+      const rightOver = tick.at + box.x1 - (frame[0] + frame[2]);
+      if (leftOver > 0) extend(bands, "l", leftOver, font);
+      if (rightOver > 0) extend(bands, "r", rightOver, font);
+    } else {
+      const topOver = frame[1] - (tick.at + box.y0);
+      const bottomOver = tick.at + box.y1 - (frame[1] + frame[3]);
+      if (topOver > 0) extend(bands, "t", topOver, font);
+      if (bottomOver > 0) extend(bands, "b", bottomOver, font);
+    }
+  };
   for (let i = 0; i < scene.ticks.length; i += 1) {
     const tick = scene.ticks[i];
     const label = tick.l;
     const box = label ? labelBox(label) : null;
     if (tick.k === "a") {
-      // A mark that points at a frame border needs its own length of rail there: an axis stuck
-      // against that border keeps its marks inside the frame, on whichever side it stops. This
-      // is every axis tick, labeled or not. The mark direction is therefore never flipped.
+      // A mark that points at a frame border needs its own length of rail there (unless that side
+      // already uses an outer band): an axis stuck against that border keeps its marks inside the
+      // frame, on whichever side it stops. This is every axis tick, labeled or not.
       const mark = Math.abs(tick.e - tick.b);
       if (mark > 0 && Number.isFinite(mark)) {
         const markFont = label ? label.s : 0;
-        if (tick.o === "x") extend(rails, tick.e >= tick.b ? "b" : "t", mark, markFont);
-        else extend(rails, tick.e >= tick.b ? "r" : "l", mark, markFont);
+        const markSide =
+          tick.o === "x" ? (tick.e >= tick.b ? "b" : "t") : tick.e >= tick.b ? "r" : "l";
+        extend(outside[markSide] ? bands : rails, markSide, mark, markFont);
       }
       if (!label) continue;
       // An axis label's reach from the axis, on the side it sits on.
-      if (tick.o === "x") {
-        if (box.y1 > 0) extend(rails, "b", box.y1, label.s);
-        else extend(rails, "t", -box.y0, label.s);
-      } else if (box.x0 < 0) {
-        extend(rails, "l", -box.x0, label.s);
-      } else {
-        extend(rails, "r", box.x1, label.s);
-      }
+      const side = tick.o === "x" ? (box.y1 > 0 ? "b" : "t") : box.x0 < 0 ? "l" : "r";
+      const reach =
+        side === "b" ? box.y1 : side === "t" ? -box.y0 : side === "l" ? -box.x0 : box.x1;
+      extend(outside[side] ? bands : rails, side, reach, label.s);
+      if (outside[side]) extendOverhang(side, tick, box, label.s);
     } else {
       if (!label) continue;
       // A frame tick's label is outside the edge the engine put the tick on. The scene carries
@@ -267,19 +404,7 @@ function layoutOf(scene) {
       // A label centered near the edge's end overhangs the frame along that edge. Woxi's own
       // padding reserves room for it (`along_x`/`along_y` in plot_padding.rs), so the card does
       // too. Without this a top label at the frame's right end would have no room.
-      if (Number.isFinite(tick.at)) {
-        if (side === "t" || side === "b") {
-          const leftOver = frame[0] - (tick.at + box.x0);
-          const rightOver = tick.at + box.x1 - (frame[0] + frame[2]);
-          if (leftOver > 0) extend(bands, "l", leftOver, label.s);
-          if (rightOver > 0) extend(bands, "r", rightOver, label.s);
-        } else {
-          const topOver = frame[1] - (tick.at + box.y0);
-          const bottomOver = tick.at + box.y1 - (frame[1] + frame[3]);
-          if (topOver > 0) extend(bands, "t", topOver, label.s);
-          if (bottomOver > 0) extend(bands, "b", bottomOver, label.s);
-        }
-      }
+      extendOverhang(side, tick, box, label.s);
     }
   }
   for (let t = 0; t < scene.texts.length; t += 1) {
@@ -311,12 +436,14 @@ function layoutOf(scene) {
     box: [-left, -top, frame[2] + left + right, frame[3] + top + bottom],
     rails: rails,
     pad: pad,
+    refWidth: scene.box[2],
   };
 }
 
-// A scene drawn in the layout's coordinates: its frame onto the pinned frame, and every number
-// that is in user units with it. The scale is per axis because the renderer lays out margins
-// that differ by axis. The text keeps one size (the smaller scale), which is all a font can do.
+// A scene drawn in the layout's coordinates: its frame onto the pinned frame, while font sizes,
+// stroke widths, dashes, tick lengths, and label offsets scale by `refWidth / scene.box[2]`
+// instead of `sx`/`sy`. That prevents ~9% text/stroke jumps when Woxi narrows `frame[2]` inside
+// a fixed 3600-unit `viewBox` to make room for a wider label like `-100.0`.
 /**
  * @param {import('./types.js').Scene} scene
  * @param {import('./types.js').Layout} layout
@@ -339,43 +466,55 @@ function normalize(scene, layout) {
   const sx = target[2] / frame[2];
   const sy = target[3] / frame[3];
   if (!isFinite(sx) || !isFinite(sy) || sx <= 0 || sy <= 0) return scene;
-  const font = Math.min(sx, sy);
+  const refWidth = layout.refWidth > 0 ? layout.refWidth : scene.box ? scene.box[2] : 0;
+  const ink =
+    scene.box && scene.box[2] > 0 && refWidth > 0 ? refWidth / scene.box[2] : Math.min(sx, sy);
   const xAt = function (x) {
     return target[0] + (x - frame[0]) * sx;
   };
   const yAt = function (y) {
     return target[1] + (y - frame[1]) * sy;
   };
+  const scaleRuns = function (runs) {
+    if (!runs || !runs.length) return runs;
+    return runs.map(function (run) {
+      return run.dx ? Object.assign({}, run, { dx: run.dx * ink }) : run;
+    });
+  };
   const rect = scene.rect;
   const label = function (source) {
     if (!source) return source;
-    return {
+    const out = {
       t: source.t,
-      dx: source.dx * sx,
-      dy: source.dy * sy,
+      dx: source.dx * ink,
+      dy: source.dy * ink,
       a: source.a,
-      s: source.s * font,
+      s: source.s * ink,
       c: source.c,
     };
+    if (source.u) out.u = scaleRuns(source.u);
+    return out;
   };
   return {
     box: scene.box
-      ? [xAt(scene.box[0]), yAt(scene.box[1]), scene.box[2] * sx, scene.box[3] * sy]
+      ? [xAt(scene.box[0]), yAt(scene.box[1]), refWidth, scene.box[3] * ink]
       : scene.box,
     frame: [target[0], target[1], target[2], target[3]],
     rect: [xAt(rect[0]), yAt(rect[1]), xAt(rect[2]), yAt(rect[3])],
     bg: scene.bg,
-    fs: scene.fs ? { c: scene.fs.c, w: scene.fs.w * font } : scene.fs,
+    fs: scene.fs ? { c: scene.fs.c, w: scene.fs.w * ink } : scene.fs,
     rails: layout.rails,
+    at: scene.at,
+    dark: scene.dark,
     lines: scene.lines.map(function (line) {
       return {
         o: line.o,
         v: line.v,
         c: line.c,
-        w: line.w * font,
+        w: line.w * ink,
         d: line.d
           ? line.d.map(function (dash) {
-              return dash * font;
+              return dash * ink;
             })
           : line.d,
         k: line.k,
@@ -384,29 +523,36 @@ function normalize(scene, layout) {
     ticks: scene.ticks.map(function (tick) {
       const across = tick.o === "x" ? yAt : xAt;
       const along = tick.o === "x" ? xAt : yAt;
+      const base = across(tick.b);
       return {
         o: tick.o,
         v: tick.v,
         at: along(tick.at),
-        b: across(tick.b),
-        e: across(tick.e),
+        b: base,
+        e: base + (tick.e - tick.b) * ink,
         k: tick.k,
         s: tick.s,
         c: tick.c,
-        w: tick.w * font,
+        w: tick.w * ink,
         l: label(tick.l),
       };
     }),
     texts: scene.texts.map(function (text) {
-      return {
+      const out = {
         t: text.t,
         x: xAt(text.x),
         y: yAt(text.y),
         a: text.a,
-        s: text.s * font,
+        s: text.s * ink,
         c: text.c,
         r: text.r ? { a: text.r.a, x: xAt(text.r.x), y: yAt(text.r.y) } : text.r,
       };
+      if (text.u) out.u = scaleRuns(text.u);
+      if (text.ml) out.ml = text.ml;
+      if (text.i) out.i = true;
+      if (text.b) out.b = true;
+      if (typeof text.o === "number") out.o = text.o;
+      return out;
     }),
   };
 }
@@ -423,6 +569,21 @@ function boxOf(layout) {
   return { x: layout.box[0], y: layout.box[1], width: layout.box[2], height: layout.box[3] };
 }
 
+function measureHandle(handle) {
+  if (!handle || !handle.svg || !handle.container) return null;
+  const origin = handle.container.getBoundingClientRect();
+  const element = handle.svg.getBoundingClientRect();
+  if (!element || !(element.width > 0)) return null;
+  handle.rect = {
+    left: element.left - origin.left,
+    top: element.top - origin.top,
+    width: element.width,
+    height: element.height,
+  };
+  if (handle.box && handle.box.width > 0) handle.scale = element.width / handle.box.width;
+  return handle.rect;
+}
+
 /**
  * @param {HTMLElement} container
  * @param {import('./types.js').Scene} scene
@@ -433,11 +594,8 @@ function boxOf(layout) {
  * @returns {import('./types.js').Layer|null}
  */
 function mount(container, scene, prepared, log, box, onResize) {
-  // A plot without a layout box has no shape to draw: mounting it at a guessed box would put
-  // every number at the wrong scale. It stays a still picture instead.
   if (!container || !scene || !box || !(box.width > 0) || !(box.height > 0)) return null;
   const svg = container.querySelector("svg");
-  // A plot without its picture has nothing to measure or draw over. It stays a still picture.
   if (!svg) return null;
   const canvas = window.document.createElement("canvas");
   canvas.className = "woxi-plot-layer";
@@ -456,36 +614,52 @@ function mount(container, scene, prepared, log, box, onResize) {
     box: box,
     scale: 1,
     observer: null,
+    viewportListener: null,
+    rect: null,
+    lastStyle: null,
+    mathOverlay: null,
+    mathKey: "",
   };
-  // The card can be resized without the plot changing: the keyboard opens, the device rotates,
-  // the sheet is dragged. `paint` reads the SVG's box every frame. The same measurement here keeps
-  // the gesture maths correct before the first paint. Observe the element whose box `paint`
-  // actually reads (the SVG), not the container around it.
-  function measureScale() {
-    const rect = svg.getBoundingClientRect();
-    if (rect.width > 0 && handle.box.width > 0) handle.scale = rect.width / handle.box.width;
-  }
   if (onResize) {
     if (window.ResizeObserver) {
       handle.observer = new window.ResizeObserver(function () {
-        measureScale();
+        measureHandle(handle);
         onResize();
       });
       handle.observer.observe(svg);
     } else if (window.addEventListener) {
       handle.viewportListener = function () {
-        measureScale();
+        measureHandle(handle);
         onResize();
       };
       window.addEventListener("resize", handle.viewportListener);
     }
   }
   pinBox(svg, handle.box);
-  // The renderer's margins are Woxi's. Ours are the scene's. Mark it so the ink trim leaves it
-  // alone, and hide it: the canvas is the picture.
   svg.style.visibility = "hidden";
-  measureScale();
+  measureHandle(handle);
   return handle;
+}
+
+// Swaps the hidden archival SVG beneath a live layer without touching its canvas, eliminating
+// the blank-frame flash when a rest-time `plot_view` reply carries fresh markup.
+/**
+ * @param {import('./types.js').Layer} handle
+ * @param {SVGSVGElement} newSvg
+ */
+function replaceSvg(handle, newSvg) {
+  if (!handle || !newSvg) return;
+  const oldSvg = handle.svg;
+  if (oldSvg === newSvg) {
+    measureHandle(handle);
+    return;
+  }
+  if (handle.observer) {
+    if (oldSvg) handle.observer.unobserve(oldSvg);
+    handle.observer.observe(newSvg);
+  }
+  handle.svg = newSvg;
+  measureHandle(handle);
 }
 
 // Sets the parts given. A null leaves that part as it is. Failed decodes are handled in the
@@ -516,6 +690,11 @@ function unmount(handle) {
   }
   if (handle.svg) handle.svg.style.visibility = "";
   if (handle.canvas.parentNode) handle.canvas.parentNode.removeChild(handle.canvas);
+  if (handle.mathOverlay && handle.mathOverlay.parentNode) {
+    handle.mathOverlay.parentNode.removeChild(handle.mathOverlay);
+  }
+  handle.mathOverlay = null;
+  handle.mathKey = "";
 }
 
 // The curve closed down to a horizontal baseline, for `Filling`.
@@ -528,6 +707,22 @@ function fillPath(series, matrix, baseline) {
     out.lineTo(points[i * 2] * matrix.a + matrix.e, points[i * 2 + 1] * matrix.d + matrix.f);
   }
   out.lineTo(points[(series.count - 1) * 2] * matrix.a + matrix.e, baseline);
+  out.closePath();
+  return out;
+}
+
+// The region between two single-run curves, for `Filling -> {i -> {j}}`.
+function fillBetweenPath(series, target, matrix) {
+  const out = new Path2D();
+  const a = series.points;
+  const b = target.points;
+  out.moveTo(a[0] * matrix.a + matrix.e, a[1] * matrix.d + matrix.f);
+  for (let i = 1; i < series.count; i += 1) {
+    out.lineTo(a[i * 2] * matrix.a + matrix.e, a[i * 2 + 1] * matrix.d + matrix.f);
+  }
+  for (let j = target.count - 1; j >= 0; j -= 1) {
+    out.lineTo(b[j * 2] * matrix.a + matrix.e, b[j * 2 + 1] * matrix.d + matrix.f);
+  }
   out.closePath();
   return out;
 }
@@ -564,12 +759,56 @@ function drawMarker(context, kind, x, y, radius, open) {
   }
 }
 
-// Draws the value lines: an axis is clamped to its rails (the room its labels need), a grid line
-// is drawn at its value. Both are clipped to the frame.
-function paintLines(context, scene, mapping, log, frameRect, rails) {
+// Computes the vertical (`x`) and horizontal (`y`) axis positions and whether each is clamped
+// to a rail, so perpendicular axes stop cleanly instead of stabbing through tick labels.
+function axisSpanInfo(scene, mapping, log, frameRect, rails) {
+  const room = rails || { left: 0, right: 0, top: 0, bottom: 0 };
+  const frame = scene.frame;
+  const xLow = frame[0] + room.left;
+  const xHigh = frame[0] + frame[2] - room.right;
+  const yLow = frame[1] + room.top;
+  const yHigh = frame[1] + frame[3] - room.bottom;
+  let xPos = null;
+  let xClamped = null;
+  let yPos = null;
+  let yClamped = null;
+  for (let i = 0; i < scene.lines.length; i += 1) {
+    const line = scene.lines[i];
+    if (line.k !== "a") continue;
+    if (line.o === "x" && xPos === null) {
+      xPos = axisPosition(line, mapping, log, frame, rails);
+      if (log && log.x) {
+        xClamped = "low";
+      } else if (xHigh >= xLow) {
+        const raw = mapping.ax * line.v + mapping.bx;
+        if (raw < xLow - 0.5) xClamped = "low";
+        else if (raw > xHigh + 0.5) xClamped = "high";
+      }
+    } else if (line.o === "y" && yPos === null) {
+      yPos = axisPosition(line, mapping, log, frame, rails);
+      if (log && log.y) {
+        yClamped = "high";
+      } else if (yHigh >= yLow) {
+        const raw = mapping.ay * line.v + mapping.by;
+        if (raw < yLow - 0.5) yClamped = "low";
+        else if (raw > yHigh + 0.5) yClamped = "high";
+      }
+    }
+  }
+  const xStart = xClamped === "low" && xPos !== null ? xPos : frameRect.x;
+  const xEnd = xClamped === "high" && xPos !== null ? xPos : frameRect.x + frameRect.width;
+  const yStart = yClamped === "low" && yPos !== null ? yPos : frameRect.y;
+  const yEnd = yClamped === "high" && yPos !== null ? yPos : frameRect.y + frameRect.height;
+  return { xPos, yPos, xStart, xEnd, yStart, yEnd };
+}
+
+// Draws the value lines: an axis is clamped to its rails (and stops at a clamped perpendicular
+// axis rail so it cannot stab through labels), a grid line is drawn at its value, and a fixed
+// partial-frame line (`k === 'f'`) stays pinned to its frame edge.
+function paintLines(context, scene, mapping, log, frameRect, rails, axes) {
   context.save();
   context.beginPath();
-  context.rect(frameRect.x, frameRect.y, frameRect.width, frameRect.height);
+  context.rect(frameRect.x - 1, frameRect.y - 1, frameRect.width + 2, frameRect.height + 2);
   context.clip();
   for (let l = 0; l < scene.lines.length; l += 1) {
     const line = scene.lines[l];
@@ -577,18 +816,39 @@ function paintLines(context, scene, mapping, log, frameRect, rails) {
     context.lineWidth = line.w;
     context.setLineDash(line.d || []);
     context.beginPath();
+    if (line.k === "f") {
+      if (line.o === "x") {
+        const x = line.v >= 0.5 ? frameRect.x + frameRect.width : frameRect.x;
+        context.moveTo(x, frameRect.y);
+        context.lineTo(x, frameRect.y + frameRect.height);
+      } else {
+        const y = line.v >= 0.5 ? frameRect.y + frameRect.height : frameRect.y;
+        context.moveTo(frameRect.x, y);
+        context.lineTo(frameRect.x + frameRect.width, y);
+      }
+      context.stroke();
+      continue;
+    }
     const along =
       line.k === "a"
-        ? axisPosition(line, mapping, log, scene.frame, rails)
+        ? line.o === "x" && axes.xPos !== null
+          ? axes.xPos
+          : line.o === "y" && axes.yPos !== null
+            ? axes.yPos
+            : axisPosition(line, mapping, log, scene.frame, rails)
         : line.o === "x"
           ? mapping.ax * line.v + mapping.bx
           : mapping.ay * line.v + mapping.by;
     if (line.o === "x") {
-      context.moveTo(along, frameRect.y);
-      context.lineTo(along, frameRect.y + frameRect.height);
+      const y0 = line.k === "a" ? axes.yStart : frameRect.y;
+      const y1 = line.k === "a" ? axes.yEnd : frameRect.y + frameRect.height;
+      context.moveTo(along, y0);
+      context.lineTo(along, y1);
     } else {
-      context.moveTo(frameRect.x, along);
-      context.lineTo(frameRect.x + frameRect.width, along);
+      const x0 = line.k === "a" ? axes.xStart : frameRect.x;
+      const x1 = line.k === "a" ? axes.xEnd : frameRect.x + frameRect.width;
+      context.moveTo(x0, along);
+      context.lineTo(x1, along);
     }
     context.stroke();
   }
@@ -627,7 +887,16 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
     // The fill's baseline is a drawing-space value. A fixed value is pinned to the data. A
     // `Top`/`Bottom` reference follows the view, as Woxi's own render does.
     const baseline = fillBaseline(entry.fill, view, log);
-    if (entry.fill && baseline !== null && isFinite(baseline)) {
+    if (entry.fill && entry.fill.kind === "series") {
+      const target =
+        typeof entry.fill.to === "number" ? prepared.series[entry.fill.to] || null : null;
+      if (target && target.count > 0 && entry.count > 0 && !entry.scatter) {
+        context.globalAlpha = Math.max(0, Math.min(1, entry.fill.opacity));
+        context.fillStyle = entry.fill.color || entry.color;
+        context.fill(fillBetweenPath(entry, target, matrix));
+        context.globalAlpha = 1;
+      }
+    } else if (entry.fill && baseline !== null && isFinite(baseline)) {
       context.globalAlpha = Math.max(0, Math.min(1, entry.fill.opacity));
       context.strokeStyle = entry.fill.color || entry.color;
       context.fillStyle = entry.fill.color || entry.color;
@@ -693,15 +962,143 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
   context.restore();
 }
 
-// The ticks and their labels. Both follow the data: an axis tick's base is its axis's clamped
-// position, and its position along the axis is its value through the view. A frame tick's base
-// is its frame edge, and its position along the edge is its value too, so a gesture moves the
-// tick with the curve at display rate instead of leaving it at the position of the answer it
-// came from. The label's own area is the frame for an axis label (its rail) and the card for a
-// frame label (its band). Woxi puts those labels on different sides of the frame, so only the
-// area differs. Placement, the along-edge fit and the clamp are one rule for both.
-function paintTicks(context, scene, mapping, log, frameRect, box) {
-  const font = PLOT_FONT;
+function paintStyledText(context, text, runs, x, y, size, anchor, color, italic, bold, opacity) {
+  const alpha = typeof opacity === "number" && opacity < 1 ? opacity : 1;
+  if (alpha < 1) context.globalAlpha = alpha;
+  context.textBaseline = "alphabetic";
+  if (!runs || !runs.length) {
+    context.font = fontPrefix(italic, bold) + size + "px " + PLOT_FONT;
+    context.fillStyle = color;
+    context.textAlign = anchor === "middle" ? "center" : anchor === "end" ? "right" : "left";
+    context.fillText(text, x, y);
+    if (alpha < 1) context.globalAlpha = 1;
+    return;
+  }
+  const totalW = itemWidth({ t: text, u: runs, s: size, i: italic, b: bold });
+  let cursor = anchor === "middle" ? x - totalW / 2 : anchor === "end" ? x - totalW : x;
+  context.textAlign = "left";
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i];
+    if (run.dx) cursor += run.dx;
+    const runSize = size * (run.sc || 1);
+    const dy = run.sh === "u" ? -0.38 * size : run.sh === "d" ? 0.22 * size : 0;
+    context.font = fontPrefix(!!run.i, !!run.b) + runSize + "px " + PLOT_FONT;
+    context.fillStyle = run.c || color;
+    context.fillText(run.t, cursor, y + dy);
+    cursor += itemWidth({ t: run.t, s: runSize, i: !!run.i, b: !!run.b });
+  }
+  if (alpha < 1) context.globalAlpha = 1;
+}
+
+// Reuses the tick-mark and label styling templates extracted from Woxi's scene to synthesize
+// linear automatic ticks locally at 60 fps during pan/zoom.
+function synthesizeAxisTicks(sceneTicks, axis, range, mapping) {
+  const groups = new Map();
+  for (let i = 0; i < sceneTicks.length; i += 1) {
+    const tick = sceneTicks[i];
+    if (tick.o !== axis) continue;
+    const key = tick.k + ":" + (tick.s || "");
+    let g = groups.get(key);
+    if (!g) {
+      g = { major: null, majorLen: -1, minor: null, minorLen: Infinity, label: null };
+      groups.set(key, g);
+    }
+    const len = Math.abs(tick.e - tick.b);
+    if (len > g.majorLen) {
+      g.majorLen = len;
+      g.major = tick;
+    }
+    if (!tick.l && len < g.minorLen) {
+      g.minorLen = len;
+      g.minor = tick;
+    }
+    if (tick.l && !g.label) g.label = tick.l;
+  }
+  if (!groups.size) return [];
+  const generated = linearAutoTicks(range[0], range[1]);
+  const out = [];
+  groups.forEach(function (g) {
+    const maj = g.major;
+    if (!maj) return;
+    const dir = maj.e >= maj.b ? 1 : -1;
+    const minTick = g.minor;
+    const minLen = minTick && g.minorLen < g.majorLen * 0.9 ? g.minorLen : g.majorLen * (2.4 / 4.0);
+    const minE = maj.b + dir * minLen;
+    for (let i = 0; i < generated.majors.length; i += 1) {
+      const m = generated.majors[i];
+      const at = axis === "x" ? mapping.ax * m.v + mapping.bx : mapping.ay * m.v + mapping.by;
+      out.push({
+        o: axis,
+        v: m.v,
+        at: at,
+        b: maj.b,
+        e: maj.e,
+        k: maj.k,
+        s: maj.s,
+        c: maj.c,
+        w: maj.w,
+        l: g.label
+          ? {
+              t: m.t,
+              dx: g.label.dx,
+              dy: g.label.dy,
+              a: g.label.a,
+              s: g.label.s,
+              c: g.label.c,
+            }
+          : null,
+      });
+    }
+    for (let j = 0; j < generated.minors.length; j += 1) {
+      const v = generated.minors[j];
+      const at = axis === "x" ? mapping.ax * v + mapping.bx : mapping.ay * v + mapping.by;
+      out.push({
+        o: axis,
+        v: v,
+        at: at,
+        b: minTick ? minTick.b : maj.b,
+        e: minTick ? minTick.b + dir * minLen : minE,
+        k: maj.k,
+        s: maj.s,
+        c: minTick ? minTick.c : maj.c,
+        w: minTick ? minTick.w : maj.w,
+        l: null,
+      });
+    }
+  });
+  return out;
+}
+
+function resolveTicks(scene, view, log, mapping, localTicks) {
+  if (!localTicks || !scene.at || !view) return scene.ticks;
+  const synthX = !!(scene.at[0] && !(log && log.x) && view.x);
+  const synthY = !!(scene.at[1] && !(log && log.y) && view.y);
+  if (!synthX && !synthY) return scene.ticks;
+  const out = [];
+  if (synthX) {
+    const xs = synthesizeAxisTicks(scene.ticks, "x", view.x, mapping);
+    for (let i = 0; i < xs.length; i += 1) out.push(xs[i]);
+  }
+  if (synthY) {
+    const ys = synthesizeAxisTicks(scene.ticks, "y", view.y, mapping);
+    for (let i = 0; i < ys.length; i += 1) out.push(ys[i]);
+  }
+  if (!synthX || !synthY) {
+    for (let i = 0; i < scene.ticks.length; i += 1) {
+      const t = scene.ticks[i];
+      if ((t.o === "x" && !synthX) || (t.o === "y" && !synthY)) out.push(t);
+    }
+  }
+  return out;
+}
+
+function boxesOverlap(a, b) {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
+// The ticks and their labels. Both follow the data at display rate. When `localTicks` is set and
+// an axis uses automatic linear ticks, ticks are generated directly from Woxi's pinned algorithm.
+function paintTicks(context, scene, mapping, view, log, frameRect, box, axes, localTicks) {
   const inside = {
     x: frameRect.x,
     y: frameRect.y,
@@ -709,15 +1106,34 @@ function paintTicks(context, scene, mapping, log, frameRect, box) {
     y1: frameRect.y + frameRect.height,
   };
   const card = { x: box.x, y: box.y, x1: box.x + box.width, y1: box.y + box.height };
-  for (let t = 0; t < scene.ticks.length; t += 1) {
-    const tick = scene.ticks[t];
+  const rails = scene.rails || { left: 0, right: 0, top: 0, bottom: 0 };
+  const axisPositions = { x: axes.xPos, y: axes.yPos };
+  const ticks = resolveTicks(scene, view, log, mapping, localTicks);
+  const clearance =
+    (CROSSING_CLEARANCE_PT * (scene.box ? scene.box[2] : WOXI_REFERENCE_WIDTH)) /
+    WOXI_REFERENCE_WIDTH;
+  const placed = [];
+  for (let t = 0; t < ticks.length; t += 1) {
+    const tick = ticks[t];
     const at = tick.o === "x" ? mapping.ax * tick.v + mapping.bx : mapping.ay * tick.v + mapping.by;
-    const fits =
+    const minAlong =
       tick.o === "x"
-        ? at >= inside.x - FIT_SLACK && at <= inside.x1 + FIT_SLACK
-        : at >= inside.y - FIT_SLACK && at <= inside.y1 + FIT_SLACK;
-    if (!fits) continue;
-    const mark = tickPlace(tick, scene, mapping, log);
+        ? tick.k === "a"
+          ? axes.xStart
+          : inside.x
+        : tick.k === "a"
+          ? axes.yStart
+          : inside.y;
+    const maxAlong =
+      tick.o === "x"
+        ? tick.k === "a"
+          ? axes.xEnd
+          : inside.x1
+        : tick.k === "a"
+          ? axes.yEnd
+          : inside.y1;
+    if (at < minAlong - FIT_SLACK || at > maxAlong + FIT_SLACK) continue;
+    const mark = tickPlace(tick, scene, mapping, log, axisPositions);
     if (!mark) continue;
     context.strokeStyle = tick.c;
     context.lineWidth = tick.w;
@@ -732,12 +1148,31 @@ function paintTicks(context, scene, mapping, log, frameRect, box) {
     context.stroke();
     const label = tick.l;
     if (!label) continue;
-    const width = textWidth(label.t, label.s);
-    // The area the label must stay in: the frame for an axis label, the card for a frame label.
-    const bounds = tick.k === "a" ? inside : card;
-    // Along the edge a label that would cross the end of its area is left out (its tick is still
-    // drawn): shifted along the edge it would no longer mark its tick, and a clipped text reads
-    // worse than a missing one. A frame label's band reserves the overhang, so it passes here.
+    // Suppress an axis tick label sitting right on a perpendicular axis line that crosses past
+    // the label's side (mirrors Woxi's `crossing_label_blocked` in `plot_axes.rs`).
+    if (tick.k === "a") {
+      if (
+        tick.o === "x" &&
+        axes.xPos !== null &&
+        Math.abs(at - axes.xPos) < Math.max(2, label.s * 0.2)
+      ) {
+        const overrun = label.dy >= 0 ? axes.yEnd - mark.base : mark.base - axes.yStart;
+        if (overrun > clearance) continue;
+      } else if (
+        tick.o === "y" &&
+        axes.yPos !== null &&
+        Math.abs(at - axes.yPos) < Math.max(2, label.s * 0.2)
+      ) {
+        const overrun = label.dx <= 0 ? mark.base - axes.xStart : axes.xEnd - mark.base;
+        if (overrun > clearance) continue;
+      }
+    }
+    const width = itemWidth(label);
+    const inBand =
+      tick.k === "a" &&
+      ((tick.o === "x" && (label.dy >= 0 ? rails.bottom === 0 : rails.top === 0)) ||
+        (tick.o === "y" && (label.dx <= 0 ? rails.left === 0 : rails.right === 0)));
+    const bounds = tick.k === "a" && !inBand ? inside : card;
     if (tick.o === "x") {
       if (at - width / 2 < bounds.x || at + width / 2 > bounds.x1) continue;
     } else if (
@@ -753,96 +1188,214 @@ function paintTicks(context, scene, mapping, log, frameRect, box) {
     if (labelX + labelBounds.x1 > bounds.x1) labelX -= labelX + labelBounds.x1 - bounds.x1;
     if (labelY + labelBounds.y0 < bounds.y) labelY += bounds.y - (labelY + labelBounds.y0);
     if (labelY + labelBounds.y1 > bounds.y1) labelY -= labelY + labelBounds.y1 - bounds.y1;
-    context.font = label.s + "px " + font;
-    context.fillStyle = label.c;
-    context.textAlign = label.a === "middle" ? "center" : label.a === "end" ? "right" : "left";
-    context.textBaseline = "alphabetic";
-    context.fillText(label.t, labelX, labelY);
+    const rect = {
+      x0: labelX + labelBounds.x0,
+      y0: labelY + labelBounds.y0,
+      x1: labelX + labelBounds.x1,
+      y1: labelY + labelBounds.y1,
+    };
+    let collides = false;
+    for (let p = 0; p < placed.length; p += 1) {
+      if (boxesOverlap(rect, placed[p])) {
+        collides = true;
+        break;
+      }
+    }
+    if (collides) continue;
+    placed.push(rect);
+    paintStyledText(
+      context,
+      label.t,
+      label.u,
+      labelX,
+      labelY,
+      label.s,
+      label.a,
+      label.c,
+      false,
+      false,
+      1
+    );
   }
 }
 
-// Static texts (titles, axis labels) do not move with the data and do not need a data mapping:
-// they are drawn where the renderer put them. A rotated label turns about its own anchor, which
-// is what the renderer wrote in `transform`.
+// Static texts (titles, axis labels) rendered onto the canvas. MathML labels are rendered in the
+// DOM overlay by `syncMathLabels` instead.
 function paintTexts(context, scene) {
-  const font = PLOT_FONT;
   for (let s = 0; s < scene.texts.length; s += 1) {
     const text = scene.texts[s];
-    context.font = text.s + "px " + font;
-    context.fillStyle = text.c;
-    context.textAlign = text.a === "middle" ? "center" : text.a === "end" ? "right" : "left";
-    context.textBaseline = "alphabetic";
+    if (text.ml) continue;
     if (text.r) {
       context.save();
       context.translate(text.r.x, text.r.y);
       context.rotate((text.r.a * Math.PI) / 180);
-      context.fillText(text.t, text.x - text.r.x, text.y - text.r.y);
+      paintStyledText(
+        context,
+        text.t,
+        text.u,
+        text.x - text.r.x,
+        text.y - text.r.y,
+        text.s,
+        text.a,
+        text.c,
+        !!text.i,
+        !!text.b,
+        text.o
+      );
       context.restore();
     } else {
-      context.fillText(text.t, text.x, text.y);
+      paintStyledText(
+        context,
+        text.t,
+        text.u,
+        text.x,
+        text.y,
+        text.s,
+        text.a,
+        text.c,
+        !!text.i,
+        !!text.b,
+        text.o
+      );
     }
   }
 }
 
-// Draws the scene and the series at `view`. This is the whole renderer: it runs at rest and on
-// every gesture frame. It measures the picture's box (the SVG's rect) each frame, but never
-// reads the picture's contents. The series is drawn before the labels so a curve cannot cover
-// them. Both are in the picture's user units.
+// Mounts or updates the `pointer-events: none` MathML overlay for static expression labels.
+// Cached by key so pan/zoom frames perform zero DOM mutations.
+function syncMathLabels(handle, scene, rect, scale) {
+  const doc = typeof window !== "undefined" ? window.document : null;
+  if (!doc || !doc.createElement || !doc.importNode) return;
+  let mathTexts = null;
+  for (let i = 0; i < scene.texts.length; i += 1) {
+    if (scene.texts[i].ml) {
+      if (!mathTexts) mathTexts = [];
+      mathTexts.push(scene.texts[i]);
+    }
+  }
+  if (!mathTexts) {
+    if (handle.mathOverlay && handle.mathOverlay.parentNode) {
+      handle.mathOverlay.parentNode.removeChild(handle.mathOverlay);
+      handle.mathOverlay = null;
+      handle.mathKey = "";
+    }
+    return;
+  }
+  const box = handle.box;
+  let key = rect.left.toFixed(1) + "," + rect.top.toFixed(1) + "," + scale.toFixed(5);
+  for (let i = 0; i < mathTexts.length; i += 1) {
+    const t = mathTexts[i];
+    key +=
+      "|" +
+      t.x.toFixed(1) +
+      "," +
+      t.y.toFixed(1) +
+      "," +
+      t.s.toFixed(2) +
+      "," +
+      (t.r ? t.r.a.toFixed(1) : "0") +
+      "," +
+      t.c +
+      "," +
+      t.ml;
+  }
+  if (handle.mathKey === key && handle.mathOverlay) return;
+  handle.mathKey = key;
+  let overlay = handle.mathOverlay;
+  if (!overlay) {
+    overlay = doc.createElement("div");
+    overlay.className = "woxi-plot-labels";
+    overlay.setAttribute("aria-hidden", "true");
+    handle.container.appendChild(overlay);
+    handle.mathOverlay = overlay;
+  }
+  overlay.textContent = "";
+  for (let i = 0; i < mathTexts.length; i += 1) {
+    const t = mathTexts[i];
+    const parsed = parseMathMLElement(t.ml);
+    if (!parsed) continue;
+    const span = doc.createElement("span");
+    span.className = "woxi-plot-ml woxi-out-math";
+    const left = rect.left + (t.x - box.x) * scale;
+    const top = rect.top + (t.y - box.y) * scale;
+    const zoom = (t.s * scale) / MATHML_BASE_PX;
+    span.style.left = left.toFixed(2) + "px";
+    span.style.top = top.toFixed(2) + "px";
+    span.style.color = t.c;
+    const rot = t.r && t.r.a ? " rotate(" + t.r.a + "deg)" : "";
+    span.style.transform = "translate(-50%, -50%)" + rot + " scale(" + zoom.toFixed(4) + ")";
+    span.appendChild(doc.importNode(parsed, true));
+    overlay.appendChild(span);
+  }
+}
+
+// Draws the scene and the series at `view`. Uses the cached SVG rect (refreshed on mount,
+// `ResizeObserver`, and `replaceSvg`) and only writes `canvas.style.*` when changed.
 /**
  * @param {import('./types.js').Layer} handle
  * @param {import('./types.js').View} view
+ * @param {boolean} [localTicks]
  * @returns {boolean}
  */
-function paint(handle, view) {
+function paint(handle, view, localTicks) {
   if (!handle || !view) return false;
   const scene = handle.scene;
-  const container = handle.container;
   const canvas = handle.canvas;
   const context = handle.context;
   const box = handle.box;
   if (!scene || !box || !(box.width > 0) || !(box.height > 0)) return false;
-  const origin = container.getBoundingClientRect();
-  const element = handle.svg.getBoundingClientRect();
-  if (!element || !(element.width > 0)) return false;
-  // A view that cannot be mapped is a corrupt scene or a range the caller should have repaired.
-  // Do not clear the canvas for it: the last frame stays visible, and the controller counts the
-  // failed paint instead of showing a bare frame.
+  const rect = handle.rect && handle.rect.width > 0 ? handle.rect : measureHandle(handle);
+  if (!rect || !(rect.width > 0)) return false;
   const mapping = sceneMapping(scene, view, handle.log);
   if (!mapping) return false;
-  // CSS pixels per user unit. The canvas covers the SVG's box, which is the pinned box.
-  const scale = element.width / box.width;
+  const scale = rect.width / box.width;
   handle.scale = scale;
   const dpr = window.devicePixelRatio || 1;
-  const pixelWidth = Math.max(1, Math.round(element.width * dpr));
-  const pixelHeight = Math.max(1, Math.round(element.height * dpr));
+  const pixelWidth = Math.max(1, Math.round(rect.width * dpr));
+  const pixelHeight = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
     canvas.width = pixelWidth;
     canvas.height = pixelHeight;
   }
-  const style = canvas.style;
-  style.left = element.left - origin.left + "px";
-  style.top = element.top - origin.top + "px";
-  style.width = element.width + "px";
-  style.height = element.height + "px";
+  const nextStyle = {
+    left: rect.left + "px",
+    top: rect.top + "px",
+    width: rect.width + "px",
+    height: rect.height + "px",
+  };
+  const prev = handle.lastStyle;
+  if (
+    !prev ||
+    prev.left !== nextStyle.left ||
+    prev.top !== nextStyle.top ||
+    prev.width !== nextStyle.width ||
+    prev.height !== nextStyle.height
+  ) {
+    canvas.style.left = nextStyle.left;
+    canvas.style.top = nextStyle.top;
+    canvas.style.width = nextStyle.width;
+    canvas.style.height = nextStyle.height;
+    handle.lastStyle = nextStyle;
+  }
 
-  // Everything below draws in user units: the transform is user -> device pixels.
   context.setTransform(dpr * scale, 0, 0, dpr * scale, -box.x * scale * dpr, -box.y * scale * dpr);
   context.clearRect(box.x, box.y, box.width, box.height);
-  // The background covers the whole box, as the renderer's own background rect does.
   context.fillStyle = scene.bg;
   context.fillRect(box.x, box.y, box.width, box.height);
 
   const frame = scene.frame;
   const frameRect = { x: frame[0], y: frame[1], width: frame[2], height: frame[3] };
-  paintLines(context, scene, mapping, handle.log, frameRect, scene.rails);
+  const axes = axisSpanInfo(scene, mapping, handle.log, frameRect, scene.rails);
+  paintLines(context, scene, mapping, handle.log, frameRect, scene.rails, axes);
   if (scene.fs) {
     context.strokeStyle = scene.fs.c;
     context.lineWidth = scene.fs.w;
     context.strokeRect(frameRect.x, frameRect.y, frameRect.width, frameRect.height);
   }
   paintSeries(context, scene, handle.prepared, mapping, view, handle.log, scale);
-  paintTicks(context, scene, mapping, handle.log, frameRect, box);
+  paintTicks(context, scene, mapping, view, handle.log, frameRect, box, axes, !!localTicks);
   paintTexts(context, scene);
+  syncMathLabels(handle, scene, rect, scale);
   return true;
 }
 
@@ -856,6 +1409,8 @@ export {
   normalize,
   paint,
   pinBox,
+  replaceSvg,
+  rethemeScene,
   sceneMapping,
   tickPlace,
   unmount,

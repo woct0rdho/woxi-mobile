@@ -11,7 +11,7 @@
 // interpreter session is rebuilt separately, on demand.
 //
 // A result is an `execute_result` carrying `text/plain` and, when the engine typeset it,
-// `image/svg+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
+// `image/mathml+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
 // A 3D scene is an `execute_result` with only `application/vnd.woxi.plot3d`. It has no
 // text placeholder or SVG payload. A sound is an `execute_result` carrying its standard
 // `audio/...` MIME bundle (base64 text, empty text/plain). A MusicScore keeps its SVG in

@@ -1,44 +1,25 @@
 # Automation and Debugging
 
-Two ways to drive the app without a finger, and the emulator setup the gesture work uses.
+Two ways to drive the app without a finger, the emulator setup used for gesture work, and hot-push web iteration.
 
 ## Automation hooks
 
-The web layer exposes `window.WoxiApp.testAction(action, argument)` on the automation page, and `MainActivity.handleTestIntent()` drives it from an intent extra, so the app can be driven on a device without touching the screen:
+`MainActivity.handleTestIntent()` reads `woxi_action` / `woxi_arg` intent extras and sends a `"testAction"` event over `window.WoxiBridge` (`NativeBridge.sendTestAction`). When the page is loaded with `?automation=1`, `app.js` subscribes via `onNativeEvent("testAction", ...)` and dispatches to a module-private `runTestAction` imported from `app/src/main/assets/www/js/test-hooks.js` (no global is exposed on `window`):
 
 ```pwsh
 adb shell am start -n com.woctordho.woximobile/.MainActivity --es woxi_action dump
 adb shell am start -n com.woctordho.woximobile/.MainActivity --es woxi_action keys --es woxi_arg Plot
 ```
 
-The intent hook and the JS test hooks are development features: they only run when Gradle builds with `-PwoxiAutomation=true` (the device tools do this). A release built without that property ignores `woxi_action`, and the page is loaded without the automation flag, so `test-hooks.js` is not fetched and `WoxiApp.testAction` is not exposed.
+The intent hook and JS test hooks are development features enabled only when Gradle builds with `-PwoxiAutomation=true` (`tools/test-device.ps1` and `tools/deploy.ps1` pass it. `Reset-WoxiSession` and `tools/test-3d.ps1` expect a prebuilt `app-debug.apk`). Any build (debug or release) without that property ignores `woxi_action`, omits `?automation=1`, and never fetches `test-hooks.js`.
 
-An action is applied as soon as the page is usable, not after a fixed delay: the web layer reports when boot has finished (after the engine starts), and actions that arrive while a page is loading - on launch, or after `reload` - wait in order for it. Each action ends with a `test: done <action>` log line, so a harness can wait for the action itself rather than for a guessed duration. The log line is also how a failing action is seen (its exception is logged before the marker).
+Actions are queued in order while the page loads and begin running once `hideSplash()` emits `nativeSend("testReady")` (after notebook restore, before `document.fonts.ready` / `fitGraphics` / `focusEntry`. `WoxiClient` loads the native engine lazily on the first request). Each awaited action ends with a `test: done <action>` log line (with any exception logged before the marker). Fire-and-forget or rAF-streamed actions (`plotsweep`, `plotpinch`, `plot3dspin`, `plot3dorbit`, `plot3dpinchmove`, `format`, `formatall`, `multitouch`, `expire`, `slider`) log `test: done` immediately before their background work finishes, so wait for their own completion log line or delay when recording.
 
-The hardware keyboard is driven the same way: `adb shell input text 'Sin'` types text (through the active IME, like a physical keyboard), `adb shell input keyevent KEYCODE_TAB` presses one key, and `adb shell input keycombination 113 54` presses Ctrl+Z. A test of the mix types here, taps an in-app key with `keys`, and checks the entry and the caret with `dump` and `focus`.
+Hardware-style keyboard input works the same way: `adb shell input text 'Sin'` injects key events directly like a physical keyboard (the IME is disabled on notebook entries), `adb shell input keyevent KEYCODE_TAB` presses one key, and `adb shell input keycombination 113 54` presses Ctrl+Z. A mixed test types there, taps an in-app key with `keys`, and checks the entry and caret with `dump` and `focus`.
 
-`tools/woxi-session.ps1` wraps this (`Start-WoxiSession`, `Invoke-WoxiAction`, `Invoke-WoxiActionWait`, `Wait-WoxiLog`, `Get-WoxiLog`, `Test-WoxiAlive`, `Reset-WoxiSession`) and retries a session until the page answers. It finds adb through `WOXI_ADB` (a full path), then `PATH`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`/Android Studio's default SDK. `WOXI_ADB_SERIAL` picks the device, otherwise the one attached device is used, so no serial is baked in. `tools/test-device.ps1` builds on it to feed whole expressions through the hook:
+`tools/woxi-session.ps1` wraps this (`Start-WoxiSession`, `Invoke-WoxiAction`, `Invoke-WoxiActionWait`, `Wait-WoxiLog`, `Get-WoxiLog`, `Get-WoxiLogCursor`, `Get-WoxiLogRaw`, `Get-AllLogLines`, `Test-WoxiAlive`, `Test-WoxiRendererBlocked`, `Reset-WoxiSession`) and retries a session until the page answers. It dot-sources `tools/adbfunc.ps1`, which locates `adb` via `WOXI_ADB` (full path), then `PATH`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`/Android Studio's default SDK, and honors `WOXI_ADB_SERIAL` (otherwise using the single attached device).
 
-```pwsh
-.\tools\test-device.ps1 -Cases 'Integrate[x^2, x]', 'Plot[Sin[x], {x, -10, 10}]'
-```
-
-The emulator's WebView renderer can get stuck in ActivityManager's "process is bad" state (usually after killing or reinstalling the app while the renderer service starts). When that happens `Start-WoxiSession` fails fast instead of sleeping through retries. `Reset-WoxiSession` uninstalls and installs the automation debug APK (a fresh uid) and gets a live session back in a few seconds. Reinstalling over the same uid or restarting the page does not clear that state.
-
-### Fast web iteration (no rebuild)
-
-For CSS/JS/HTML-only changes in the automation debug build, push the changed assets into the running app and reload the page instead of rebuilding and reinstalling:
-
-```pwsh
-python tools\push-web.py                              # push all of assets/www and reload
-python tools\push-web.py app/src/main/assets/www/js/assist-bar.js
-python tools\push-web.py css/app.css --no-reload
-python tools\push-web.py --clear --no-reload          # drop hot overrides (use APK assets again)
-```
-
-The app serves files from `files/hot/www/` in place of the APK assets when they exist (`BuildConfig.AUTOMATION` only, so release builds never do). All assets also carry `Cache-Control: no-store`, so a reload after an APK update cannot keep an old CSS/JS module alive. Kotlin or Rust/engine changes still need the normal rebuild, install and `Start-WoxiSession`/`Reset-WoxiSession`.
-
-A check that needs several actions in order runs them as a step script - `action|argument` pairs separated by `;` - which is how the entries below are used:
+Run a multi-step check in PowerShell with `woxi-session.ps1`:
 
 ```pwsh
 . .\tools\woxi-session.ps1
@@ -49,76 +30,83 @@ Invoke-WoxiActionWait 'plotperf'
 Get-WoxiLog 'plotperf'
 ```
 
-### Entries and text
+`tools/test-device.ps1` builds on it to feed whole expressions through the hook (defaults to `:app:assembleRelease`. Pass `-Debug` for a debug APK):
+
+```pwsh
+.\tools\test-device.ps1 -Cases 'Integrate[x^2, x]', 'Plot[Sin[x], {x, -10, 10}]'
+```
+
+The emulator's WebView renderer can get stuck in ActivityManager's "process is bad" state (usually after killing or reinstalling the app while the renderer service starts). When that happens `Start-WoxiSession` fails fast instead of sleeping through retries. `Reset-WoxiSession` uninstalls and installs the automation debug APK (a fresh uid) and gets a live session back in a few seconds. Reinstalling over the same uid or restarting the page does not clear that state.
+
+## Entries and text
 
 - `insert <text>` puts the text in the active entry, focuses it, leaves the caret at the end and evaluates it.
 - `add <text>` appends a new entry with that source and evaluates it, logging the setup and evaluation timings.
 - `type <text>` sets the active entry's text without evaluating it, focusing the field so the typing help sees the live selection. It does not fire input events, so it does not schedule an autosave. Follow it with `adb shell input text ...` to type through the real input path.
 - `caret <at>` puts the caret at a character offset. `caret <start>,<end>` selects a range, the way the selection handles would.
 - `focus` logs whether the window has the focus that draws the caret (`window=`), which element the DOM focuses (`active=`), whether it is the active entry's textarea, and that textarea's selection.
-- `keys <label>` presses a key by its label, exactly as a tap would: the current page wins, otherwise the first page or bar page with that label. It logs the page, the input, the caret, shift and the entry count.
+- `keys <label>` presses a key by its label (or `head` / `shiftLabel` for pad keys), exactly as a tap would: the current page wins, otherwise the first page or bar page with that match. It logs the page, the input, the caret, shift and the entry count.
 - `format` formats the active entry. `formatall` formats every entry.
 - `wrap <name>` wraps the input in a function (default `Simplify`). `skeleton <name>` inserts the argument skeleton for one (default `Plot`).
 - `undo` and `redo` step the active entry's text history and log whether either is still possible.
 - `godef` jumps to the definition under the caret.
 - `evalall` evaluates every entry in order. The log reports whether there was any input and when the run finished.
+- `dom` logs summary counts (`entries`, `withOutput`, `errors`, `svgs`, `maths`, `graphics`, `manipulates`, `title`, `toast`, `inset`).
+- `dump` reports one line per entry: its source, how many SVGs it has, the plot trim (`fit=yes WxH` when the ink trim ran, `fit=scene WxH` when the picture is pinned to its layout box, `fit=raw WxH` when it kept its own box, `fit=-` when there is no `.woxi-out-graphic > svg`), `plot=<handle>` with the range it shows and whether it can re-sample/densify, a text preview of the output, how long the engine round trip and rendering took (`engine=..ms render=..ms json=..B`), and optional `| perf=...` when plot perf counters exist.
 
-### Keyboard, sheets, and layout
+## Keyboard, sheets, and layout
 
 - `kb` logs the keyboard's state: page, shift, visible height.
 - `shift` toggles shift. `shift double` simulates two quick taps, which the adb harness is too slow to produce.
 - `swipe <left|right|up|down>` swipes the keyboard pages and logs whether the page changed and the keyboard height.
-- `barswipe <left|right>` swipes the symbol bar above the keyboard.
-- `multitouch [lost]` reproduces the reported pad case: one finger drags, a second touches the pad, the first finishes the drag. `lost` drops the first pointer's capture (`lostpointercapture`), which used to wedge the pad. Uses synthetic pointer events, because adb cannot inject two fingers at once.
+- `barswipe <left|right>` swipes the action bar above the keyboard (default `left`).
+- `multitouch [lost]` reproduces the multi-touch pad case: one finger drags, a second touches the pad, the first finishes the drag. `lost` drops the first pointer's capture (`lostpointercapture`), which used to wedge the pad. Uses synthetic pointer events, because adb cannot inject two fingers at once.
 - `theme <system|light|dark>` sets the theme and logs the resolved one.
 - `reload` reloads the page, which is how a WebView in a bad state is cleared without reinstalling.
 - `sheet` opens the menu. `options` opens the options sheet.
-- `assistsheet <matches|call|about|issues>` opens the help sheet on that section. The default is Matches. `assistclose` closes it.
 - `slider [fraction]` nudges the first `Manipulate` slider to that fraction of its range (default 0.75), which checks live re-rendering.
 - `scrollto <n>` scrolls entry `n` to the top.
-- `metrics` logs the input box geometry (wrapped lines must not be clipped), the keyboard geometry (a swipe must not resize it) and the title's text start (it must not move when the unsaved dot appears or clears).
+- `metrics` logs the input box geometry (wrapped lines must not be clipped), the keyboard geometry (`total`/`pad`/`bar`. A swipe must not resize it), and the title's text start with its `dirty` flag (it must not move when the unsaved dot appears or clears).
 
-### Notebooks
+## Notebooks
 
 - `save <name>` writes the notebook through the system file picker.
 - `loadjson <json>` loads a notebook from JSON text, as if it had been opened.
 - `newnotebook` and `newtwice` exercise the name reservation and per-file pending writes. `clearnotebook` discards the current notebook's entries in place (the menu's Clear notebook action).
-- `opennotebook <name>` opens an app-private notebook asynchronously (the log line arrives when the read/render finishes and includes `ok`/`failed` and how many ms it took). `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
+- `opennotebook <name>` opens an app-private notebook asynchronously (the log line arrives when the read/render finishes and includes `ok`/`superseded`/`failed` and how many ms it took). `deletenotebook [name]` deletes the current or named one. `renamenotebook <old>|<new>` renames one.
 - `notebooklist` logs the native file list. `currentnotebook` logs the current filename. `canonicalname <title>` logs what the native side turns that title into as a file name. `dirty` logs whether the current revision has reached an autosave callback.
-- `savebench` saves the current notebook once and logs the timing split: `serialize` (building the JSON), `bytes`, `save` (the rest of the save call, i.e. the bridge handoff), `write` (until the native write's callback clears the dirty flag) and `total`.
-- `serialize` logs the notebook as JSON, which is what a round-trip check compares.
+- `persist` schedules an autosave via `persist()`. `flush` awaits `flushAutosave()`.
+- `savebench` measures a standalone `WoxiNotebook.serialize(state)` (`serialize`, `bytes`), calls `persist()`, then runs `flushAutosave()` and logs `save` (synchronous portion of `flushAutosave()`), `write` (until the native write callback resolves), and `total` (`save + write`, excluding the standalone `serialize` pass).
+- `serialize` logs a 260-character single-line preview of the serialized notebook JSON.
 
-### Input assistance
+## Input assistance
 
-- `assist` dumps the context state (`idle`, `signature`, `candidates`, `options`, `iterator`, `value`), the full context decision (`Plot/arg2/2 slots/past`), the candidate prefix and first matches, the caret, the entry text and the center of every bar key in device pixels, which is what a tap test needs.
+- `assist` dumps the context state (`idle`, `signature`, `candidates`, `options`, `iterator`, `value`), the full context decision (`Plot/arg2/2 slots/past`), the candidate prefix and first matches, the caret, the entry text, and the center of every bar key in device pixels, plus a second `metrics:` line with viewport dimensions (`w`, `h`, `dpr`, `clientH`, `vv`, `kb`, `sheet`) and `--woxi-ime-height` in CSS px.
 - `assistaccept [name]` accepts a match (the first one by default).
-- `assistsheet <matches|call|about|issues>` opens the help sheet on that section. The default is Matches. It reports `rows` (insert/template rows), `items` (every row, slot, issue and about name) and a text preview. `assistclose` closes it.
+- `assistsheet <matches|call|about|issues>` opens the help sheet on that section (default `matches`). It reports `rows` (insert/template rows), `items` (every row, slot, issue, and about name), and a text preview. `assistclose` closes it.
 - `kbkeys` logs the device-pixel center of every visible bar and pad key (labels escaped with `encodeURIComponent`) and every key whose label overflows its button, for real-touch tests and clipping checks.
 - `history` logs the entry's undo/redo stack depths.
 - `diag` logs the issues the help found: their codes, which have a fix, and the text they were found in.
-- `metrics` reports the input box geometry, keyboard geometry, the current `--woxi-ime-height` in CSS px and the title's text start with its dirty flag.
 
-### Plots
+## Plots
 
-The plot hooks below live in `js/plot-hooks.js`. The rest of the actions live in `js/test-hooks.js` (its `createTestAction` takes the menu and options sheets from the app). Both drive the same controllers a finger does:
-- `plotsweep <dx,dy,frames>` drags at display-frame rate for that many frames and logs how long it took, which is a finger rather than a script stepping through moves.
-- `plotpinch <factor>[,<angle>,<shiftX>,<shiftY>]` streams a synthetic two-finger gesture over time, for a device where `tools/inject-pinch.ps1` (the real touch-panel pinch) is not available. The default is a horizontal pinch. `45` is a uniform pinch, `90` a vertical one, and the shifts move the midpoint during the gesture (for example `plotpinch 2,0,80,40` is a pan while x zooms).
+The plot hooks below live in `app/src/main/assets/www/js/plot-hooks.js`, except `expire`, `shotout`, and `rebuild` which live in `app/src/main/assets/www/js/test-hooks.js` (alongside the non-plot actions above). All drive the same controllers a finger does:`
+- `plotsweep <dx,dy,frames>` drags at display-frame rate for that many frames and logs how long it took.
+- `plotpinch <factor>[,<angle>,<shiftX>,<shiftY>,<frames>]` streams a rAF-paced synthetic two-finger gesture (default horizontal `angle = 0`, `frames = 12`), for a device where `tools/inject-pinch.ps1` (the real touch-panel pinch) is not available. `45` is a uniform pinch, `90` a vertical one, and the shifts move the midpoint during the gesture (for example `plotpinch 2,0,80,40` pans while x zooms).
 - `plothold <dx,dy>`, `plotmove <fraction>` and `plotrelease` do the same step by step and leave the finger down, so a screenshot can catch the frame the canvas draws before any answer arrives.
 - `plotlatency <ms>` delays every plot answer, which is how a gesture is checked with the engine behind.
 - `plotrefine` asks for a re-sample now instead of waiting for the idle timer (or a denser drawing, for a plot whose domain is fixed) and reports whether one was due, using the coverage the samples really have.
-- `expire` drops the engine's plot handles without re-evaluating, so the next request takes the `ExpiredHandle` path. `plotstate` then reports `status: stale` and the canvas keeps panning its cached samples.
-- `plotperf` logs what plot frames cost: round trip and canvas paint percentiles, payload bytes, views/refines (with the last re-sample's margin and reason, `pad=<views>/<coverage|resolution>`), the coverage checks and their answers, the pinned box and scale, draws, dropped repaints, sends, failures (`failed=<n>:<ename>: <message>/<kind>`, the kind naming a view or a re-sample) and `geom` - repaints whose scale differed from the previous one (the box is pinned at mount), which is a visual jump of everything the canvas drew and must stay 0 during a gesture. `plotperf reset` clears the counters.
-- `plotstate` logs what the first plot's controller believes (append `last` to inspect the newest plot instead): `status` (`live`, or `stale` when the engine no longer knows the handle and the canvas keeps panning its cached scene. A disposed controller is gone and the action reports `none`), `density`, `layer` (a canvas is mounted), `prepared` (the samples decode), `series`, `gesture`, `wanted` (the range the finger left), `scene` (the range the newest scene shows), `shown` (the range in `data-woxi-plot`), `coverage`, `box` and `scale` (the pinned layout and the user-to-pixel scale), the data `mapping`, the scene's `frame` and `rails` (the room the labels and marks need inside the frame), and a `ticks` summary grouped as `axis:kind:labeled` (`a` for an axis tick, `f` for a frame tick).
-- `plot3dstate [last|first]` logs the 3D controller's camera (including fixed projection distance and perspective flag), scene box, view, sampled coverage, gesture bounds, card, face and line counts, and frame count.
-- `plot3dperf [reset]` logs the 3D face/line counts, frames, CPU paint median and the last `plot3dspin` wall time. `reset` clears frames, paint samples and the spin counters.
-- `plot3dspin <frames>,<radians>` orbits the newest 3D plot for that many display frames and logs the elapsed time, so the harness can check the display rate without an injected finger.
-- `plot3dpinch <factor>` uniformly zooms the newest 3D plot's data view, like a two-finger pinch (it no longer dollies the camera).
-- `plot3dorbit <dx,dy,frames>` streams a one-finger drag of `dx,dy` CSS px over `frames` display frames through the real pointer path, so a screen recording sees every frame the controller draws. `plot3dpinchmove <factor>,<shiftX>,<shiftY>[,frames]` does the same for a two-finger pinch-pan. Record them with `record-gesture.ps1` and measure every frame with `tools/check-3d-frames.py <video> --card x0,y0,x1,y1` (video pixels, = the `shotout` rect times the device scale): it reports whether the card stayed fixed, the per-frame change inside the card, frames that are still while both neighbors move (stalls), frames that change far more than the rest (jumps), a single-frame jump of the gray box/label ink (an axis edge or label changing side), and tells the emulator recorder's repeated frames apart from real ones.
-- `shotout <n>` (in `test-hooks.js`) scrolls entry n's plot card to the top of the viewport above the in-app keyboard and logs the card's rectangle and the keyboard's top edge in CSS px. `tools/test-3d.ps1` wraps it with screenshots, arbitrary actions and a `-Reinstall` that starts from a fresh app.
-- `plotscene` logs the scene the canvas is drawing, with coordinates rounded to 0.01 (append `last` for the newest plot): `box`, `frame`, `rails`, `fs`, `lines` (orientation, value and kind), `ticks` (orientation, value, kind, its edge `s`, along-edge position `at`, base, tip, and a labeled tick's `dx`/`dy`/anchor/size) and `texts`. It reads the layer, so it also shows a gesture frame before its markup arrives. Use it to see which side a frame label was put on or how far inside its rail an axis was clamped.
-- `rebuild` rebuilds the notebook from the output HTML it keeps, without re-evaluating: what deleting an entry does. A plot comes back with the samples and the scene of the old element (`seedsOf`), so it stays interactive. A plot with no live controller comes back as a still picture, and the next evaluation of its entry gives it a fresh one.
-
-`dump` reports one line per entry: its source, how many SVGs it has, the plot trim (`fit=yes WxH` when the ink trim ran, `fit=scene WxH` when the picture is pinned to its layout box, `fit=raw` when it kept its own box), `plot=<handle>` with the range it shows and whether it can re-sample/densify, a text preview of the output, and how long the engine round trip and the rendering took (`engine=..ms render=..ms json=..B`).
+- `expire` *(in `test-hooks.js`)* resets the entire engine session (`clear_plot_views`, `woxi::clear_state`, and `clear_usage`, not awaited) without re-evaluating, so the next plot request takes the `ExpiredHandle` path. `plotstate` then reports `status: stale` and the canvas keeps panning its cached samples.
+- `plotperf` logs `handle`, `layer` (`on`/`off`), `series`, `gesture` (`yes`/`no`), `frames`, round trip and canvas paint p50/p95 percentiles (`rt`, `paint`), p50 payload `bytes`, `views`/`refines` (with the last re-sample's margin and reason, `pad=<views>/<coverage|resolution>`), coverage `checks` and their answers, the pinned `box` and `scale`, `draws`, `dropped` repaints, `sends`, failures (`failed=<n>:<ename>: <message>/<kind>` with `kind` in `view`/`refine`/`densify`, plus `@x=[...],y=[...]` when a range exists), and `geom` (repaints whose scale differed from the previous one. Must stay `0` during a gesture). `plotperf reset` clears the counters.
+- `plotstate` logs what the first plot's controller believes (append `last` to inspect the newest plot instead): `status` (`live`, or `stale`. A disposed controller is gone and the action reports `none`), `density`, `layer`, `prepared`, `series`, `gesture`, `wanted`, `scene`, `shown`, `coverage`, `box` and `scale`, the data `mapping`, the scene's `frame` and `rails`, and a `ticks` summary grouped as `axis:kind` (unlabeled) / `axis:kind:label` (labeled), where `kind` is `a` for an axis tick or `f` for a frame tick.
+- `plotscene` logs the scene the canvas is drawing, with coordinates rounded to 0.01 (pass `first` or `last`, plus `full` to include unlabeled minor ticks. By default unlabeled minors are omitted and summarized as `minorTicks`): `box`, `frame`, `rails`, `fs`, `bg`, `dark`, `at`, `lines`, `ticks`, and `texts` (including `ml`). Payloads longer than 3,200 characters are chunked as `plotscene <i>/<total>: ...`. It reads the layer, so it also shows a gesture frame before its markup arrives.
+- `plot3dstate [last|first]` logs the 3D controller's camera (including fixed projection distance and perspective flag), scene box, view, sampled coverage, gesture bounds, card, face and line counts, frame count, and last spin timing/`fps`.
+- `plot3dperf [reset]` logs the 3D face/line counts, frames, CPU paint median, and the last `plot3dspin` wall time/`fps`. `reset` clears frames, paint samples, and spin counters.
+- `plot3dspin <frames>,<radians>` orbits the newest 3D plot for `<frames>` display frames (default `60`) by `<radians>` per frame in azimuth (default `0.01`), logging `plot3dspin: done <frames>` when finished (read elapsed time/`fps` via `plot3dperf` or `plot3dstate`).
+- `plot3dpinch <factor>` uniformly zooms the newest 3D plot's data view, like a two-finger pinch.
+- `plot3dorbit <dx,dy,frames>` streams a one-finger drag of `dx,dy` CSS px over `frames` display frames through the real pointer path on the first `.woxi-plot3d` in the DOM. `plot3dpinchmove <factor>,<shiftX>,<shiftY>[,frames]` does the same for a two-finger pinch-pan on the first `.woxi-plot3d`. Record them with `record-gesture.ps1` and measure every frame with `tools/check-3d-frames.py <video> --card x0,y0,x1,y1` where video pixels equal `(x, y + insetTop, x + w, y + h + insetTop) * dpr` from `shotout`: it reports whether the card stayed fixed, the per-frame change inside the card, stalls, jumps, single-frame jumps of gray box/label ink, and repeated recorder frames.
+- `shotout <n>` *(in `test-hooks.js`)* scrolls entry `n`'s plot card to the top of the viewport above the in-app keyboard and logs the card's rectangle (`x, y, w, h` in viewport CSS px) and the keyboard's top edge. `tools/test-3d.ps1` wraps it with screenshots, arbitrary actions, and a `-Reinstall` flag (in-place `adb install -r` + `am force-stop` + `newnotebook`. Not a fresh-uid uninstall).
+- `rebuild` *(in `test-hooks.js`)* runs `renderNotebook()` without re-evaluating: uncached entries (math, text, static graphics, un-dragged `Manipulate`) remount from `entry.items` via `WoxiRender.mountItems`, while entries with cached HTML (interactive `.woxi-plot`, unreadable-answer banners, dragged `Manipulate`) restore from `entry.output` and keep live plot controllers via `seedsOf`.
 
 Gestures are measured frame by frame rather than eyeballed:
 
@@ -127,11 +115,13 @@ Gestures are measured frame by frame rather than eyeballed:
 python tools\check-pan-frames.py $Env:TEMP\swipe.mp4 --card 90,560,1070,1200 --montage $Env:TEMP\frames.png
 ```
 
-`record-gesture.ps1` injects a real touch swipe (`adb shell input swipe`) or a real two-finger pinch (`tools/inject-pinch.ps1`, which writes the panel's multi-touch protocol and needs root), optionally interleaved with app actions. It fails a recording that contains a single frame: that is what a gesture over a static page (no interactive plot, or coordinates that missed it) produces.
+`record-gesture.ps1` injects a real touch swipe (`adb shell input swipe`) or a real two-finger pinch (`tools/inject-pinch.ps1`, which writes the panel's multi-touch protocol and needs root), optionally interleaved with `action|...` and `wait|...` steps. It does not reload the page unless `-Reload` is passed, defaults `-Limit` to `6`, stops `screenrecord` via `pkill -INT screenrecord` 300 ms after the last step, and fails recordings with fewer than 2 frames when `ffprobe` is on `PATH`.
 
-`record-pan.ps1` does the same for the synthetic `plotsweep`. `check-pan-frames.py` extracts every frame and measures the curve's box and the step it took (cross-correlated, `--limit` px so a periodic curve cannot match its own next period), the picture's background box inside `--card`, and how far the curve stops short of the reference box. It lists still frames, jumping frames and card changes, and `--montage` writes the worst frames side by side. `--from`/`--to` select frames, `--background r,g,b` fixes the picture's fill.
+`record-pan.ps1` records synthetic harness actions passed as `;`-separated `action|argument` pairs (e.g. `plotsweep` or `plotpinch`, no `wait`/`swipe`/`pinch`). It calls `Start-WoxiSession` first (reloading the page, so include `evalall|` when recording a saved notebook), defaults `-Limit` to `9`, stops `screenrecord` early via `pkill -INT`, and has no `ffprobe` frame-count check.
 
-For a single before/after comparison, `tools/check-ink-box.py shot1.png shot2.png ...` prints the box and pixel count of the series color in each screenshot. Two screenshots of the same view - one at rest, one with a finger down and one pixel of movement (which mounts the canvas), then back to the same range - must agree to within a pixel or two: a larger box while the finger is down is the canvas drawing the curve at a different scale than the picture, which is what a gesture reads as a zoom.
+`check-pan-frames.py` extracts every frame (with `-nostdin`) and measures (using a `numpy` fast path when installed) the curve's box and step along `--axis x|y` (cross-correlated, `--limit` px so a periodic curve cannot match its own next period), the picture's background box inside `--card` (`--tolerance N`. Skipped automatically when dark-mode card/page contrast is `<= 8` unless `--tolerance` is set), and how far the curve stops short of the reference box. It lists still frames, jumping frames, and card changes, and `--montage` writes the worst frames side by side. `--from`/`--to` select frames, and `--background r,g,b` fixes the picture's fill.
+
+For a single before/after comparison, `tools/check-ink-box.py shot1.png shot2.png ...` prints the box and pixel count of the series color in each screenshot.
 
 ## Debugging in emulator
 
@@ -153,3 +143,16 @@ adb -s emulator-5554 root                    # google_apis (not playstore) image
 ```
 
 `tools/inject-pinch.ps1` writes the touch panel's multi-touch protocol directly, with both fingers in two slots of the same touchscreen device. That detail matters: Android only merges fingers that arrive on one device, so writing each finger to a different emulator `virtio_input_multi_touch_N` device produces two independent single-finger streams and the web layer never sees a pinch at all.
+
+## Fast web iteration (no apk rebuild)
+
+For CSS/JS/HTML-only changes in the automation debug build, push the changed assets into the running app and reload the page instead of rebuilding and reinstalling:
+
+```pwsh
+python tools\push-web.py                              # push all of assets/www and reload
+python tools\push-web.py app/src/main/assets/www/js/assist-bar.js
+python tools\push-web.py css/app.css --no-reload
+python tools\push-web.py --clear --no-reload          # drop hot overrides (use APK assets again)
+```
+
+The app serves files from `files/hot/www/` in place of the APK assets when they exist (`BuildConfig.AUTOMATION` only, so release builds never do). All assets also carry `Cache-Control: no-store`, so a reload after an APK update cannot keep an old CSS/JS module alive. Kotlin or Rust/engine changes still need the normal rebuild, install, and `Start-WoxiSession`/`Reset-WoxiSession`.

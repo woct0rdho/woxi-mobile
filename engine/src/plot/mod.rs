@@ -15,10 +15,8 @@
 //!   that describe the axes, and the option rules that bind them to a range.
 //! - [`scene`]: the SVG picture as the data the client draws: its reader, its layout and
 //!   the option policy that decides whether a picture can be drawn this way at all.
-//! - [`contour`]: graph reconstruction and SVG/source cleanup for contour junctions.
-//! - [`expr`]: the exhaustive child walk used by wrapped graphics and contour detection.
+//! - [`expr`]: the exhaustive child walk used by plot sampling and assistant prototypes.
 
-mod contour;
 pub(crate) mod expr;
 mod frame;
 mod handle;
@@ -28,7 +26,6 @@ mod scene;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use contour::{repair_graphic, repair_svg_contour};
 pub(crate) use handle::{clear_plot_views, plot_request, register_plot};
 pub(crate) use sample::{capture_statement, Capture};
 

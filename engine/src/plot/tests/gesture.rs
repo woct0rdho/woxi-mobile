@@ -31,27 +31,36 @@ fn a_gesture_frame_carries_no_picture() {
 #[test]
 fn a_gesture_frame_brings_the_ticks_just_outside_the_view() {
     reset();
-    // The samples reach half a view past the view. The ticks of a gesture frame do the same,
-    // so one entering the frame appears at the picture's answer, not only with the next
-    // picture. The layout is still the view's (the scene's frame and labels), so they draw
-    // like the rest until the finger reaches them.
+    // Automatic linear axes report `at: [true, true]` because the client synthesizes their ticks
+    // locally at 60 fps (pinned to Woxi), skipping the redundant padded `Show` render.
     let items = evaluate_all("Plot[Sin[x], {x, -5, 5}]");
     let handle = handle_of(&items);
     let gesture = format!(
-            "{{\"msg_type\":\"plot_view\",\"content\":{{\"handle\":{handle},\"x\":[0.5,2.5],\"y\":[-1.1,1.1],\"picture\":false}}}}"
-        );
+        "{{\"msg_type\":\"plot_view\",\"content\":{{\"handle\":{handle},\"x\":[0.5,2.5],\"y\":[-1.1,1.1],\"picture\":false}}}}"
+    );
     let reply = plot_request(&gesture);
     assert!(reply.contains("\"status\":\"ok\""), "{reply}");
-    // The reply still reports the view, not the margin the ticks were rendered at.
     assert!(reply.contains("\"x\":[0.5,2.5]"), "{reply}");
+    assert!(reply.contains("\"at\":[true,true]"), "{reply}");
+
+    // A custom-tick axis keeps the engine's padded render so entering ticks travel ahead.
+    reset();
+    let custom =
+        evaluate_all("Plot[Sin[x], {x, -5, 5}, Ticks -> {{-2, -1, 0, 1, 2, 3, 4}, Automatic}]");
+    let handle = handle_of(&custom);
+    let gesture = format!(
+        "{{\"msg_type\":\"plot_view\",\"content\":{{\"handle\":{handle},\"x\":[0.5,2.5],\"y\":[-1.1,1.1],\"picture\":false}}}}"
+    );
+    let reply = plot_request(&gesture);
+    assert!(reply.contains("\"at\":[false,true]"), "{reply}");
     let ticks = scene_tick_values(&reply, "x");
     assert!(
         ticks.iter().any(|v| *v < 0.5),
-        "no tick below the view: {ticks:?}"
+        "no custom tick below the view: {ticks:?}"
     );
     assert!(
         ticks.iter().any(|v| *v > 2.5),
-        "no tick above the view: {ticks:?}"
+        "no custom tick above the view: {ticks:?}"
     );
     // The picture reply (no gesture flag) is the view alone: its markup must match its range.
     let reply = plot_request(&view_request("plot_view", handle, (0.5, 2.5), (-1.1, 1.1)));

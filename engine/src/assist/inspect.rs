@@ -23,7 +23,7 @@ pub(crate) fn options_of(name: &str) -> Vec<(String, String)> {
     let mut options = Vec::new();
     for rule in rules.iter() {
         // Options may be declared with a delayed rule (`DisplayFunction :> ...`), which
-        // Woxi 0.4 uses for several of Plot's defaults.
+        // Woxi uses for several of Plot's defaults.
         let (pattern, replacement) = match rule {
             Expr::Rule {
                 pattern,

@@ -31,6 +31,7 @@
 // handle when its controller is gone.
 
 import {
+  directionalPad,
   movedShare,
   needsDensify,
   panViewFrom,
@@ -142,9 +143,11 @@ function seedsOf(root) {
 function markupOf(root) {
   if (!root || !root.cloneNode) return root ? root.innerHTML : "";
   const copy = root.cloneNode(true);
-  const canvases = copy.querySelectorAll ? copy.querySelectorAll("canvas.woxi-plot-layer") : [];
-  for (let i = 0; i < canvases.length; i += 1) {
-    if (canvases[i].parentNode) canvases[i].parentNode.removeChild(canvases[i]);
+  const overlays = copy.querySelectorAll
+    ? copy.querySelectorAll("canvas.woxi-plot-layer, .woxi-plot-labels")
+    : [];
+  for (let i = 0; i < overlays.length; i += 1) {
+    if (overlays[i].parentNode) overlays[i].parentNode.removeChild(overlays[i]);
   }
   const svgs = copy.querySelectorAll ? copy.querySelectorAll("svg") : [];
   for (let j = 0; j < svgs.length; j += 1) {
@@ -204,12 +207,48 @@ function wire(container, send, onFrame, seed) {
   // The view span of each axis at the last re-sample: a zoom-in past ZOOM_IN of it asks for a
   // denser sample. `null` until the first picture is known.
   let basis = null;
-  // The finger's speed through the view, in views per second, for the margin calculation.
+  // The finger's speed through the view, in views per second, plus signed pan directions for
+  // asymmetric coverage padding (`pd` / `pdy`).
   let gestureSpeed = 0;
+  let dirX = 0;
+  let dirY = 0;
   let lastMoveAt = 0;
   // A non-view request (a re-sample) has been sent since the last view: the next view gets one
   // turn before another re-sample, so the ticks cannot starve.
   let refinementSinceView = false;
+  // Whether a request has already been dispatched in the current display frame.
+  let sentThisFrame = false;
+
+  function isDarkDocument() {
+    const doc = container.ownerDocument || (typeof document !== "undefined" ? document : null);
+    return !!(
+      doc &&
+      doc.documentElement &&
+      doc.documentElement.getAttribute("data-theme") === "dark"
+    );
+  }
+
+  function hasGridLines() {
+    if (!scene || !scene.lines) return false;
+    for (let i = 0; i < scene.lines.length; i += 1) {
+      if (scene.lines[i].k === "g") return true;
+    }
+    return false;
+  }
+
+  // When both axes use automatic linear ticks and there are no dynamic grid lines or two-axis
+  // re-evaluations, `plot-ticks.js` renders ticks locally at 60 fps and gesture-time `plot_view`
+  // IPC is skipped (the rest-time `plot_view` on lift still runs to fetch the archival SVG).
+  function canSynthesizeTicks() {
+    return !!(
+      scene &&
+      scene.at &&
+      scene.at[0] &&
+      scene.at[1] &&
+      !hasGridLines() &&
+      !(coverage && coverage.dy)
+    );
+  }
 
   // Which axes are logarithmic, from the snapshot the seed was built with: the gesture maths
   // needs it even when no canvas is drawing.
@@ -259,6 +298,7 @@ function wire(container, send, onFrame, seed) {
         failures: 0,
         lastError: "",
         lastFailed: "",
+        lastFailedRange: null,
         views: 0,
         refines: 0,
         checks: 0,
@@ -294,10 +334,12 @@ function wire(container, send, onFrame, seed) {
   }
 
   // The canvas: one renderer, mounted as soon as there is a scene and a box to draw it in.
+  // Draws synchronously when the SVG is already laid out so no blank frame occurs on mount.
   function mountLayer(box) {
     if (!scene || !box) return;
     layer = WoxiPlotLayer.mount(container, scene, prepared, logAxes, box, requestDraw);
-    requestDraw();
+    if (layer && layer.rect && layer.rect.width > 0) drawLayer();
+    else requestDraw();
   }
 
   function dropLayer() {
@@ -324,8 +366,9 @@ function wire(container, send, onFrame, seed) {
     const counters = stats();
     counters.draws += 1;
     const view = currentView();
+    const localTicks = !!gestureView || !sceneView || rangeDiffers(sceneView, view);
     const started = now();
-    const drawn = WoxiPlotLayer.paint(layer, view);
+    const drawn = WoxiPlotLayer.paint(layer, view, localTicks);
     record(counters.paint, now() - started);
     if (!drawn) {
       counters.paintFails += 1;
@@ -353,6 +396,8 @@ function wire(container, send, onFrame, seed) {
   function beginGesture() {
     gestureView = positiveView(currentView(), logAxes);
     gestureSpeed = 0;
+    dirX = 0;
+    dirY = 0;
     lastMoveAt = now();
     requestDraw();
   }
@@ -384,7 +429,10 @@ function wire(container, send, onFrame, seed) {
       pinch = null;
       return;
     }
-    const anchor = pinchAnchor(view, mapping, a, b, container.getBoundingClientRect(), logAxes);
+    // Use the SVG's rect rather than the container's so `.woxi-out-graphic { padding: 6px 0 }`
+    // does not introduce a 6 px vertical anchor offset.
+    const anchorRect = (layer && layer.svg ? layer.svg : container).getBoundingClientRect();
+    const anchor = pinchAnchor(view, mapping, a, b, anchorRect, logAxes);
     pinch = {
       startDistance: startDistance,
       mode: pinchMode(a, b),
@@ -479,13 +527,25 @@ function wire(container, send, onFrame, seed) {
       );
       const speed = share / seconds;
       gestureSpeed = gestureSpeed > 0 ? SPEED_EMA * gestureSpeed + (1 - SPEED_EMA) * speed : speed;
+      const dx = next.x[0] - previousView.x[0] + (next.x[1] - previousView.x[1]);
+      const dy = next.y[0] - previousView.y[0] + (next.y[1] - previousView.y[1]);
+      if (Math.abs(dx) > 0) dirX = dx < 0 ? -1 : 1;
+      if (Math.abs(dy) > 0) dirY = dy < 0 ? -1 : 1;
     }
     lastMoveAt = at;
     // A move of no pixels is not a new range: asking for it costs a round trip for nothing.
     const moved = rangeDiffers(previousView, next);
     gestureView = next;
     requestDraw();
-    if (moved) enqueue("view", next);
+    if (moved) {
+      wanted = next;
+      const due = dueRefine();
+      if (due && due.reason === "coverage") {
+        enqueue(due.kind, due.view, due.density, due);
+      } else if (!canSynthesizeTicks()) {
+        enqueue("view", next);
+      }
+    }
   }
 
   function onUp(event) {
@@ -540,7 +600,7 @@ function wire(container, send, onFrame, seed) {
     if (!view) return null;
     if (refused && refused.kind !== "view" && !rangeDiffers(refused.view, view)) return null;
     const samples = samplesOnHand();
-    if (needsDensify(view, samples, density)) {
+    if (needsDensify(view, samples, density, basis)) {
       return { kind: "densify", view: view, density: density + 1 };
     }
     const kind = refineKind(view, samples, logAxes, basis);
@@ -579,7 +639,7 @@ function wire(container, send, onFrame, seed) {
     const counters = stats();
     counters.checks += 1;
     const settled = gestureView
-      ? !!sceneView && !rangeDiffers(sceneView, view)
+      ? canSynthesizeTicks() || (!!sceneView && !rangeDiffers(sceneView, view))
       : !rangeDiffers(viewOf(container), view);
     // One view between two re-samples: a re-sample carries no scene, so after one the labels
     // would stay at the old range while the finger keeps moving. The coverage is allowed one
@@ -658,7 +718,12 @@ function wire(container, send, onFrame, seed) {
     }
     content.x = job.view.x;
     content.y = job.view.y;
-    if (job.kind === "refine" && job.pad > 0) content.pad = job.pad;
+    if (job.kind === "refine" && job.pad > 0) {
+      content.pad = job.pad;
+      const twoAxis = !!(coverage && coverage.dy);
+      content.pd = directionalPad(job.pad, dirX, twoAxis);
+      if (twoAxis) content.pdy = directionalPad(job.pad, dirY, true);
+    }
     if (job.kind === "view") {
       // The frame's shape, from the scene the canvas draws: the engine re-lays a crop out, and
       // `Show`'s own default would turn a square picture into a 1.6:1 one.
@@ -672,22 +737,33 @@ function wire(container, send, onFrame, seed) {
     return content;
   }
 
-  function pump() {
+  function dispatchQueued() {
+    if (status !== "live" || inFlight || !queued) return;
+    const job = queued;
+    queued = null;
+    sentThisFrame = true;
+    window.requestAnimationFrame(function () {
+      sentThisFrame = false;
+    });
+    void sendJob(job);
+  }
+
+  function pump(immediate) {
     if (status !== "live" || inFlight || !queued) return;
     if (!container.isConnected) {
       queued = null;
       dispose();
       return;
     }
-    // One request per display frame. Nothing else throttles them.
+    if (immediate && !sentThisFrame) {
+      dispatchQueued();
+      return;
+    }
     if (pumpQueued) return;
     pumpQueued = true;
     window.requestAnimationFrame(function () {
       pumpQueued = false;
-      if (status !== "live" || inFlight || !queued) return;
-      const job = queued;
-      queued = null;
-      void sendJob(job);
+      dispatchQueued();
     });
   }
 
@@ -714,6 +790,7 @@ function wire(container, send, onFrame, seed) {
     counters.failures += 1;
     counters.lastError = ename ? ename + ": " + (message || "") : message || "empty reply";
     counters.lastFailed = job.kind;
+    counters.lastFailedRange = job.view && job.view.x && job.view.y ? job.view : null;
     refused = { kind: job.kind === "view" ? "view" : "refine", view: job.view };
     reconcile();
     pump();
@@ -762,21 +839,16 @@ function wire(container, send, onFrame, seed) {
       else counters.refines += 1;
       record(counters.roundTrip, now() - sentAt);
       record(counters.bytes, weightOf(item));
-      if (job.kind === "densify") density = job.density;
-      // A re-sample re-evaluates the original call, which replaces a densified graphic with the
-      // renderer's default number of points. Forget the level, or a parametric plot that panned
-      // once would never ask for a denser drawing again.
-      else if (job.kind === "refine") density = 0;
       refused = null;
-      applyItem(item, job);
-      // A re-sample that arrived is the new density basis. The first coverage one ends the
-      // large first-interaction margin.
-      if (job.kind !== "view") {
+      const acceptedData = applyItem(item, job);
+      if (job.kind === "densify" && acceptedData) density = job.density;
+      else if (job.kind === "refine" && acceptedData) density = 0;
+      if (job.kind !== "view" && acceptedData) {
         if (job.reason === "coverage") covered = true;
         if (job.basis) basis = job.basis;
       }
       reconcile();
-      pump();
+      pump(true);
     } catch (error) {
       // A handler above threw (a DOM or decoding error in applyItem), or the reply was
       // rejected. The job is over: keep the queue moving and surface it in the counters
@@ -787,11 +859,14 @@ function wire(container, send, onFrame, seed) {
   }
 
   // Shows a response on the canvas, and the markup it carries hidden (the notebook's picture).
+  // Returns true when sample data carried by the item was decoded and applied.
   function applyItem(item, job) {
+    let acceptedData = false;
     if (item.data) {
       if (typeof item.data.lx === "boolean") logAxes = { x: item.data.lx, y: !!item.data.ly };
       const nextPrepared = build(item.data);
       if (nextPrepared) {
+        acceptedData = true;
         prepared = nextPrepared;
         if (layer) WoxiPlotLayer.update(layer, null, prepared, logAxes);
         // Coverage describes the samples that arrived with it. A picture reply reports the
@@ -809,27 +884,38 @@ function wire(container, send, onFrame, seed) {
     if (item.plot && item.plot.scene) {
       if (!layout) layout = WoxiPlotLayer.layoutOf(item.plot.scene);
       scene = WoxiPlotLayer.normalize(item.plot.scene, layout);
-      // A scene arrives without markup on a gesture frame. The canvas is already mounted, and it
-      // has to draw the new ticks and labels at once - not only when the next markup lands.
+      if (typeof scene.dark === "boolean") {
+        scene = WoxiPlotLayer.rethemeScene(scene, isDarkDocument());
+      }
       if (layer) WoxiPlotLayer.update(layer, scene, null, null);
       sceneView = item.plot.x && item.plot.y ? { x: item.plot.x, y: item.plot.y } : null;
     }
     if (item.svg) {
-      // The markup is what the notebook saves, never what the app shows: it is inserted hidden,
-      // sized by the pinned box so the card cannot resize, and the canvas goes over it.
+      // Swap only the hidden archival SVG beneath the live canvas so the canvas is never torn
+      // down and no blank frame occurs when a rest-time `plot_view` reply lands.
       const box = layer ? layer.box : layout ? WoxiPlotLayer.boxOf(layout) : null;
-      dropLayer();
-      container.innerHTML = WoxiRender.graphicSvg(item.svg);
-      mountLayer(box);
+      const doc = container.ownerDocument || (typeof document !== "undefined" ? document : null);
+      const parsed =
+        doc && typeof doc.importNode === "function"
+          ? WoxiRender.parseSvgElement(item.svg, "woxi-graphic", true)
+          : null;
+      if (layer && parsed && parsed.root && doc) {
+        const newSvg = /** @type {SVGSVGElement} */ (doc.importNode(parsed.root, true));
+        if (box) WoxiPlotLayer.pinBox(newSvg, box);
+        newSvg.style.visibility = "hidden";
+        const oldSvg = layer.svg || container.querySelector("svg");
+        if (oldSvg && oldSvg.parentNode) oldSvg.parentNode.replaceChild(newSvg, oldSvg);
+        else container.insertBefore(newSvg, container.firstChild);
+        WoxiPlotLayer.replaceSvg(layer, newSvg);
+      } else {
+        dropLayer();
+        container.innerHTML = WoxiRender.graphicSvg(item.svg);
+        mountLayer(box);
+      }
       if (item.plot && item.plot.x) {
-        // The attribute keeps the view and the sample capability flags. A reopened notebook
-        // reads it back.
         setView(container, item.plot);
       }
     }
-    // Adopt the range the answer was drawn at only when no newer view has been asked for. A
-    // reply that arrives after the finger moved on must not pull the view back. A repaired
-    // range (the engine's log fallback) is adopted while the answer is still the newest.
     if (
       item.plot &&
       item.plot.x &&
@@ -839,8 +925,8 @@ function wire(container, send, onFrame, seed) {
       wanted = { id: item.plot.id, x: item.plot.x, y: item.plot.y };
     }
     requestDraw();
-    // What gets persisted is the markup and the attribute together, only between gestures.
     if (onFrame && !gestureView && item.svg) onFrame(container);
+    return acceptedData;
   }
 
   container.addEventListener("pointerdown", onDown);
@@ -854,6 +940,16 @@ function wire(container, send, onFrame, seed) {
     },
     send: send,
     dispose: dispose,
+    retheme: function (isDark) {
+      if (!scene || status === "disposed") return;
+      const next = WoxiPlotLayer.rethemeScene(scene, isDark);
+      if (next === scene) return;
+      scene = next;
+      if (layer) {
+        WoxiPlotLayer.update(layer, scene, null, null);
+        drawLayer();
+      }
+    },
     // A re-sample now, and whether one is due, for the harness.
     refineNow: function () {
       const due = dueRefine();
@@ -985,6 +1081,14 @@ function resetPerf(container) {
   if (session) session.counters = null;
 }
 
+function retheme(root, isDark) {
+  const plots = root && root.querySelectorAll ? root.querySelectorAll(".woxi-plot") : [];
+  for (let i = 0; i < plots.length; i += 1) {
+    const controller = controllerOf(plots[i]);
+    if (controller && controller.retheme) controller.retheme(isDark);
+  }
+}
+
 export {
   attach,
   controllerOf as controller,
@@ -995,6 +1099,7 @@ export {
   perf,
   release,
   resetPerf,
+  retheme,
   seedsOf,
   viewOf,
 };

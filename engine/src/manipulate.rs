@@ -3,7 +3,6 @@
 use serde_json::{json, Map, Value};
 
 use crate::assist::status::{walk_structure, Delimiter};
-use crate::plot::{capture_statement, repair_svg_contour};
 
 /// One control of a `Manipulate[...]`, parsed from the source text.
 pub(crate) struct Control {
@@ -221,14 +220,7 @@ pub(crate) fn render_body(body: &str, bindings: &[(String, String)]) -> Option<R
                 mathml,
             });
         }
-        // A contour body gets the same junction cleanup as a top-level contour, so
-        // a slider view and its saved picture show clean crossings too.
-        let svg = if capture_statement(&expression).contour() {
-            repair_svg_contour(&svg)
-        } else {
-            crate::svg::normalize_graphic_ink(&svg)
-        };
-        return Some(Rendered::Graphic(svg));
+        return Some(Rendered::Graphic(crate::svg::normalize_graphic_ink(&svg)));
     }
     if result.result == "\0" {
         return None;

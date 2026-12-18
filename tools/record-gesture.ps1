@@ -69,8 +69,12 @@ foreach ($step in $Steps.Split(';')) {
     default { throw "unknown step $kind" }
   }
 }
-Start-Sleep -Milliseconds 400
-$record.WaitForExit()
+Start-Sleep -Milliseconds 300
+if (-not $record.HasExited) {
+    & $adb -s $serial shell pkill -INT screenrecord 2>$null | Out-Null
+    $record.WaitForExit(4000) | Out-Null
+}
+if (-not $record.HasExited) { $record.WaitForExit() }
 Invoke-Adb -Arguments @('pull', $remote, $Out) | Out-Null
 Invoke-Adb -Arguments @('shell', 'rm', '-f', $remote) | Out-Null
 # A recording of a screen that never changed is one frame: the gesture did nothing (the page has

@@ -10,7 +10,7 @@
    Greek supplies upright Greek glyphs (Alegreya Medium + Iosevka LGC Omicron)
    at the same 0.632 em advance so Greek stays distinct from Latin without
    reserving color or marks, and the fallback fills remaining symbols (→, ∈,
-   curly Greek variants). See fonts/README.md. */
+   curly Greek variants). See docs/fonts.md. */
 @font-face {
   font-family: 'Woxi Greek';
   src: url('../fonts/WoxiGreek-Regular.ttf') format('truetype');
@@ -82,7 +82,7 @@
   /* Woxi Greek sits ahead of Atkinson because Atkinson carries four Greek glyphs
      (Δ, Ω, μ, π) that would otherwise stay sans while the rest of Greek is serif.
      The face the box layout reserves (0.632 em per cell) and the face its plot padding
-     tables measure labels with, see fonts/README.md. All ship in the APK. */
+     tables measure labels with, see docs/fonts.md. All ship in the APK. */
   --woxi-ui: 'Woxi Greek', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
   --woxi-mono: 'Woxi Greek', 'Atkinson Hyperlegible Mono', 'Woxi Mono Fallback', monospace;
   --woxi-prose: var(--woxi-ui);
@@ -537,6 +537,29 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   top: 0;
   pointer-events: none;
   z-index: 2;
+}
+.woxi-plot-labels {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+.woxi-plot-ml {
+  position: absolute;
+  padding: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  white-space: nowrap;
+  font-size: var(--woxi-fs-md);
+  line-height: 1;
+  transform-origin: center center;
 }
 
 /* 3D plots: a WebGL surface with a 2D label overlay. The box is fixed. A gesture

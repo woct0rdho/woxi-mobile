@@ -105,26 +105,47 @@ function viewBasis(view, log) {
   return { x: spanOf(view.x, log && log.x), y: spanOf(view.y, log && log.y) };
 }
 
-// How much of a view a pointer move crossed, as a share of the view's span. The gesture math
-// uses the drawing space (decades on a log axis), so a speed in views/s means the same thing on
-// both kinds of axis.
+// How much of a view a pointer move crossed, as a share of the view's span. Takes the larger of
+// the two endpoint shifts so a zoom/pinch that anchors one endpoint still reports speed.
 function movedShare(from, to, logarithmic) {
   if (!from || !to) return 0;
   const span = spanOf(from, logarithmic);
   if (!(span > 0)) return 0;
   const a = logarithmic && from[0] > 0 && to[0] > 0 ? Math.log10(to[0] / from[0]) : to[0] - from[0];
-  return Math.abs(a) / span;
+  const b = logarithmic && from[1] > 0 && to[1] > 0 ? Math.log10(to[1] / from[1]) : to[1] - from[1];
+  return Math.max(Math.abs(a), Math.abs(b)) / span;
 }
 
-// A fixed-domain plot can be redrawn with more points. That is the only way to show detail
-// inside the domain it already has.
-function needsDensify(view, samples, level) {
+// Splits a symmetric pad asymmetrically toward the pan direction (`< 0` favors lower bound,
+// `> 0` favors upper bound, `0` stays symmetric), keeping each side within the engine's cap.
+function directionalPad(pad, direction, twoAxis) {
+  const cap = twoAxis ? TWO_AXIS_REFINE_PAD : MAX_REFINE_PAD;
+  const base = Math.max(0, Math.min(cap, Number.isFinite(pad) ? pad : 0));
+  if (!direction || !(base > 0)) return [base, base];
+  const total = base * 2;
+  const lead = Math.min(cap, total * 0.75);
+  const trail = Math.min(cap, Math.max(0.25, total - lead));
+  const quantize = function (v) {
+    return Math.min(cap, Math.round(v / REFINE_PAD_QUANTUM) * REFINE_PAD_QUANTUM);
+  };
+  return direction < 0 ? [quantize(lead), quantize(trail)] : [quantize(trail), quantize(lead)];
+}
+
+// A fixed-domain plot can be redrawn with more points. Scales the threshold by `ZOOM_IN ** (level + 1)`
+// so a single 4x zoom requests level 1 instead of firing levels 1, 2, 3 back-to-back, and checks
+// both axes when a baseline y span is available.
+function needsDensify(view, samples, level, basis) {
   if (!view || !view.x || !samples || !samples.dn || !samples.d) return false;
   if (level >= DENSIFY_MAX_LEVEL) return false;
-  const span = view.x[1] - view.x[0];
-  const domain = samples.d[1] - samples.d[0];
-  if (!(span > 0) || !(domain > 0)) return false;
-  return span < domain * ZOOM_IN;
+  const spanX = view.x[1] - view.x[0];
+  const domainX = samples.d[1] - samples.d[0];
+  if (!(spanX > 0) || !(domainX > 0)) return false;
+  let ratio = spanX / domainX;
+  if (basis && basis.y > 0 && view.y && view.y[1] > view.y[0]) {
+    const ratioY = (view.y[1] - view.y[0]) / basis.y;
+    if (ratioY < ratio) ratio = ratioY;
+  }
+  return ratio < Math.pow(ZOOM_IN, (level || 0) + 1);
 }
 
 // A log axis has no data at or below zero: the renderer draws an axis-less picture for a range
@@ -146,28 +167,46 @@ function logBound(low, high) {
   return low > 0 ? low : high / Math.pow(10, LOG_FALLBACK_DECADES);
 }
 
+function validAxis(low, high, logarithmic, fallback) {
+  if (!Number.isFinite(low) || !Number.isFinite(high) || !(high > low)) {
+    return [fallback[0], fallback[1]];
+  }
+  if (logarithmic) {
+    const safeLow = logBound(low, high);
+    if (safeLow === null || !Number.isFinite(safeLow) || !(high > safeLow)) {
+      return [fallback[0], fallback[1]];
+    }
+    return [safeLow, high];
+  }
+  return [low, high];
+}
+
 // Dragging moves the picture with the finger: right shows lower x, down shows higher y.
-// `mapping` is the data-to-screen map the canvas draws with, so a pixel of finger movement is a
-// pixel of curve movement. A linear axis translates both bounds by the same shift. A log axis
-// multiplies both, which keeps them positive and moves the window by the same distance in
-// decades.
+// If one axis overflows or underflows on a log scale, only that axis stops at its previous bounds.
 function panViewFrom(view, dx, dy, mapping, log) {
   if (!view || !mapping || !(mapping.a > 0) || !(mapping.d < 0)) return null;
   const logX = !!(log && log.x);
   const logY = !!(log && log.y);
   const shiftX = dx / mapping.a;
   const shiftY = -dy / mapping.d;
-  const factor = Math.pow(10, -shiftX);
-  const yFactor = Math.pow(10, shiftY);
-  const xHigh = logX ? view.x[1] * factor : view.x[1] - shiftX;
-  const yHigh = logY ? view.y[1] * yFactor : view.y[1] + shiftY;
-  const xLow = logX ? logBound(view.x[0] * factor, xHigh) : view.x[0] - shiftX;
-  const yLow = logY ? logBound(view.y[0] * yFactor, yHigh) : view.y[0] + shiftY;
-  if (xLow === null || yLow === null) return null;
+  const xFactor = logX ? Math.pow(10, -shiftX) : 1;
+  const yFactor = logY ? Math.pow(10, shiftY) : 1;
+  const nextX = validAxis(
+    logX ? view.x[0] * xFactor : view.x[0] - shiftX,
+    logX ? view.x[1] * xFactor : view.x[1] - shiftX,
+    logX,
+    view.x
+  );
+  const nextY = validAxis(
+    logY ? view.y[0] * yFactor : view.y[0] + shiftY,
+    logY ? view.y[1] * yFactor : view.y[1] + shiftY,
+    logY,
+    view.y
+  );
   return {
     id: view.id,
-    x: [xLow, xHigh],
-    y: [yLow, yHigh],
+    x: nextX,
+    y: nextY,
   };
 }
 
@@ -209,17 +248,14 @@ function zoomAxesViewFrom(view, sx, sy, fx, fy, log) {
     if (!logarithmic) return anchor + (value - anchor) / factor;
     return Math.pow(10, Math.log10(anchor) + (Math.log10(value) - Math.log10(anchor)) / factor);
   };
-  let xLow = scaled(view.x[0], ax, logX, sx);
-  let yLow = scaled(view.y[0], ay, logY, sy);
+  const xLow = scaled(view.x[0], ax, logX, sx);
+  const yLow = scaled(view.y[0], ay, logY, sy);
   const xHigh = scaled(view.x[1], ax, logX, sx);
   const yHigh = scaled(view.y[1], ay, logY, sy);
-  if (logX) xLow = logBound(xLow, xHigh);
-  if (logY) yLow = logBound(yLow, yHigh);
-  if (xLow === null || yLow === null) return null;
   return {
     id: view.id,
-    x: [xLow, xHigh],
-    y: [yLow, yHigh],
+    x: validAxis(xLow, xHigh, logX, view.x),
+    y: validAxis(yLow, yHigh, logY, view.y),
   };
 }
 
@@ -275,6 +311,7 @@ function positiveView(view, log) {
 
 export {
   DENSIFY_MAX_LEVEL,
+  directionalPad,
   fractionOf,
   LOG_FALLBACK_DECADES,
   MAX_REFINE_PAD,

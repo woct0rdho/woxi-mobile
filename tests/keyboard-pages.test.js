@@ -148,7 +148,7 @@ test("the functions page continues the math page's inverse column and puts unary
   assert.deepEqual(labelsOf(rows, 0), ["ArcSin", "ArcCos", "ArcTan", "Log10"]);
   assert.deepEqual(labelsOf(math, 0), ["Sin", "Cos", "Tan", "Log"]);
   assert.deepEqual(labelsOf(rows, 1), ["N", "Abs", "Exp", "Gamma"]);
-  assert.deepEqual(labelsOf(rows, 5), ["E", "I", "Infinity", "\u00B0"]);
+  assert.deepEqual(labelsOf(rows, 5), ["E", "I", "Infinity", "*Degree"]);
   assert.ok(!page.keys.some((key) => key.label === "Sqrt" || key.label === "Quotient"));
 });
 

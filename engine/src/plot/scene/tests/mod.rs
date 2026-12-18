@@ -3,6 +3,7 @@
 
 mod grammar;
 mod layout;
+mod pinning;
 
 use super::scene;
 use super::types::Scene;

@@ -19,6 +19,14 @@ fn only_side_effect_free_wrappers_are_resampled() {
         "Table[Plot[Sin[x], {x, 0, 1}], {k, 1, 2}]"
     )));
     assert!(!resample_safe(&parse("n++; Plot[Sin[x], {x, 0, 1}]")));
+    // Impure heads inside a plot call are rejected so a gesture never prints or mutates state.
+    assert!(!resample_safe(&parse("Plot[Print[x]; Sin[x], {x, 0, 1}]")));
+    assert!(!resample_safe(&parse("Plot[Sin[x], {x, 0, ++n}]")));
+    assert!(!resample_safe(&parse(
+        "Plot[Sin[x], {x, 0, 1}, EvaluationMonitor :> Sow[x]]"
+    )));
+    // Top-level assignment to a plain symbol is accepted and unwrapped at capture time.
+    assert!(!resample_safe(&parse("f[1] = Plot[Sin[x], {x, 0, 1}]")));
 }
 
 #[test]
@@ -28,6 +36,15 @@ fn capture_is_a_pure_parse() {
     let held = capture.held.expect("plot statement");
     assert_eq!(held.sites.len(), 1);
     assert_eq!(capture.sampling, Sampling::Data);
+    // Unwraps `p = Plot[...]` so panning never overwrites `p`.
+    let assigned = capture_statement("p = Plot[Sin[x], {x, 0, 1}]")
+        .held
+        .expect("assigned plot");
+    assert!(matches!(
+        &assigned.expr,
+        woxi::syntax::Expr::FunctionCall { name, .. } if name == "Plot"
+    ));
+    assert_eq!(assigned.sites.len(), 1);
     // A `ListPlot` has no iterator to rewrite, but its points are data: it keeps its
     // canvas and pans by pictures.
     let list = capture_statement("ListPlot[{1, 4, 9}]");
@@ -38,20 +55,14 @@ fn capture_is_a_pure_parse() {
     let wrapped = capture_statement("Module[{y = 2}, ContourPlot[y x, {x, 0, 1}, {y, 0, 1}]]");
     assert!(wrapped.held.is_none());
     assert_eq!(wrapped.sampling, Sampling::TwoAxis);
+    // `ComplexContourPlot` uses a single complex iterator and counts as two-axis.
+    let complex = capture_statement("ComplexContourPlot[Abs[z] == 1, {z, -1 - I, 1 + I}]");
+    assert_eq!(complex.sampling, Sampling::TwoAxis);
+    assert_eq!(complex.held.expect("complex held").sites.len(), 1);
     // A statement that mentions no plot at all says nothing about its samples.
     let bare = capture_statement("c");
     assert!(bare.held.is_none());
     assert_eq!(bare.sampling, Sampling::Unknown);
-    assert!(!bare.contour());
-    // Contour heads are marked even when they are still pictures: the cleanup
-    // runs on the SVG in both cases.
-    assert!(!capture_statement("Plot[Sin[x], {x, 0, 1}]").contour());
-    assert!(capture_statement("ContourPlot[x == 0, {x, -3, 3}, {y, -3, 3}]").contour());
-    assert!(capture_statement("ListContourPlot[{{1, 2}, {3, 4}}]").contour());
-    assert!(capture_statement("ComplexContourPlot[z^2 == 1, {z, -1, 1}]").contour());
-    // The contour may sit under a wrapper that is not a list or function call.
-    assert!(capture_statement("x -> ContourPlot[x == 0, {x, -3, 3}, {y, -3, 3}]").contour());
-    assert!(capture_statement("Map[ContourPlot[x == 0, {x, -3, 3}, {y, -3, 3}] &, {1}]").contour());
     // Nothing was evaluated, so the interpreter history is untouched.
     assert!(woxi::get_last_output().is_none());
 }

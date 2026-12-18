@@ -21,8 +21,10 @@ pub(crate) struct PlotCall {
 pub(crate) struct Site {
     /// Argument indices from the root of [`PlotCall::expr`].
     path: Vec<usize>,
-    /// 0 = x, 1 = y.
+    /// 0 = x, 1 = y (ignored when `complex` is true, since one iterator drives both axes).
     axis: u8,
+    /// True for `ComplexContourPlot` `{z, x0 + I y0, x1 + I y1}`.
+    complex: bool,
 }
 
 /// Heads whose iterators describe the graphic's own axes, and which iterator
@@ -44,6 +46,7 @@ pub(crate) struct PlotKind {
     head: &'static str,
     x: usize,
     y: Option<usize>,
+    complex: bool,
 }
 
 pub(crate) const PLOT_KINDS: &[PlotKind] = &[
@@ -51,26 +54,43 @@ pub(crate) const PLOT_KINDS: &[PlotKind] = &[
         head: "Plot",
         x: 1,
         y: None,
+        complex: false,
     },
     PlotKind {
         head: "LogPlot",
         x: 1,
         y: None,
+        complex: false,
     },
     PlotKind {
         head: "LogLinearPlot",
         x: 1,
         y: None,
+        complex: false,
     },
     PlotKind {
         head: "LogLogPlot",
         x: 1,
         y: None,
+        complex: false,
+    },
+    PlotKind {
+        head: "ReImPlot",
+        x: 1,
+        y: None,
+        complex: false,
     },
     PlotKind {
         head: "ContourPlot",
         x: 1,
         y: Some(2),
+        complex: false,
+    },
+    PlotKind {
+        head: "ComplexContourPlot",
+        x: 1,
+        y: None,
+        complex: true,
     },
 ];
 
@@ -82,31 +102,75 @@ pub(crate) const PLOT_KINDS: &[PlotKind] = &[
 /// pad is capped lower.
 pub(crate) const SAMPLE_PAD: f64 = 0.5;
 
-fn padded_by(range: (f64, f64), pad: f64) -> (f64, f64) {
-    let pad = (range.1 - range.0).abs() * pad;
-    (range.0 - pad, range.1 + pad)
+/// The sampling range around a view with independent low/high padding (in views on a linear
+/// axis, in decades on a logarithmic axis). Guards reversed, non-positive, or overflowing bounds
+/// so an iterator never receives `NaN`, `Inf`, or `0` on a log axis.
+pub(crate) fn padded_range_asym(range: (f64, f64), pad: [f64; 2], logarithmic: bool) -> (f64, f64) {
+    let (low, high) = if range.0 <= range.1 {
+        range
+    } else {
+        (range.1, range.0)
+    };
+    let pad_lo = if pad[0].is_finite() {
+        pad[0].max(0.0)
+    } else {
+        0.0
+    };
+    let pad_hi = if pad[1].is_finite() {
+        pad[1].max(0.0)
+    } else {
+        0.0
+    };
+    if !logarithmic || low <= 0.0 || high <= 0.0 {
+        let span = (high - low).abs();
+        let out_lo = low - span * pad_lo;
+        let out_hi = high + span * pad_hi;
+        return (
+            if out_lo.is_finite() { out_lo } else { low },
+            if out_hi.is_finite() { out_hi } else { high },
+        );
+    }
+    let ratio = high / low;
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return (low, high);
+    }
+    let decades = ratio.log10();
+    let scale_lo = 10f64.powf(decades * pad_lo);
+    let scale_hi = 10f64.powf(decades * pad_hi);
+    let out_lo = if scale_lo.is_finite() && scale_lo > 0.0 {
+        let candidate = low / scale_lo;
+        if candidate > 0.0 && candidate.is_finite() {
+            candidate
+        } else {
+            f64::MIN_POSITIVE
+        }
+    } else {
+        f64::MIN_POSITIVE
+    };
+    let out_hi = if scale_hi.is_finite() && scale_hi > 0.0 {
+        let candidate = high * scale_hi;
+        if candidate.is_finite() && candidate > out_lo {
+            candidate
+        } else {
+            f64::MAX
+        }
+    } else {
+        f64::MAX
+    };
+    (out_lo, out_hi)
 }
 
 /// The sampling range around a view: `pad` views beyond it on each side, in data units on a
-/// linear axis and in decades on a logarithmic one. Half a view below `{1, 100}` is `{0, 101}`
-/// linearly, which has no logarithm at all. In decades it is `{0.316, 316}`.
+/// linear axis and in decades on a logarithmic one.
 pub(crate) fn padded_range(range: (f64, f64), pad: f64, logarithmic: bool) -> (f64, f64) {
-    let (low, high) = range;
-    if !logarithmic || low <= 0.0 {
-        return padded_by(range, pad);
-    }
-    let decades = (high / low).log10() * pad;
-    (low / 10f64.powf(decades), high * 10f64.powf(decades))
+    padded_range_asym(range, [pad, pad], logarithmic)
 }
 
-/// Does an iterator argument look like `{var, ...}`? The bounds are not touched:
-/// evaluating a bound such as `{x, 0, ++n}` would run user code, so the shape is all
-/// that is checked here.
+/// Does an iterator argument look like `{var, min, max}`? Woxi's plotting heads accept only
+/// 3-element iterators. Bounds are not evaluated so side effects like `++n` cannot run.
 pub(crate) fn looks_like_iterator(expr: &Expr) -> bool {
     match expr {
-        Expr::List(items) => {
-            items.len() >= 3 && items.len() <= 4 && matches!(items[0], Expr::Identifier(_))
-        }
+        Expr::List(items) => items.len() == 3 && matches!(items[0], Expr::Identifier(_)),
         _ => false,
     }
 }
@@ -119,13 +183,14 @@ pub(crate) const DENSIFY_HEADS: &[&str] = &["ParametricPlot", "PolarPlot"];
 /// `DENSIFY_MAX_LEVEL` is the same value, pinned by `tests/fixtures/protocol.json`.
 pub(crate) const DENSIFY_MAX_LEVEL: u32 = 3;
 
-/// Sampling density for a densified re-render. Parametric and polar plots clamp
-/// `PlotPoints` at 2000, and the default is 500.
+/// Sampling density for a densified re-render. Woxi 0.5.0 removed the 2000 `PlotPoints` cap
+/// on `ParametricPlot`/`PolarPlot` and adaptively refines up to `max(500, n) * 64` points, so
+/// these steps stay conservative.
 pub(crate) fn densify_points(level: u32) -> usize {
     match level.min(DENSIFY_MAX_LEVEL) {
-        0 | 1 => 750,
-        2 => 1500,
-        _ => 2000,
+        0 | 1 => 800,
+        2 => 1200,
+        _ => 1600,
     }
 }
 
@@ -195,19 +260,53 @@ fn pure_graphics(expr: &Expr) -> bool {
     }
 }
 
+/// Heads with observable side effects that must never be re-executed silently on a pan or zoom.
+const IMPURE_HEADS: &[&str] = &[
+    "Print",
+    "Echo",
+    "Sow",
+    "Throw",
+    "Increment",
+    "PreIncrement",
+    "Decrement",
+    "PreDecrement",
+    "AddTo",
+    "SubtractFrom",
+    "Set",
+    "SetDelayed",
+    "AppendTo",
+    "PrependTo",
+    "EvaluationMonitor",
+    "StepMonitor",
+];
+
+fn contains_impure(expr: &Expr) -> bool {
+    if let Expr::FunctionCall { name, .. } = expr {
+        if IMPURE_HEADS.contains(&name.as_str()) {
+            return true;
+        }
+    }
+    let mut found = false;
+    super::expr::for_each_child(expr, &mut |child| {
+        if !found && contains_impure(child) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Can this expression be evaluated again without running anything except the
-/// plot? A `Show` only re-renders what it is given, a `Set` only stores the value it is
-/// given, and a list of those is the same. Everything else - `Module`, `Table`, a
-/// `CompoundExpression`, an arbitrary wrapper - may have side effects, so a plot inside it
-/// keeps its cached data and is never re-sampled: doing nothing is better than silently
-/// re-running user code on every gesture.
+/// plot? A `Show` only re-renders what it is given, and a top-level `Set`/`SetDelayed` to a
+/// plain symbol has its right-hand side unwrapped at capture time so the variable is never
+/// overwritten during a gesture. Everything else - or any plot subtree containing an impure
+/// head - keeps its cached data and is never re-sampled.
 pub(crate) fn resample_safe(expr: &Expr) -> bool {
     match expr {
         Expr::FunctionCall { name, args } => {
             if PLOT_KINDS.iter().any(|kind| kind.head == name.as_str())
                 || DENSIFY_HEADS.contains(&name.as_str())
             {
-                return true;
+                return !args.iter().any(contains_impure);
             }
             match name.as_str() {
                 // Every argument has to be either a plot to re-sample or graphics data to
@@ -215,8 +314,11 @@ pub(crate) fn resample_safe(expr: &Expr) -> bool {
                 // gesture, which is exactly what this refuses.
                 "Show" => args
                     .iter()
-                    .all(|arg| resample_safe(arg) || pure_graphics(arg)),
-                "Set" | "SetDelayed" => args.get(1).is_some_and(resample_safe),
+                    .all(|arg| resample_safe(arg) || (pure_graphics(arg) && !contains_impure(arg))),
+                "Set" | "SetDelayed" => {
+                    matches!(args.first(), Some(Expr::Identifier(_)))
+                        && args.get(1).is_some_and(resample_safe)
+                }
                 _ => false,
             }
         }
@@ -242,19 +344,24 @@ pub(crate) fn collect_plot_sites(expr: &Expr, path: &mut Vec<usize>, out: &mut V
     match expr {
         Expr::FunctionCall { name, args } => {
             if let Some(kind) = PLOT_KINDS.iter().find(|kind| kind.head == name.as_str()) {
-                let take = |index: usize, axis: u8, path: &mut Vec<usize>, out: &mut Vec<Site>| {
+                let take = |index: usize,
+                            axis: u8,
+                            complex: bool,
+                            path: &mut Vec<usize>,
+                            out: &mut Vec<Site>| {
                     if args.get(index).is_some_and(looks_like_iterator) {
                         path.push(index);
                         out.push(Site {
                             path: path.clone(),
                             axis,
+                            complex,
                         });
                         path.pop();
                     }
                 };
-                take(kind.x, 0, path, out);
+                take(kind.x, 0, kind.complex, path, out);
                 if let Some(y) = kind.y {
-                    take(y, 1, path, out);
+                    take(y, 1, false, path, out);
                 }
             }
             for (index, arg) in args.iter().enumerate() {
@@ -281,15 +388,39 @@ pub(crate) fn collect_plot_sites(expr: &Expr, path: &mut Vec<usize>, out: &mut V
     }
 }
 
+fn complex_expr(re: f64, im: f64) -> Expr {
+    Expr::FunctionCall {
+        name: "Plus".to_string(),
+        args: vec![
+            Expr::Real(re),
+            Expr::FunctionCall {
+                name: "Times".to_string(),
+                args: vec![Expr::Real(im), Expr::Identifier("I".to_string())].into(),
+            },
+        ]
+        .into(),
+    }
+}
+
 pub(crate) fn iterator_with_bounds(expr: &Expr, bounds: (f64, f64)) -> Expr {
     match expr {
-        Expr::List(items) if items.len() == 3 || items.len() == 4 => {
-            let mut rebuilt = vec![items[0].clone(), Expr::Real(bounds.0), Expr::Real(bounds.1)];
-            if items.len() == 4 {
-                rebuilt.push(items[3].clone());
-            }
-            Expr::List(rebuilt.into())
+        Expr::List(items) if items.len() == 3 => {
+            Expr::List(vec![items[0].clone(), Expr::Real(bounds.0), Expr::Real(bounds.1)].into())
         }
+        other => other.clone(),
+    }
+}
+
+fn iterator_with_complex_bounds(expr: &Expr, x: (f64, f64), y: (f64, f64)) -> Expr {
+    match expr {
+        Expr::List(items) if items.len() == 3 => Expr::List(
+            vec![
+                items[0].clone(),
+                complex_expr(x.0, y.0),
+                complex_expr(x.1, y.1),
+            ]
+            .into(),
+        ),
         other => other.clone(),
     }
 }
@@ -315,7 +446,7 @@ fn with_option(call: &Expr, name: &str, value: Expr) -> Expr {
             for arg in args.iter() {
                 let is_option = matches!(
                     arg,
-                    Expr::Rule { pattern, .. }
+                    Expr::Rule { pattern, .. } | Expr::RuleDelayed { pattern, .. }
                         if matches!(&**pattern, Expr::Identifier(option) if option == name)
                 );
                 if is_option {
@@ -337,60 +468,121 @@ fn with_option(call: &Expr, name: &str, value: Expr) -> Expr {
     }
 }
 
+/// Whether a head is a 1D curve sampler whose `PlotPoints` should scale up when a single
+/// re-sample covers many viewport widths (otherwise the wider interval looks coarse).
+fn is_one_axis_curve_head(name: &str) -> bool {
+    matches!(
+        name,
+        "Plot" | "LogPlot" | "LogLinearPlot" | "LogLogPlot" | "ReImPlot"
+    )
+}
+
+fn existing_plot_points(args: &[Expr]) -> Option<usize> {
+    for arg in args {
+        let (pattern, replacement) = match arg {
+            Expr::Rule {
+                pattern,
+                replacement,
+            }
+            | Expr::RuleDelayed {
+                pattern,
+                replacement,
+            } => (pattern.as_ref(), replacement.as_ref()),
+            _ => continue,
+        };
+        if !matches!(pattern, Expr::Identifier(name) if name == "PlotPoints") {
+            continue;
+        }
+        return match replacement {
+            Expr::Integer(n) if *n > 0 => usize::try_from(*n).ok(),
+            Expr::Real(n) if n.is_finite() && *n > 0.0 => Some(*n as usize),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Sampling parameters passed to [`rewrite_sampling`].
+#[derive(Clone, Copy)]
+pub(crate) struct RewriteSpec {
+    pub(crate) view: ((f64, f64), (f64, f64)),
+    pub(crate) pad_x: [f64; 2],
+    pub(crate) pad_y: [f64; 2],
+    pub(crate) log: (bool, bool),
+    pub(crate) min_points: Option<usize>,
+}
+
 /// Rebuilds the statement with every sampling site bound to the visible range, padded
-/// by `pad` so that a small pan does not need another re-sample. `log` says which axes are
-/// logarithmic, because half a view below a positive range is not a smaller positive range:
-/// `LogLinearPlot[x, {x, 1, 100}]` refined at `{x, 3.8, 466}` pads linearly to `-227`, which
-/// has no logarithm, so the evaluation fails and the plot stops re-sampling for good
-/// (measured on the emulator: `resampleOff` latched). A log axis is padded in decades -
-/// which is also how Woxi pads its own `LogLinearPlot` range.
+/// asymmetrically by `pad_x` / `pad_y`. Also updates any enclosing `Show`'s `PlotRange` and,
+/// when `min_points` is given, raises `PlotPoints` on 1D curve calls without shrinking an
+/// explicit user setting.
 pub(crate) fn rewrite_sampling(
     expr: &Expr,
-    view: ((f64, f64), (f64, f64)),
     sites: &[Site],
     path: &mut Vec<usize>,
-    pad: f64,
-    log: (bool, bool),
+    spec: RewriteSpec,
 ) -> Expr {
+    let RewriteSpec {
+        view,
+        pad_x,
+        pad_y,
+        log,
+        min_points,
+    } = spec;
     let owns_site = sites
         .iter()
         .any(|site| site.path.len() == path.len() + 1 && site.path[..path.len()] == path[..]);
+    let contains_site = sites
+        .iter()
+        .any(|site| site.path.len() > path.len() && site.path[..path.len()] == path[..]);
     match expr {
         Expr::FunctionCall { name, args } => {
             let mut rebuilt: Vec<Expr> = Vec::with_capacity(args.len());
             for (index, arg) in args.iter().enumerate() {
                 path.push(index);
                 match sites.iter().find(|site| site.path == *path) {
+                    Some(site) if site.complex => {
+                        let rx = padded_range_asym(view.0, pad_x, log.0);
+                        let ry = padded_range_asym(view.1, pad_y, log.1);
+                        rebuilt.push(iterator_with_complex_bounds(arg, rx, ry));
+                    }
                     Some(site) => {
-                        let (range, logarithmic) = if site.axis == 0 {
-                            (view.0, log.0)
+                        let (range, pad, logarithmic) = if site.axis == 0 {
+                            (view.0, pad_x, log.0)
                         } else {
-                            (view.1, log.1)
+                            (view.1, pad_y, log.1)
                         };
                         rebuilt.push(iterator_with_bounds(
                             arg,
-                            padded_range(range, pad, logarithmic),
+                            padded_range_asym(range, pad, logarithmic),
                         ));
                     }
-                    None => rebuilt.push(rewrite_sampling(arg, view, sites, path, pad, log)),
+                    None => rebuilt.push(rewrite_sampling(arg, sites, path, spec)),
                 }
                 path.pop();
             }
-            let call = Expr::FunctionCall {
+            let mut call = Expr::FunctionCall {
                 name: name.clone(),
                 args: rebuilt.into(),
             };
-            if owns_site {
-                with_option(&call, "PlotRange", range_expr(view.0, view.1))
-            } else {
-                call
+            if owns_site || (name == "Show" && contains_site) {
+                call = with_option(&call, "PlotRange", range_expr(view.0, view.1));
             }
+            if owns_site && is_one_axis_curve_head(name) {
+                if let Some(target) = min_points {
+                    let current = existing_plot_points(args).unwrap_or(0);
+                    if target > current {
+                        call = with_plot_points(&call, target);
+                    }
+                }
+            }
+            call
         }
         Expr::List(items) => {
             let mut rebuilt = Vec::with_capacity(items.len());
             for (index, item) in items.iter().enumerate() {
                 path.push(index);
-                rebuilt.push(rewrite_sampling(item, view, sites, path, pad, log));
+                rebuilt.push(rewrite_sampling(item, sites, path, spec));
                 path.pop();
             }
             Expr::List(rebuilt.into())
@@ -399,7 +591,7 @@ pub(crate) fn rewrite_sampling(
             let mut rebuilt = Vec::with_capacity(items.len());
             for (index, item) in items.iter().enumerate() {
                 path.push(index);
-                rebuilt.push(rewrite_sampling(item, view, sites, path, pad, log));
+                rebuilt.push(rewrite_sampling(item, sites, path, spec));
                 path.pop();
             }
             Expr::CompoundExpr(rebuilt)
@@ -408,12 +600,11 @@ pub(crate) fn rewrite_sampling(
     }
 }
 
-/// Heads whose points are in data space but whose axis iterators are never rewritten: a fixed
-/// parameter domain (`ParametricPlot`, `PolarPlot`) or a literal list of points. The data-space
-/// heads that are rerunnable come from `PLOT_KINDS` itself (a kind with no y iterator), so one
-/// table decides what a plot's points mean and what can be re-sampled. A head in neither source
-/// is not guessed at. Missing a head here costs a plot its gestures (it stays a picture), which
-/// is the safe way to be wrong.
+/// Heads whose points are in data space (emitting a `PlotSource` in Woxi 0.5.0) but whose axis
+/// iterators are never rewritten: a fixed parameter domain (`ParametricPlot`, `PolarPlot`) or a
+/// list/statistical/control plot. `ListStepPlot` emits no `PlotSource`, and `DateListPlot` keeps
+/// its date-axis formatter in a private thread-local so a `Show` crop loses date labels. Both
+/// stay still pictures.
 const DATA_ONLY_HEADS: &[&str] = &[
     "ParametricPlot",
     "PolarPlot",
@@ -422,9 +613,18 @@ const DATA_ONLY_HEADS: &[&str] = &[
     "ListLogPlot",
     "ListLogLinearPlot",
     "ListLogLogPlot",
-    "ListStepPlot",
-    "DateListPlot",
+    "ListPolarPlot",
+    "ComplexListPlot",
+    "DiscretePlot",
     "Histogram",
+    "SmoothHistogram",
+    "ListFitPlot",
+    "NicholsPlot",
+    "NyquistPlot",
+    "BodePlot",
+    "QuantilePlot",
+    "ProbabilityPlot",
+    "ProbabilityScalePlot",
 ];
 
 /// Whether a head samples one axis, from the one table of plot heads plus the fixed-domain and
@@ -432,22 +632,20 @@ const DATA_ONLY_HEADS: &[&str] = &[
 fn data_head(name: &str) -> bool {
     PLOT_KINDS
         .iter()
-        .any(|kind| kind.head == name && kind.y.is_none())
+        .any(|kind| kind.head == name && kind.y.is_none() && !kind.complex)
         || DATA_ONLY_HEADS.contains(&name)
 }
 
 /// What a statement says about a plot's samples, from the heads it mentions.
 ///
-/// This is what decides whether the points are y-mirrored, whether a view is a crop or an
-/// evaluation, and whether there is a y coverage to check (see `Samples` in `handle.rs`). It
-/// is read from the statement because nothing else knows: Woxi's `PlotSource` carries no such
-/// flag, and a contour's points look like any other series once they are in the source.
+/// This decides whether a view is a `Show` crop or a fresh evaluation, and whether there is a y
+/// coverage to check (see `Samples` in `handle.rs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Sampling {
     /// A head that samples one axis (`Plot`, `ListPlot`, a parametric curve): data space.
     Data,
-    /// A head that samples two (`ContourPlot`): the producer reports y
-    /// mirrored about the picture's range.
+    /// A head that samples two axes (`ContourPlot`, `ComplexContourPlot`): re-evaluated at the
+    /// requested range instead of cropped via `Show`.
     TwoAxis,
     /// No plot head at all: a variable holding a plot, or a statement the engine does not
     /// read as one. Nothing can be said about its points.
@@ -462,10 +660,8 @@ impl Sampling {
         mention(expr, &mut |name| {
             if PLOT_KINDS
                 .iter()
-                .any(|kind| kind.head == name && kind.y.is_some())
+                .any(|kind| kind.head == name && (kind.y.is_some() || kind.complex))
             {
-                // A two-axis head anywhere wins: a `Show` mixing both kinds is one picture,
-                // and its samples are as mirrored as its field plot's.
                 sampling = Sampling::TwoAxis;
                 return true;
             }
@@ -480,12 +676,18 @@ impl Sampling {
 
 /// Calls `hit` on every head in `expr`, stopping at the first one it accepts.
 fn mention<F: FnMut(&str) -> bool>(expr: &Expr, hit: &mut F) -> bool {
-    match expr {
-        Expr::FunctionCall { name, args } => hit(name) || args.iter().any(|arg| mention(arg, hit)),
-        Expr::List(items) => items.iter().any(|item| mention(item, hit)),
-        Expr::CompoundExpr(items) => items.iter().any(|item| mention(item, hit)),
-        _ => false,
+    if let Expr::FunctionCall { name, .. } = expr {
+        if hit(name) {
+            return true;
+        }
     }
+    let mut found = false;
+    super::expr::for_each_child(expr, &mut |child| {
+        if !found && mention(child, hit) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// The plot call of a statement, kept unevaluated so a gesture can re-run it to
@@ -497,41 +699,24 @@ pub(crate) struct Held {
     pub(crate) sites: Vec<Site>,
 }
 
-/// Heads whose output is a contour picture. `ContourPlot` is the interactive
-/// one. The list and complex forms are still-drawn contour pictures, but they
-/// have the same marching-squares junctions and get the same cleanup. `ContourPlot3D`
-/// and the `Slice...3D` family are not 2D contour pictures.
-const CONTOUR_HEADS: &[&str] = &["ContourPlot", "ListContourPlot", "ComplexContourPlot"];
-
-fn mentions_contour(expr: &Expr) -> bool {
-    if let Expr::FunctionCall { name, .. } = expr {
-        if CONTOUR_HEADS.contains(&name.as_str()) {
-            return true;
-        }
-    }
-    let mut found = false;
-    super::expr::for_each_child(expr, &mut |child| {
-        found |= mentions_contour(child);
-    });
-    found
-}
-
 /// What a cell's last statement offers a gesture: the call to re-run, when it can be re-run,
-/// and the space its samples are in. The two are independent - a `ListPlot` has no iterators
-/// to rewrite but its points are data, a `Module` may wrap a contour whose points are
-/// mirrored - so they are kept apart instead of being read out of one another.
+/// and whether its samples cover one axis or two.
 pub(crate) struct Capture {
     pub(crate) held: Option<Held>,
     pub(crate) sampling: Sampling,
-    /// The statement mentions a contour picture, so its SVG and any plot source
-    /// go through the contour junction cleanup even when it is not interactive.
-    contour: bool,
 }
 
-impl Capture {
-    /// Whether the statement mentions any contour picture.
-    pub(crate) fn contour(&self) -> bool {
-        self.contour
+/// Unwraps a top-level `p = plot` or `p := plot` (only when `p` is a plain symbol) so panning
+/// never re-executes the assignment and overwrites `p`.
+fn unwrap_assignment(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::FunctionCall { name, args }
+            if (name == "Set" || name == "SetDelayed")
+                && matches!(args.first(), Some(Expr::Identifier(_))) =>
+        {
+            args.get(1).unwrap_or(expr)
+        }
+        _ => expr,
     }
 }
 
@@ -541,7 +726,6 @@ pub(crate) fn capture_statement(statement: &str) -> Capture {
     let unknown = Capture {
         held: None,
         sampling: Sampling::Unknown,
-        contour: false,
     };
     let Some(last) = woxi::split_into_statements(statement)
         .into_iter()
@@ -554,27 +738,22 @@ pub(crate) fn capture_statement(statement: &str) -> Capture {
         return unknown;
     };
     let sampling = Sampling::of(&expr);
-    let contour = mentions_contour(&expr);
     if !resample_safe(&expr) {
         return Capture {
             held: None,
             sampling,
-            contour,
         };
     }
+    let body = unwrap_assignment(&expr).clone();
     let mut sites = Vec::new();
     let mut path = Vec::new();
-    collect_plot_sites(&expr, &mut path, &mut sites);
-    let held = if sites.is_empty() && densify_head(&expr).is_none() {
+    collect_plot_sites(&body, &mut path, &mut sites);
+    let held = if sites.is_empty() && densify_head(&body).is_none() {
         None
     } else {
-        Some(Held { expr, sites })
+        Some(Held { expr: body, sites })
     };
-    Capture {
-        held,
-        sampling,
-        contour,
-    }
+    Capture { held, sampling }
 }
 
 fn range_expr(x: (f64, f64), y: (f64, f64)) -> Expr {

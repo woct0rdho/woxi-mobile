@@ -1,5 +1,5 @@
-// The label metrics are vendored from Woxi (`woxi-0.4.0/src/functions/plot_padding.rs`): the
-// renderer lays a plot's labels out in Arial advances and its own ascent/line height, and the
+// The label metrics are vendored from Woxi (`src/functions/plot_padding.rs`).
+// The renderer lays a plot's labels out in Arial advances and its own ascent/line height, and the
 // headless tests install that table (`tests/plot-metrics-fallback.js`) as their measure. These are
 // the numbers Woxi's own padding tests assert, so a change to the table or to the metrics fails
 // here before it can drift silently.

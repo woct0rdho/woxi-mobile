@@ -8,7 +8,7 @@ use crate::output::{
     graphics_item_with_plot, graphics_item_with_plot3d, item, residual_text, sound_item, text_item,
     warning_item,
 };
-use crate::plot::{capture_statement, register_plot, repair_graphic, repair_svg_contour, Capture};
+use crate::plot::{capture_statement, register_plot, Capture};
 use crate::warnings::{dedupe_stdout, format_warning};
 
 /// The interpreter answers bare numbers, quoted strings and simple braced lists on a fast
@@ -46,31 +46,12 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                 items.push(warning_item(&format_warning(warning)));
             }
 
-            let contour = capture.contour();
-            let mut output = result.expr.take().or_else(woxi::get_last_output);
+            let output = result.expr.take().or_else(woxi::get_last_output);
             let sound = result.sound.take();
-            let repaired_svg = if contour {
-                if let Some(expr) = output.as_mut() {
-                    repair_graphic(expr);
-                }
-                output.as_ref().and_then(|expr| match expr {
-                    woxi::syntax::Expr::Graphics { svg, .. } if !svg.trim().is_empty() => {
-                        Some(svg.clone())
-                    }
-                    _ => None,
-                })
-            } else {
-                None
-            };
-            let mut graphics = result.graphics.take();
-            // A wrapped output has no direct `Graphics` at the top level. Its
-            // rendered string is the only picture available here.
-            if contour && repaired_svg.is_none() {
-                if let Some(svg) = graphics.as_mut() {
-                    *svg = repair_svg_contour(svg);
-                }
-            }
-            let graphics = graphics.as_deref().filter(|svg| !svg.trim().is_empty());
+            let graphics = result
+                .graphics
+                .as_deref()
+                .filter(|svg| !svg.trim().is_empty());
 
             // Interactive controls are emitted with the view they start on.
             if let Some((body, controls)) = parse_manipulate(stmt) {
@@ -116,14 +97,9 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                     items.push(text_item("text", &result.result, Some(&mathml)));
                     return items;
                 }
-                // A direct `Graphics` now carries the repaired SVG. For a wrapped
-                // output (`Legended`, `Show`, ...) the repaired `result.graphics` is
-                // the picture the item gets.
-                let svg = repaired_svg.as_deref().unwrap_or(svg);
                 // The payload and the samples of an interactive plot. The samples are the
                 // picture's own points: there is no pre-sample, so the first gesture starts from
-                // exactly the range the picture shows. A two-axis renderer reports those points
-                // mirrored in y, which `plot_layer` undoes.
+                // exactly the range the picture shows.
                 let (plot, layer) = match output
                     .as_ref()
                     .and_then(|expr| register_plot(expr, &capture))

@@ -86,7 +86,14 @@ export function perfLine(counters) {
         counters.failures +
         ":" +
         counters.lastError +
-        (counters.lastFailed ? "/" + counters.lastFailed : "")
+        (counters.lastFailed ? "/" + counters.lastFailed : "") +
+        (counters.lastFailedRange
+          ? " @x=[" +
+            counters.lastFailedRange.x.join(",") +
+            "],y=[" +
+            counters.lastFailedRange.y.join(",") +
+            "]"
+          : "")
       : "")
   );
 }
@@ -233,9 +240,16 @@ export function plotAction(name, argument, context) {
       break;
     }
     case "plotscene": {
-      // The scene the canvas is drawing, with coordinates rounded: what the ticks, their marks
-      // and their labels are, which is what a wrong side or a clamped axis shows up in.
-      const scenePlot = whichPlot(argument);
+      // The scene the canvas is drawing, with coordinates rounded. Pass `last` for the newest
+      // plot and/or `full` to include unlabeled minor ticks. Long payloads are chunked under
+      // Android logcat's ~4 KB line cap.
+      const tokens = String(argument || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const isLast = tokens.includes("last");
+      const includeMinors = tokens.includes("full");
+      const scenePlot = isLast ? WoxiPlot.last(root()) : firstPlot();
       const sceneController = WoxiPlot.controller(scenePlot);
       const drawn = sceneController ? sceneController.scene() : null;
       if (!drawn) {
@@ -245,38 +259,52 @@ export function plotAction(name, argument, context) {
       const round = function (value) {
         return Math.round(value * 100) / 100;
       };
+      let minorTicks = 0;
+      const ticks = [];
+      for (let i = 0; i < drawn.ticks.length; i += 1) {
+        const tick = drawn.ticks[i];
+        if (!tick.l) {
+          minorTicks += 1;
+          if (!includeMinors) continue;
+        }
+        const out = {
+          o: tick.o,
+          v: round(tick.v),
+          k: tick.k,
+          at: round(tick.at),
+          s: tick.s || null,
+          b: round(tick.b),
+          e: round(tick.e),
+        };
+        if (tick.l) {
+          out.l = {
+            t: tick.l.t,
+            dx: round(tick.l.dx),
+            dy: round(tick.l.dy),
+            a: tick.l.a,
+            s: round(tick.l.s),
+          };
+          if (tick.l.u) out.l.u = tick.l.u;
+        }
+        ticks.push(out);
+      }
       const sceneDigest = {
         box: drawn.box.map(round),
         frame: drawn.frame.map(round),
         rails: drawn.rails || null,
         fs: drawn.fs || null,
+        bg: drawn.bg,
+        dark: !!drawn.dark,
+        at: drawn.at || null,
+        minorTicks: minorTicks,
         lines: drawn.lines.map(function (line) {
           return { o: line.o, v: round(line.v), k: line.k };
         }),
-        ticks: drawn.ticks.map(function (tick) {
-          const out = {
-            o: tick.o,
-            v: round(tick.v),
-            k: tick.k,
-            at: round(tick.at),
-            s: tick.s || null,
-            b: round(tick.b),
-            e: round(tick.e),
-          };
-          if (tick.l) {
-            out.l = {
-              t: tick.l.t,
-              dx: round(tick.l.dx),
-              dy: round(tick.l.dy),
-              a: tick.l.a,
-              s: round(tick.l.s),
-            };
-          }
-          return out;
-        }),
+        ticks: ticks,
         texts: drawn.texts.map(function (text) {
           return {
             t: text.t,
+            ml: !!text.ml,
             x: round(text.x),
             y: round(text.y),
             a: text.a,
@@ -284,7 +312,18 @@ export function plotAction(name, argument, context) {
           };
         }),
       };
-      log("plotscene: " + JSON.stringify(sceneDigest));
+      const payload = JSON.stringify(sceneDigest);
+      const CHUNK = 3200;
+      if (payload.length <= CHUNK) {
+        log("plotscene: " + payload);
+      } else {
+        const total = Math.ceil(payload.length / CHUNK);
+        for (let c = 0; c < total; c += 1) {
+          log(
+            "plotscene " + (c + 1) + "/" + total + ": " + payload.slice(c * CHUNK, (c + 1) * CHUNK)
+          );
+        }
+      }
       break;
     }
     case "plot3dstate": {
@@ -398,10 +437,8 @@ export function plotAction(name, argument, context) {
       break;
     }
     case "plotpinch": {
-      // Two synthetic pointers closing or opening over time, so the pinch path is exercised the
-      // way a real one arrives: moves interleaved with the answers they trigger. adb cannot
-      // inject two fingers at once. The optional angle (degrees), shift x and shift y let a test
-      // choose x/y/uniform and a moving midpoint: `plotpinch 2,45,120,0`.
+      // Two synthetic pointers paced at display-frame rate via `streamPointers`:
+      // `plotpinch factor[,angleDeg[,shiftX[,shiftY[,frames]]]]`.
       const pinchPlot = firstPlot();
       if (!pinchPlot) {
         log("plotpinch: no interactive plot");
@@ -414,65 +451,35 @@ export function plotAction(name, argument, context) {
       const pinchAngle = ((Number(pinchParts[1]) || 0) * Math.PI) / 180;
       const shiftX = Number(pinchParts[2]) || 0;
       const shiftY = Number(pinchParts[3]) || 0;
+      const frames = parseInt(pinchParts[4], 10) || 12;
       const pinchDx = Math.cos(pinchAngle);
       const pinchDy = Math.sin(pinchAngle);
-      fireOn(
+      streamPointers(
         pinchPlot,
-        1,
-        "pointerdown",
-        pinch.x - pinchDx * startGap,
-        pinch.y - pinchDy * startGap
+        frames,
+        (t) => {
+          const gap = startGap * (1 + (pinchFactor - 1) * t);
+          const cx = pinch.x + shiftX * t;
+          const cy = pinch.y + shiftY * t;
+          return [
+            [1, cx - pinchDx * gap, cy - pinchDy * gap],
+            [2, cx + pinchDx * gap, cy + pinchDy * gap],
+          ];
+        },
+        "plotpinch: factor=" +
+          pinchFactor +
+          " angle=" +
+          Math.round((pinchAngle * 180) / Math.PI) +
+          " shift=" +
+          shiftX +
+          "," +
+          shiftY +
+          " center=" +
+          Math.round(pinch.x) +
+          "," +
+          Math.round(pinch.y),
+        log
       );
-      fireOn(
-        pinchPlot,
-        2,
-        "pointerdown",
-        pinch.x + pinchDx * startGap,
-        pinch.y + pinchDy * startGap
-      );
-      const steps = 10;
-      let step = 0;
-      const tick = function () {
-        step += 1;
-        const gap = startGap * (1 + ((pinchFactor - 1) * step) / steps);
-        const centerX = pinch.x + (shiftX * step) / steps;
-        const centerY = pinch.y + (shiftY * step) / steps;
-        fireOn(pinchPlot, 1, "pointermove", centerX - pinchDx * gap, centerY - pinchDy * gap);
-        fireOn(pinchPlot, 2, "pointermove", centerX + pinchDx * gap, centerY + pinchDy * gap);
-        if (step < steps) {
-          window.setTimeout(tick, 16);
-          return;
-        }
-        fireOn(
-          pinchPlot,
-          1,
-          "pointerup",
-          pinch.x + shiftX - pinchDx * startGap * pinchFactor,
-          pinch.y + shiftY - pinchDy * startGap * pinchFactor
-        );
-        fireOn(
-          pinchPlot,
-          2,
-          "pointerup",
-          pinch.x + shiftX + pinchDx * startGap * pinchFactor,
-          pinch.y + shiftY + pinchDy * startGap * pinchFactor
-        );
-        log(
-          "plotpinch: factor=" +
-            pinchFactor +
-            " angle=" +
-            Math.round((pinchAngle * 180) / Math.PI) +
-            " shift=" +
-            shiftX +
-            "," +
-            shiftY +
-            " center=" +
-            Math.round(pinch.x) +
-            "," +
-            Math.round(pinch.y)
-        );
-      };
-      window.setTimeout(tick, 16);
       break;
     }
     case "plothold": {

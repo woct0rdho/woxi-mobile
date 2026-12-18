@@ -902,6 +902,8 @@ export {
   manipulateView,
   mountItems,
   mountManipulateView,
+  parseMathMLElement,
+  parseSvgElement,
   plotSummary,
   renderItems,
   stopAudio,

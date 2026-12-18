@@ -5,8 +5,7 @@
 //! result, so the plot cleanup must not recurse through only the three common
 //! containers it originally handled.
 //!
-//! One match describes the children. The macro only changes whether the
-//! visitor receives `&Expr` or `&mut Expr`.
+//! One match describes the children of `&Expr`.
 
 use woxi::syntax::Expr;
 
@@ -114,10 +113,5 @@ macro_rules! walk_children {
 /// are the picture a cleanup operates on, and the symbolic structure can hold
 /// the same nested graphics again.
 pub(crate) fn for_each_child(expr: &Expr, f: &mut impl FnMut(&Expr)) {
-    walk_children!(expr, f);
-}
-
-/// Mutable counterpart of [`for_each_child`].
-pub(crate) fn for_each_child_mut(expr: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
     walk_children!(expr, f);
 }

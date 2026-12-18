@@ -2,7 +2,7 @@
 
 This document describes the implemented 3D interaction path and the measurements behind it: the split between the engine and the client, what is reused from 2D and what is new, and the supported plot heads. The measurements are on the emulator (Android 16, API 36, x86_64, 1080x2400, WebView 133). Host numbers are with a release build of woxi 0.4.0 on this machine (the engine is on 0.5.0 now. The timings have not been re-measured). All times are one-shot unless said otherwise.
 
-## What is implemented
+## Design
 
 The first version has an engine `scene3d` extraction, a compact `plot3d` output item, a WebGL2 client renderer and camera plus data-view gestures. `Plot3D`, `ListPlot3D`, `ParametricPlot3D`, `ContourPlot3D`, `RegionPlot3D` and `SphericalPlot3D` register as scenes when their structure is a `Graphics3D` of a `GraphicsComplex` with polygons. The extractor accepts both indexed polygons and literal coordinate polygons. A line-only picture (for example a `ListLinePlot3D` or a parametric curve) stays static. A picture with a primitive the extractor cannot express (a `Sphere`, `Cuboid` or `Tube`, a texture, raster data, a chart, `ListLinePlot3D` with no structure) keeps the existing SVG and stays still.
 
@@ -10,7 +10,7 @@ The first device measurement of this path was `Plot3D[Sin[x] Cos[y], {x, -3, 3},
 
 The renderer keeps one WebGL2 context per plot and does not impose a context cap. WebGL2 is required. A device or context that cannot provide it is not a supported 3D renderer, and the card is hidden rather than drawing a second software path.
 
-## Tests now and the option gap
+## Tests and option gap
 
 The 3D path now has a statement-level option matrix, a scene fingerprint fixture, a geometry-invariant test and the evaluation-path test. The engine tests assert that a supported head produces a scene and that an option the scene does not model leaves the picture as an SVG. They also cover the per-head `PlotRange` matrix, `Boxed`/`Axes` policy, Spherical's `Graphics3D` padding and data-shaped box, explicit Spherical/Parametric view boxes, the one-axis-empty `Plot3D` rule, the RegionPlot3D cube, ParametricPlot3D mesh and palette, the empty `MeshStyle`/`BoundaryStyle` forms, the f32-precision fallback, the explicit-default-color sentinel, the standalone quad diagonal, the corrected Woxi camera distance, the default Plot3D boundary, per-line colors and a Spherical z-only range.
 
@@ -36,7 +36,7 @@ The render tests cover the card, its ImageSize style, its theme, its scene index
 
 Woxi's own support is uneven. `Plot3D` reads `PlotStyle`, `ImageSize`, `Mesh*`, `RegionFunction`, `Filling`, `BoundaryStyle`, `PlotRange`, `Boxed`, `AxesLabel`, `ColorFunction` and `ColorFunctionScaling`. It writes a fixed `BoxRatios` and a default camera, and its sampler uses a fixed 50x50 grid regardless of `PlotPoints`. `ParametricPlot3D`, `ContourPlot3D`, `RegionPlot3D` and `SphericalPlot3D` have their own option loops. `Graphics3D` carries the complete camera, tick, box, lighting and background set, but the plot heads do not all forward or honor the same subset.
 
-## Plot range, box ratios and the card
+## Plot range, box ratios, and the card
 
 Three different things are often confused:
 - `PlotRange` fixes the data interval on each axis (or only z, or all three). It changes the data-to-box normalization and the tick values.
@@ -102,7 +102,7 @@ A 3D box can be the analogue of the 2D frame: the box is a fixed normalized cube
 
 With data spans `sx, sy, sz`, the screen length of one data unit is proportional to `rx/sx : ry/sy : rz/sz`. Panning or zooming a single axis changes that ratio. A uniform zoom preserves it. Tick values come from the current data view and can be generated locally at display rate. The box itself does not move.
 
-### One-finger rotation
+## One-finger rotation
 
 The default should be a turntable/orbit about the box center: yaw and elevation change, the center stays fixed on screen, and the initial card is not re-fitted. This is what Blender's default MMB orbit, Maya's Alt+MMB tumble, Fusion 360, Sketchfab and Three.js `OrbitControls` effectively do. The touched point does not stay under the finger, but the motion is predictable, the camera keeps its up direction, and the box center remains fixed.
 
@@ -110,7 +110,7 @@ Exact tracking of the picked surface point is possible but not a turntable. Rayc
 
 A trackball with a fixed virtual sphere is the natural middle ground: map the pointer to the sphere, apply the quaternion, and accept that only points on that sphere track exactly. The box center stays fixed and the camera can roll. It is a reasonable optional mode, not the default orbit.
 
-### Two-finger pan and uniform zoom
+## Two-finger pan and uniform zoom
 
 A plane parallel to the viewport gives an exact, standard solution for translation plus uniform scale. A screen point maps to one point on that plane by intersecting the camera ray with it. A two-finger translation plus scale is a 2D similarity on the plane: translation is the midpoint movement, scale is the finger-distance ratio, and finger twist is ignored. If the data view is translated/scaled about a pivot on that plane, every point on the plane follows the fingers exactly. Points at other depths show the normal perspective parallax. No single plane can make two fingers at different depths exact.
 
@@ -118,7 +118,7 @@ The default plane should be the box-center plane. It needs no hit-testing, is ro
 
 With data spans `sx, sy, sz` and `BoxRatios {rx, ry, rz}`, a data unit is displayed in the ratio `rx/sx : ry/sy : rz/sz`. Uniform zoom scales all three spans by the same factor and keeps that ratio. Single-axis zoom changes it. Panning translates the intervals without changing their spans. Ticks are generated locally from the new spans at display rate, so the box does not move and no engine request is needed for a tick update.
 
-### Fixed card, the rotation envelope, and label room
+## Fixed card, the rotation envelope, and label room
 
 Keep the outer card's size and aspect, and keep the box's size inside it, for the whole session. Woxi's automatic height follows the projected box and is re-fitted for every view, so a rotated view changes the picture's shape. That would move the notebook on every frame. Fix the card from `ImageSize`, and fit the box into it once.
 
@@ -155,7 +155,7 @@ Woxi evaluation
 
 During a gesture the controller updates the camera and/or the data-view uniforms, and refreshes the local tick geometry. There is no engine request while the view stays inside the gesture bounds. This version does not grow coverage yet. A later version can ask the engine for a larger sampled domain or a higher-resolution mesh on the idle path. Rotation stays camera-only.
 
-### Engine extraction
+## Engine extraction
 
 A new `engine/src/scene3d` module takes the `Graphics` expression after evaluation. It accepts a `Graphics3D[GraphicsComplex[points, primitives], options]` where the primitives are polygons and lines. Supported plot heads are the ones that emit that form:
 
@@ -182,7 +182,7 @@ The payload is:
 
 Vertices and line endpoints are in data units. The client maps them into the fixed box with `uViewLow`/`uViewSpan`/`uBox`. `ranges` is the current view and `coverage` is the larger sampled extent. The camera is Woxi's default (azimuth -1.07, elevation 0.63, perspective distance 2*|{1.3,-2.4,2}| times the longest box side), with `perspective:false` for `ViewProjection -> "Orthographic"` or an infinite `ViewPoint`. `card.width`/`card.height` come from `ImageSize`. A null width fills the card and a null height uses the fixed aspect. `theme` carries the engine's current light/dark plot palette. `lineColors` carries the complete per-endpoint style. A regular grid can later send a smaller grid form. This version uses indexed vertices for every source.
 
-### Client renderer
+## Client renderer
 
 `plot3d.js` owns the WebGL2 and overlay canvases, the camera, input and lifecycle. `plot3d-geometry.js` decodes the mesh and builds per-source-vertex normals and transparent index order. `plot3d-axes.js` chooses the view-dependent axis edges and paints the ticks and labels. The controller keeps the camera and the data view, and uploads surface geometry only on setup or after a context restore. The shader maps a data-space vertex into the box from the current view and then uses the same projection as Woxi's `project`: orthographic `dot(p, right)` / `dot(p, up)`, multiplied by `dist / (dist - dot(p, toward))` for perspective. `dist` and the camera basis are uniforms.
 
@@ -196,7 +196,7 @@ Labels are thinned so that no two overlap, on one axis or across the shared corn
 
 WebGL2 is required. A missing context hides the card. A lost context hides it until the browser restores it. The controller then rebuilds its GPU state from the retained scene and redraws. There is no software fallback and no partial placeholder.
 
-### Interaction
+## Interaction
 
 - one-finger drag: turntable orbit (azimuth/elevation, elevation clamped away from the poles). The box center stays fixed,
 - two-finger pinch/drag: a screen-space translation plus uniform scale on the viewport-parallel plane through the box center, applied as a uniform range zoom/pan. Points on that plane follow the fingers exactly, while other depths show the usual projective parallax under a perspective camera,
@@ -206,11 +206,11 @@ WebGL2 is required. A missing context hides the card. A lost context hides it un
 
 `touch-action: none` on the plot root, pointer capture, and the same scroll arbitration as 2D. There is no request in flight. The controller redraws on the next display frame. A low-resolution mesh is not refined during a gesture. A later version can request a higher-resolution mesh after the gesture goes idle.
 
-### Harness
+## Harness
 
 New actions: `plot3dstate last`, `plot3dperf [reset]`, `plot3dspin frames,dy`, `plot3dpinch factor`. The perf counters are frames, paint time and geometry count. The existing `plotstate`/`plotperf` stay 2D-only.
 
-## Consistent with 2D, and 3D-specific
+## Consistence with 2D
 
 Consistent:
 - the engine owns Woxi evaluation, option coverage, sampling and geometry. The client owns layout, painting, tick generation and gestures.

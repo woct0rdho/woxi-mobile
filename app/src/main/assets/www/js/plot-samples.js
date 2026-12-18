@@ -82,7 +82,15 @@ function build(data) {
       width: raw.w,
       opacity: typeof raw.o === "number" ? raw.o : 1,
       dashes: raw.da && raw.da.length ? raw.da : null,
-      fill: raw.f ? { kind: raw.f.k, value: raw.f.v, color: raw.f.c, opacity: raw.f.o } : null,
+      fill: raw.f
+        ? {
+            kind: raw.f.k,
+            value: raw.f.v,
+            to: raw.f.to,
+            color: raw.f.c,
+            opacity: raw.f.o,
+          }
+        : null,
       scatter: !!raw.sc,
       marker: raw.m || null,
       markerOpen: !!raw.mo,

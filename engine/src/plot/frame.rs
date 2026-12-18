@@ -1,7 +1,11 @@
 //! One picture and one reply: where its range sits in the picture's own user units, and
 //! the samples the canvas draws, as the single payload the frontend receives.
 
-use crate::json::{json_array, json_number, json_object, json_range};
+use crate::json::{json_array, json_number, json_object, json_range, json_str};
+use crate::svg::{format_hex, parse_data_plot_frame};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use std::collections::BTreeMap;
 use woxi::syntax::{Expr, SeriesFilling};
 
 /// The plot data behind a rendered graphic, when there is any.
@@ -16,36 +20,8 @@ pub(crate) fn plot_source(expr: &Expr) -> Option<&woxi::syntax::PlotSource> {
     }
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 /// The client quantizes and inverts the same grid, so the divisor is part of the protocol.
 const U16_MAX: f64 = 65535.0;
-
-fn push_base64(out: &mut String, bytes: &[u8]) {
-    out.reserve(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(BASE64[(triple >> 18) as usize & 63] as char);
-        out.push(BASE64[(triple >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            BASE64[(triple >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            BASE64[triple as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-}
-
-fn hex(color: (u8, u8, u8)) -> String {
-    format!("#{:02X}{:02X}{:02X}", color.0, color.1, color.2)
-}
 
 /// A 16-bit position on a shared grid over the drawing range. The frontend inverts
 /// it to a data value, so a point costs four bytes instead of a JSON number.
@@ -105,63 +81,166 @@ fn marker_radius(marker: Option<&woxi::syntax::PlotMarker>, scatter: bool) -> f6
 }
 
 /// Can the canvas layer reproduce these series at all? What a series is, not the values it
-/// holds: point labels, mesh marks, inset-graphic markers, a fill toward another series. A
-/// point's value is not part of it - on a logarithmic axis a non-positive point is a refusal
-/// at this range, and a re-sample over another range lifts it, so it must not stop the
-/// re-samples that would (whether one can help is the captured iterator sites', reported as
-/// `s` by `picture_payload`).
+/// holds: point labels, mesh-full marks, extra fills, arrowheads, per-series y ranges, and
+/// inset-graphic markers. A point's value is not part of it - on a logarithmic axis non-positive
+/// points split the curve into contiguous finite runs just like `NaN` gaps.
 fn layer_shaped(source: &woxi::syntax::PlotSource) -> bool {
-    source.series.iter().all(|series| {
+    source.series.iter().enumerate().all(|(index, series)| {
         series.labels.iter().all(|label| label.is_none())
             && series.mesh_full_points.is_empty()
+            && series.extra_fills.is_empty()
+            && series.color_function.is_none()
+            && series.arrowheads.is_none()
+            && series.own_y_range.is_none()
             && series.marker.as_ref().is_none_or(|marker| {
                 marker.automatic && marker.graphics.is_none() && marker_shape(marker).is_some()
             })
             && match series.filling {
-                SeriesFilling::Series(_) => false,
+                SeriesFilling::Series(target) => {
+                    target != index
+                        && !series.is_scatter
+                        && source
+                            .series
+                            .get(target)
+                            .is_some_and(|other| !other.is_scatter)
+                }
                 SeriesFilling::Axis => !source.log_y,
                 // A positive value has a drawing-space position on a log axis. A non-positive
                 // one has none, and `filling_json` refuses it too.
-                SeriesFilling::Value(value) => !source.log_y || value > 0.0,
+                SeriesFilling::Value(value) => value.is_finite() && (!source.log_y || value > 0.0),
                 _ => true,
             }
     })
 }
 
+/// Mirrors Woxi 0.5.0's `is_pole_jump` (`functions/plot.rs:1511`): neighboring samples on
+/// opposite sides of `[lo, hi]`, each more than one full range height beyond its edge, indicate
+/// an asymptote rather than a steep continuous curve (e.g. `Tan[x]` when `Plot` records huge
+/// finite values on either side of `±π/2` instead of `NaN`).
+fn is_pole_jump(a: f64, b: f64, (lo, hi): (f64, f64)) -> bool {
+    let height = hi - lo;
+    height > 0.0 && ((a > hi + height && b < lo - height) || (a < lo - height && b > hi + height))
+}
+
+/// Mirrors Woxi 0.5.0's `automatic_exclusions_enabled` (`functions/plot.rs:1485`): true when
+/// `Exclusions` is absent, `Automatic`, or a list containing `Automatic`.
+fn automatic_exclusions_enabled(options: &[Expr]) -> bool {
+    let value = options.iter().find_map(|opt| match opt {
+        Expr::Rule {
+            pattern,
+            replacement,
+        }
+        | Expr::RuleDelayed {
+            pattern,
+            replacement,
+        } if matches!(pattern.as_ref(), Expr::Identifier(n) if n == "Exclusions") => {
+            Some(replacement.as_ref())
+        }
+        _ => None,
+    });
+    let is_auto = |e: &Expr| matches!(e, Expr::Identifier(s) if s == "Automatic");
+    match value {
+        None => true,
+        Some(Expr::List(items)) => items.iter().any(is_auto),
+        Some(v) => is_auto(v),
+    }
+}
+
+fn pole_range(source: &woxi::syntax::PlotSource) -> Option<(f64, f64)> {
+    if source.log_y || !automatic_exclusions_enabled(&source.options) {
+        return None;
+    }
+    let (lo, hi) = source.y_range;
+    (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+}
+
+/// Counts contiguous in-domain runs for one series (scatter series always form at most one run).
+fn series_run_count(
+    series: &woxi::syntax::PlotSeriesData,
+    draw: &Draw,
+    pole: Option<(f64, f64)>,
+) -> usize {
+    if series.is_scatter {
+        return usize::from(
+            series
+                .points
+                .iter()
+                .any(|&(x, y)| draw.point(x, y).is_some()),
+        );
+    }
+    let mut runs = 0;
+    let mut prev: Option<f64> = None;
+    for &(x, y) in &series.points {
+        if let Some((_, dy)) = draw.point(x, y) {
+            let split = prev.is_some_and(|py| pole.is_some_and(|r| is_pole_jump(py, dy, r)));
+            if prev.is_none() || split {
+                runs += 1;
+            }
+            prev = Some(dy);
+        } else {
+            prev = None;
+        }
+    }
+    runs
+}
+
 /// Can the canvas reproduce these series as they are drawn at this range? Everything it
-/// cannot draw asks for the SVG frames instead, because a missing detail is worse than a
-/// slower frame: the shape above, and on a logarithmic axis a point that has no position on
-/// the grid at all.
+/// cannot draw stays a still SVG: the shape above, at least one finite in-domain point, and
+/// single-run endpoints for any series-to-series fill.
 pub(crate) fn layer_drawable(source: &woxi::syntax::PlotSource) -> bool {
-    layer_shaped(source)
-        && (!source.log_x
-            || source
-                .series
-                .iter()
-                .all(|series| series.points.iter().all(|(x, _)| *x > 0.0)))
-        && (!source.log_y
-            || source
-                .series
-                .iter()
-                .all(|series| series.points.iter().all(|(_, y)| *y > 0.0)))
+    if !layer_shaped(source) {
+        return false;
+    }
+    let draw = Draw::new(source);
+    let pole = pole_range(source);
+    let mut any_point = false;
+    let mut run_counts = Vec::with_capacity(source.series.len());
+    for series in &source.series {
+        let count = series_run_count(series, &draw, pole);
+        if count > 0 {
+            any_point = true;
+        }
+        run_counts.push(count);
+    }
+    if !any_point {
+        any_point = source
+            .mesh_marks
+            .iter()
+            .any(|mark| draw.point(mark.pos.0, mark.pos.1).is_some());
+    }
+    if !any_point {
+        return false;
+    }
+    source
+        .series
+        .iter()
+        .enumerate()
+        .all(|(i, series)| match series.filling {
+            SeriesFilling::Series(target) => {
+                run_counts[i] == 1 && run_counts.get(target).copied() == Some(1)
+            }
+            _ => true,
+        })
 }
 
 fn filling_json(
     series: &woxi::syntax::PlotSeriesData,
     source: &woxi::syntax::PlotSource,
+    target_segment: Option<usize>,
 ) -> Option<String> {
     // The fill's reference level. `Axis` is zero. `Value` is the user's value in the drawing
-    // space. `Bottom`/`Top` are the render's y low/high. Woxi recomputes the last two from the
-    // range it draws (`reference_y(y_min, y_max)`), so the payload carries the kind and the
-    // client resolves it against the view it is drawing: a frozen value would leave the fill
-    // short of the frame edge after a pan. A log axis has no drawing-space value at or below
-    // zero, but a positive `Value` is drawable, and so are the range's own low/high.
-    let (kind, value) = match series.filling {
-        SeriesFilling::None | SeriesFilling::Series(_) => return None,
-        SeriesFilling::Axis => ("axis", None),
-        SeriesFilling::Bottom => ("bottom", None),
-        SeriesFilling::Top => ("top", None),
-        SeriesFilling::Value(value) => ("value", Some(value)),
+    // space. `Bottom`/`Top` are the render's y low/high. `Series` fills toward another series'
+    // emitted run index (`to`). Woxi recomputes `Bottom`/`Top` from the range it draws
+    // (`reference_y(y_min, y_max)`), so the payload carries the kind and the client resolves it
+    // against the view it is drawing: a frozen value would leave the fill short of the frame edge
+    // after a pan.
+    let (kind, value, to) = match series.filling {
+        SeriesFilling::None => return None,
+        SeriesFilling::Series(_) => ("series", None, Some(target_segment?)),
+        SeriesFilling::Axis => ("axis", None, None),
+        SeriesFilling::Bottom => ("bottom", None, None),
+        SeriesFilling::Top => ("top", None, None),
+        SeriesFilling::Value(value) => ("value", Some(value), None),
     };
     let value = match value {
         Some(value) if !value.is_finite() => return None,
@@ -173,16 +252,18 @@ fn filling_json(
         }
         other => other,
     };
-    let mut fields: Vec<(&str, Option<String>)> = vec![("k", Some(format!("\"{kind}\"")))];
+    let mut fields: Vec<(&str, Option<String>)> = vec![("k", Some(json_str(kind)))];
     if let Some(value) = value {
         fields.push(("v", Some(json_number(value))));
     }
+    if let Some(to) = to {
+        fields.push(("to", Some(to.to_string())));
+    }
     fields.push((
         "c",
-        Some(format!(
-            "\"{}\"",
-            hex(series.fill_color.unwrap_or(series.color))
-        )),
+        Some(json_str(&format_hex(
+            series.fill_color.unwrap_or(series.color),
+        ))),
     ));
     // Woxi's filled scatter stems default to 0.3 opacity, a filled curve's area to 0.2.
     let default_opacity = if series.is_scatter { 0.3 } else { 0.2 };
@@ -216,24 +297,61 @@ impl Draw {
     }
 }
 
-fn series_layer_json(
-    series: &woxi::syntax::PlotSeriesData,
-    grid: ((f64, f64), (f64, f64)),
-    draw: &Draw,
-    image: f64,
-    source: &woxi::syntax::PlotSource,
-) -> String {
-    let mut raw = Vec::with_capacity(series.points.len() * 4);
-    for &(x, y) in &series.points {
-        let Some((dx, dy)) = draw.point(x, y) else {
-            continue;
-        };
+fn encode_points(points: &[(f64, f64)], grid: ((f64, f64), (f64, f64))) -> String {
+    let mut raw = Vec::with_capacity(points.len() * 4);
+    for &(dx, dy) in points {
         raw.extend_from_slice(&quantize(dx, grid.0).to_le_bytes());
         raw.extend_from_slice(&quantize(dy, grid.1).to_le_bytes());
     }
+    BASE64.encode(&raw)
+}
 
-    let mut base64 = String::with_capacity(raw.len().div_ceil(3) * 4);
-    push_base64(&mut base64, &raw);
+fn series_runs(
+    series: &woxi::syntax::PlotSeriesData,
+    draw: &Draw,
+    pole: Option<(f64, f64)>,
+) -> Vec<Vec<(f64, f64)>> {
+    if series.is_scatter {
+        let pts: Vec<(f64, f64)> = series
+            .points
+            .iter()
+            .filter_map(|&(x, y)| draw.point(x, y))
+            .collect();
+        return if pts.is_empty() {
+            Vec::new()
+        } else {
+            vec![pts]
+        };
+    }
+    let mut runs = Vec::new();
+    let mut current: Vec<(f64, f64)> = Vec::new();
+    for &(x, y) in &series.points {
+        if let Some(pt) = draw.point(x, y) {
+            if let Some(&(_, py)) = current.last() {
+                if pole.is_some_and(|r| is_pole_jump(py, pt.1, r)) {
+                    runs.push(std::mem::take(&mut current));
+                }
+            }
+            current.push(pt);
+        } else if !current.is_empty() {
+            runs.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        runs.push(current);
+    }
+    runs
+}
+
+fn run_layer_json(
+    series: &woxi::syntax::PlotSeriesData,
+    points: &[(f64, f64)],
+    grid: ((f64, f64), (f64, f64)),
+    image: f64,
+    source: &woxi::syntax::PlotSource,
+    target_segment: Option<usize>,
+) -> String {
+    let encoded = encode_points(points, grid);
     let opacity = series.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
     let dashing = series.dashing.as_ref().map(|dashing| {
         json_array(dashing.iter().map(|length| {
@@ -251,16 +369,16 @@ fn series_layer_json(
     let shape = marker.and_then(marker_shape);
     let radius = marker_radius(marker, series.is_scatter);
     json_object(&[
-        ("c", Some(format!("\"{}\"", hex(series.color)))),
+        ("c", Some(json_str(&format_hex(series.color)))),
         (
             "w",
             Some(json_number(series.thickness.unwrap_or(2.0) / image)),
         ),
         ("o", (opacity < 1.0).then(|| json_number(opacity))),
         ("da", dashing),
-        ("f", filling_json(series, source)),
+        ("f", filling_json(series, source, target_segment)),
         ("sc", series.is_scatter.then(|| "true".to_string())),
-        ("m", shape.map(|(kind, _, _)| format!("\"{kind}\""))),
+        ("m", shape.map(|(kind, _, _)| json_str(kind))),
         (
             "mo",
             shape
@@ -268,8 +386,17 @@ fn series_layer_json(
                 .then(|| "true".to_string()),
         ),
         ("mr", (radius > 0.0).then(|| json_number(radius))),
-        ("p", Some(format!("\"{base64}\""))),
+        ("p", Some(json_str(&encoded))),
     ])
+}
+
+fn mesh_radius(size: Option<f64>) -> f64 {
+    match size {
+        Some(value) if value.is_finite() && value > 0.0 => value / 2.0,
+        Some(value) if value.is_finite() && value < 0.0 => (-value / 2.0) / MARKER_REFERENCE_WIDTH,
+        // Woxi's `MeshMark` default is a 3 pt diameter on the 360-unit reference canvas.
+        _ => 1.5 / MARKER_REFERENCE_WIDTH,
+    }
 }
 
 /// The refusal for a plot whose samples the canvas cannot draw, with the axes this plot draws its
@@ -301,6 +428,15 @@ fn point_extent(source: &woxi::syntax::PlotSource, draw: &Draw) -> Option<[f64; 
             extent[3] = extent[3].max(dy);
         }
     }
+    for mark in &source.mesh_marks {
+        let Some((dx, dy)) = draw.point(mark.pos.0, mark.pos.1) else {
+            continue;
+        };
+        extent[0] = extent[0].min(dx);
+        extent[1] = extent[1].min(dy);
+        extent[2] = extent[2].max(dx);
+        extent[3] = extent[3].max(dy);
+    }
     (!extent.iter().any(|value| !value.is_finite())).then_some(extent)
 }
 
@@ -331,11 +467,70 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
     let grid = |lo: f64, hi: f64| if hi > lo { (lo, hi) } else { (lo, lo + 1.0) };
     let grid = (grid(extent[0], extent[2]), grid(extent[1], extent[3]));
     let image = f64::from(source.image_size.0.max(1));
-    let series: Vec<String> = source
+    let pole = pole_range(source);
+    let all_runs: Vec<Vec<Vec<(f64, f64)>>> = source
         .series
         .iter()
-        .map(|entry| series_layer_json(entry, grid, &draw, image, source))
+        .map(|entry| series_runs(entry, &draw, pole))
         .collect();
+    // Map each original series index to its emitted segment index when it is a single run,
+    // so `SeriesFilling::Series(j)` points at the exact entry in `s` even if earlier series split
+    // across `NaN` or non-positive log gaps.
+    let mut single_run_idx: Vec<Option<usize>> = Vec::with_capacity(all_runs.len());
+    let mut cursor = 0usize;
+    for runs in &all_runs {
+        if runs.len() == 1 {
+            single_run_idx.push(Some(cursor));
+        } else {
+            single_run_idx.push(None);
+        }
+        cursor += runs.len();
+    }
+    let mut series: Vec<String> = Vec::with_capacity(cursor);
+    for (entry, runs) in source.series.iter().zip(&all_runs) {
+        let target_segment = match entry.filling {
+            SeriesFilling::Series(target) => single_run_idx.get(target).copied().flatten(),
+            _ => None,
+        };
+        for run in runs {
+            series.push(run_layer_json(
+                entry,
+                run,
+                grid,
+                image,
+                source,
+                target_segment,
+            ));
+        }
+    }
+    if !source.mesh_marks.is_empty() {
+        type MeshKey = ((u8, u8, u8), u64, u64);
+        let mut groups: BTreeMap<MeshKey, Vec<(f64, f64)>> = BTreeMap::new();
+        for mark in &source.mesh_marks {
+            let Some(pt) = draw.point(mark.pos.0, mark.pos.1) else {
+                continue;
+            };
+            let radius = mesh_radius(mark.size).to_bits();
+            let opacity = mark.opacity.clamp(0.0, 1.0).to_bits();
+            groups
+                .entry((mark.color, radius, opacity))
+                .or_default()
+                .push(pt);
+        }
+        for ((color, radius_bits, opacity_bits), points) in groups {
+            let radius = f64::from_bits(radius_bits);
+            let opacity = f64::from_bits(opacity_bits);
+            let encoded = encode_points(&points, grid);
+            series.push(json_object(&[
+                ("c", Some(json_str(&format_hex(color)))),
+                ("w", Some(json_number(0.0))),
+                ("o", (opacity < 1.0).then(|| json_number(opacity))),
+                ("sc", Some("true".to_string())),
+                ("mr", Some(json_number(radius))),
+                ("p", Some(json_str(&encoded))),
+            ]));
+        }
+    }
     json_object(&[
         ("x", Some(json_range(grid.0))),
         ("y", Some(json_range(grid.1))),
@@ -346,100 +541,30 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
     ])
 }
 
-/// The picture's own data-to-user mapping, `user = a * data + b` per axis, measured from
-/// the curves' extents. Woxi's field layout puts the frame outside the data (each side
-/// lies `PlotRangePadding` of the span beyond it), so the frame rectangle is not the data
-/// area and a client mapping the data range onto it draws everything a few percent too
-/// large. The curves are the data area: the payload carries their points in data
-/// coordinates, the SVG carries the same curves in user units, and the two extents give
-/// the mapping. Extents rather than point pairs because the renderer thins a polyline
-/// (187 points for 189 samples on one contour), which would break a one-to-one fit.
+/// Where `view` sits in the picture's own user units, read directly from Woxi 0.5.0's root
+/// `data-plot-frame="x0 x1 y0 y1 px0 py0 pw ph"` attribute. In the order of the range (`u[1]`
+/// belongs to `y.min`), not sorted: SVG's y axis grows downward, so `y0` maps to `py0 + ph` and
+/// `y1` maps to `py0`.
 ///
-/// Only a two-axis picture is drawn at its own range. A one-axis picture is a `Show` crop
-/// of an older graphic: the renderer draws the axes at the requested range and clips the
-/// curve to them, so the frame is the data area there and the client needs no `u`.
-///
-/// The mapping is in plain data coordinates, which is what the client divides the range's
-/// span by. A log axis would need the payload's grid to convert back, and no two-axis plot
-/// Woxi draws has one (checked, not assumed).
-///
-/// The points are the ones `plot_layer` sends, so the rect and the samples cannot disagree.
-fn picture_mapping(source: &woxi::syntax::PlotSource, svg: &str) -> Option<[f64; 4]> {
-    if source.log_x || source.log_y {
-        return None;
-    }
-    // Data units: the extent of the points the payload carries, in the space `plot_layer`
-    // sends them in.
-    let data = point_extent(source, &Draw::new(source))?;
-    let user = polyline_extent(svg)?;
-    let span = |lo: f64, hi: f64| hi - lo;
-    if span(data[0], data[2]) <= 0.0 || span(data[1], data[3]) <= 0.0 {
-        return None;
-    }
-    if span(user[0], user[2]) <= 0.0 || span(user[1], user[3]) <= 0.0 {
-        return None;
-    }
-    let ax = span(user[0], user[2]) / span(data[0], data[2]);
-    let bx = user[0] - ax * data[0];
-    // The picture's y axis grows downward (it is an SVG), so the smallest data y is the
-    // largest user y. That is what gives the sign of the y mapping. The extents alone
-    // cannot.
-    let ay = span(user[1], user[3]) / -span(data[1], data[3]);
-    let by = user[3] - ay * data[1];
-    if !ax.is_finite() || !ay.is_finite() || ax.abs() < f64::EPSILON {
-        return None;
-    }
-    Some([ax, bx, ay, by])
-}
-
-/// The extent of the polylines a picture draws, in its own user units. A curve is a
-/// polyline: the frame, the axes and the ticks are lines and rectangles, so they cannot be
-/// mistaken for one. A polyline with a malformed pair refuses the whole picture: skipping it
-/// could leave a decorative polyline as the extent, which would draw every point a few percent
-/// off without saying so. A polyline with no `points` attribute draws nothing and is skipped.
-fn polyline_extent(svg: &str) -> Option<[f64; 4]> {
-    let mut user = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut seen = false;
-    for part in svg.split("<polyline").skip(1) {
-        let tag = part.split('>').next()?;
-        let Some(points) = tag
-            .split("points=\"")
-            .nth(1)
-            .and_then(|points| points.split('"').next())
-        else {
-            continue;
-        };
-        for pair in points.split_whitespace() {
-            let mut parts = pair.split(',');
-            let (Some(x), Some(y)) = (parts.next(), parts.next()) else {
-                return None;
-            };
-            let x = x.trim().parse::<f64>().ok()?;
-            let y = y.trim().parse::<f64>().ok()?;
-            user[0] = user[0].min(x);
-            user[1] = user[1].min(y);
-            user[2] = user[2].max(x);
-            user[3] = user[3].max(y);
-            seen = true;
-        }
-    }
-    seen.then_some(user)
-}
-
-/// Where `view` sits in the picture's own user units, when the picture is the evaluation
-/// at that range. In the order of the range (`u[1]` belongs to `y.min`), not sorted: the y
-/// axis of an SVG grows downward, so a picture's smallest user y is its largest data y.
+/// Using `data-plot-frame` instead of fitting polyline bounding boxes avoids per-frame jitter
+/// from marching-squares quantization and works for degenerate contours like `x == 0` whose
+/// polyline has zero width.
 pub(super) fn picture_rect(
     source: &woxi::syntax::PlotSource,
     svg: &str,
     view: ((f64, f64), (f64, f64)),
 ) -> Option<[f64; 4]> {
-    let [ax, bx, ay, by] = picture_mapping(source, svg)?;
+    if source.log_x || source.log_y {
+        return None;
+    }
+    let [x0, x1, y0, y1, px0, py0, pw, ph] = parse_data_plot_frame(svg)?;
+    let ax = pw / (x1 - x0);
+    let bx = px0 - ax * x0;
+    let ay = -ph / (y1 - y0);
+    let by = (py0 + ph) - ay * y0;
+    if !ax.is_finite() || !ay.is_finite() || ax.abs() < f64::EPSILON {
+        return None;
+    }
     Some([
         ax * view.0 .0 + bx,
         ay * view.1 .0 + by,
@@ -450,7 +575,7 @@ pub(super) fn picture_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::{polyline_extent, U16_MAX};
+    use super::U16_MAX;
 
     /// The values the client mirrors. `tests/fixtures/protocol.json` is read here and by
     /// `tests/plot-props.test.js`, so the two languages cannot drift apart silently: a constant
@@ -512,13 +637,11 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_polyline_refuses_the_mapping() {
-        // A missing pair would leave a decorative polyline as the extent: every point then lands
-        // a few percent off, silently. A polyline with no points draws nothing and is skipped.
-        let svg = "<svg><polyline fill=\"none\"/><polyline points=\"10,20 30,40\"/></svg>";
-        let extent = polyline_extent(svg).expect("extent");
-        assert_eq!(extent, [10.0, 20.0, 30.0, 40.0]);
-        assert!(polyline_extent("<svg><polyline/></svg>").is_none());
-        assert!(polyline_extent("<svg><polyline points=\"bad,pair 50,60\"/></svg>").is_none());
+    fn picture_rect_reads_exact_data_plot_frame() {
+        let svg =
+            r#"<svg viewBox="0 0 3600 3600" data-plot-frame="-3 3 -3 3 200 100 3200 3000"></svg>"#;
+        let frame = crate::svg::parse_data_plot_frame(svg).expect("frame");
+        assert_eq!(frame, [-3.0, 3.0, -3.0, 3.0, 200.0, 100.0, 3200.0, 3000.0]);
+        assert!(crate::svg::parse_data_plot_frame("<svg></svg>").is_none());
     }
 }

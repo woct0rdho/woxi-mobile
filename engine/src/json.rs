@@ -13,6 +13,11 @@ pub(crate) fn json_escape(text: &str) -> String {
     quoted[1..quoted.len() - 1].to_string()
 }
 
+/// A quoted, escaped JSON string literal.
+pub(crate) fn json_str(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
 pub(crate) fn json_number(value: f64) -> String {
     if value.is_finite() {
         format!("{value}")
@@ -123,25 +128,29 @@ pub(crate) fn json_field_text(json: &str, key: &str) -> Option<String> {
     field_text(&parse_request(json), key)
 }
 
-/// A boolean field that may be absent, so a request can default it (a missing picture means
-/// "send the markup", which is what a gesture frame leaves out by omitting the flag).
-pub(crate) fn json_field_bool_opt(json: &str, key: &str) -> Option<bool> {
-    field_bool_opt(&parse_request(json), key)
-}
-
 pub(crate) fn json_field_number(json: &str, key: &str) -> Option<f64> {
     field_number(&parse_request(json), key)
 }
 
-pub(crate) fn json_handle(json: &str) -> Option<u64> {
-    json_field_number(json, "handle").map(|value| value as u64)
+pub(crate) fn field_handle(request: &Value) -> Option<u64> {
+    field_number(request, "handle")
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value as u64)
 }
 
-/// The range a request asks for, as `((x0, x1), (y0, y1))`.
-pub(crate) fn json_view(json: &str) -> Option<((f64, f64), (f64, f64))> {
-    let request = parse_request(json);
-    let x = field_numbers(&request, "x")?;
-    let y = field_numbers(&request, "y")?;
+/// A two-element finite numeric pair under `key`, e.g. `pd: [lo, hi]`.
+pub(crate) fn field_pair(request: &Value, key: &str) -> Option<[f64; 2]> {
+    let items = field_numbers(request, key)?;
+    if items.len() != 2 || !items[0].is_finite() || !items[1].is_finite() {
+        return None;
+    }
+    Some([items[0], items[1]])
+}
+
+/// The range a decoded request asks for, as `((x0, x1), (y0, y1))`.
+pub(crate) fn field_view(request: &Value) -> Option<((f64, f64), (f64, f64))> {
+    let x = field_numbers(request, "x")?;
+    let y = field_numbers(request, "y")?;
     if x.len() != 2 || y.len() != 2 {
         return None;
     }

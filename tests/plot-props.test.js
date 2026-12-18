@@ -510,33 +510,33 @@ test("a later scene is drawn in the first scene's layout", () => {
     }
     const sx = layout.frame[2] / later.frame[2];
     const sy = layout.frame[3] / later.frame[3];
-    // The picture box is mapped like the frame. Its width is the reference for the samples'
-    // stroke/dash/marker fractions, so a picture laid out with different margins keeps them.
-    assert.ok(Math.abs(drawn.box[2] - later.box[2] * sx) < 1e-9, `picture box width ${i}`);
-    assert.ok(Math.abs(drawn.box[3] - later.box[3] * sy) < 1e-9, `picture box height ${i}`);
+    const ink = layout.refWidth / later.box[2];
+    // The picture box width stays pinned to `layout.refWidth` so stroke/dash/marker fractions and
+    // font sizes do not jump when Woxi narrows `frame[2]` inside a fixed viewBox for wider labels.
+    assert.ok(Math.abs(drawn.box[2] - layout.refWidth) < 1e-9, `picture box width ${i}`);
+    assert.ok(Math.abs(drawn.box[3] - later.box[3] * ink) < 1e-9, `picture box height ${i}`);
     const at = (x, y) => [
       layout.frame[0] + (x - later.frame[0]) * sx,
       layout.frame[1] + (y - later.frame[1]) * sy,
     ];
     assert.deepEqual(drawn.rect.slice(0, 2), at(later.rect[0], later.rect[1]), `rect ${i}`);
     assert.deepEqual(drawn.rect.slice(2), at(later.rect[2], later.rect[3]), `rect ${i}`);
-    // The tick's value is unchanged. Its mark and label move with the frame, and its kind (it
-    // follows its axis) is carried through.
     assert.equal(drawn.ticks[0].v, later.ticks[0].v, `tick value ${i}`);
     assert.equal(drawn.ticks[0].k, "a", `tick kind ${i}`);
     assert.equal(drawn.lines[0].k, "a", `line kind ${i}`);
-    assert.ok(Math.abs(drawn.lines[0].d[0] - 10 * Math.min(sx, sy)) < 1e-9, `dash on ${i}`);
-    assert.ok(Math.abs(drawn.lines[0].d[1] - 5 * Math.min(sx, sy)) < 1e-9, `dash off ${i}`);
-    assert.deepEqual(
-      [drawn.ticks[0].b, drawn.ticks[0].e],
-      [at(0, later.ticks[0].b)[1], at(0, later.ticks[0].e)[1]],
-      `tick mark ${i}`
+    assert.ok(Math.abs(drawn.lines[0].d[0] - 10 * ink) < 1e-9, `dash on ${i}`);
+    assert.ok(Math.abs(drawn.lines[0].d[1] - 5 * ink) < 1e-9, `dash off ${i}`);
+    const baseY = at(0, later.ticks[0].b)[1];
+    assert.ok(Math.abs(drawn.ticks[0].b - baseY) < 1e-9, `tick base ${i}`);
+    assert.ok(
+      Math.abs(drawn.ticks[0].e - (baseY + (later.ticks[0].e - later.ticks[0].b) * ink)) < 1e-9,
+      `tick tip ${i}`
     );
     assert.equal(drawn.ticks[0].c, later.ticks[0].c, `tick color ${i}`);
-    assert.ok(Math.abs(drawn.ticks[0].w - 2 * Math.min(sx, sy)) < 1e-9, `tick width ${i}`);
+    assert.ok(Math.abs(drawn.ticks[0].w - 2 * ink) < 1e-9, `tick width ${i}`);
     assert.equal(drawn.ticks[0].l.t, "1.5", `label ${i}`);
-    assert.ok(Math.abs(drawn.ticks[0].l.dx - 2 * sx) < 1e-9, `label dx ${i}`);
-    assert.ok(Math.abs(drawn.ticks[0].l.dy - 30 * sy) < 1e-9, `label dy ${i}`);
+    assert.ok(Math.abs(drawn.ticks[0].l.dx - 2 * ink) < 1e-9, `label dx ${i}`);
+    assert.ok(Math.abs(drawn.ticks[0].l.dy - 30 * ink) < 1e-9, `label dy ${i}`);
     // A rotated label keeps its angle and turns about the mapped anchor.
     assert.equal(drawn.texts[0].r.a, -90, `rotation ${i}`);
     assert.deepEqual(
@@ -652,6 +652,8 @@ function paintedLabels(scene, view) {
     const drawn = normalize(scene, layout);
     const box = { x: layout.box[0], y: layout.box[1], width: layout.box[2], height: layout.box[3] };
     const texts = [];
+    const strokes = [];
+    let cur = null;
     const context = {
       font: "",
       fillStyle: "",
@@ -666,12 +668,24 @@ function paintedLabels(scene, view) {
       clearRect() {},
       save() {},
       restore() {},
-      beginPath() {},
+      beginPath() {
+        cur = null;
+      },
       rect() {},
       clip() {},
-      moveTo() {},
-      lineTo() {},
-      stroke() {},
+      moveTo(x, y) {
+        cur = { x1: x, y1: y, x2: x, y2: y };
+      },
+      lineTo(x, y) {
+        if (cur) {
+          cur.x2 = x;
+          cur.y2 = y;
+        }
+      },
+      stroke() {
+        if (cur) strokes.push(cur);
+        cur = null;
+      },
       fill() {},
       setLineDash() {},
       strokeRect() {},
@@ -698,7 +712,7 @@ function paintedLabels(scene, view) {
       log: { x: false, y: false },
     };
     assert.equal(paint(handle, view), true);
-    return { texts, layout, drawn };
+    return { texts, strokes, layout, drawn };
   } finally {
     delete globalThis.window;
   }
@@ -845,6 +859,96 @@ test("an axis label at a clamped rail stays below its axis", () => {
     texts.some((text) => text.t === "0" && text.y === base + 120),
     "the label sits below its clamped axis"
   );
+});
+
+test("an edge-placed axis label inside an outer picture margin goes to a band, not a rail", () => {
+  const scene = {
+    box: [0, 0, 1260, 1200],
+    frame: [240, 10, 1000, 1000],
+    rect: [240, 1010, 1240, 10],
+    bg: "#FFFFFF",
+    fs: null,
+    lines: [
+      { o: "x", v: 0, k: "a", c: "#666666", w: 2 },
+      { o: "y", v: 0, k: "a", c: "#666666", w: 2 },
+    ],
+    ticks: [
+      {
+        o: "y",
+        v: 0.5,
+        at: 510,
+        b: 240,
+        e: 280,
+        k: "a",
+        c: "#666666",
+        w: 2,
+        l: { t: "0.5", dx: -30, dy: 35, a: "end", s: 100, c: "#666666" },
+      },
+      {
+        o: "x",
+        v: 0.5,
+        at: 740,
+        b: 1010,
+        e: 970,
+        k: "a",
+        c: "#666666",
+        w: 2,
+        l: { t: "1", dx: 0, dy: 120, a: "middle", s: 100, c: "#666666" },
+      },
+    ],
+    texts: [],
+  };
+  const { texts, layout } = paintedLabels(scene, { id: 1, x: [0, 1], y: [0, 1] });
+  assert.equal(layout.rails.left, 0, "left uses an outer band instead of a rail");
+  assert.equal(layout.rails.bottom, 0, "bottom uses an outer band instead of a rail");
+  assert.ok(layout.box[0] < -200, "left band holds the y label");
+  assert.ok(layout.box[1] + layout.box[3] > 1120, "bottom band holds the x label");
+  const yLabel = texts.find((text) => text.t === "0.5");
+  const xLabel = texts.find((text) => text.t === "1");
+  assert.ok(yLabel && yLabel.x < 0, "y label stays outside the frame on the left");
+  assert.ok(xLabel && xLabel.y > 1000, "x label stays outside the frame at the bottom");
+});
+
+test("an axis tick mark past a clamped perpendicular axis is not drawn", () => {
+  const scene = {
+    box: [0, 0, 1000, 1000],
+    frame: [0, 0, 1000, 1000],
+    rect: [0, 1000, 1000, 0],
+    bg: "#FFFFFF",
+    fs: null,
+    lines: [
+      { o: "x", v: 0, k: "a", c: "#666666", w: 2 },
+      { o: "y", v: 0, k: "a", c: "#666666", w: 2 },
+    ],
+    ticks: [
+      {
+        o: "y",
+        v: 0.5,
+        at: 250,
+        b: 500,
+        e: 540,
+        k: "a",
+        c: "#666666",
+        w: 2,
+        l: { t: "0.5", dx: -30, dy: 35, a: "end", s: 100, c: "#666666" },
+      },
+      // At view x = [1, 3], x = 1.05 lands at x = 25 (inside the clamped left rail),
+      // while x = 2.0 lands at x = 500 (past the clamped y axis).
+      { o: "x", v: 1.05, at: 500, b: 500, e: 460, k: "a", c: "#666666", w: 2, l: null },
+      { o: "x", v: 2.0, at: 500, b: 500, e: 460, k: "a", c: "#666666", w: 2, l: null },
+    ],
+    texts: [],
+  };
+  const { strokes, layout } = paintedLabels(scene, { id: 1, x: [1, 3], y: [-1, 1] });
+  assert.ok(layout.rails.left > 100);
+  const shortVertical = strokes.filter(
+    (s) => Math.abs(s.x1 - s.x2) < 1e-6 && Math.abs(s.y2 - s.y1) < 100
+  );
+  assert.ok(
+    shortVertical.every((s) => s.x1 >= layout.rails.left - 0.5),
+    `stray tick left of clamped axis ${layout.rails.left}: ${JSON.stringify(shortVertical)}`
+  );
+  assert.ok(shortVertical.some((s) => Math.abs(s.x1 - 500) < 1));
 });
 
 test("a scene that cannot be mapped is left alone", () => {

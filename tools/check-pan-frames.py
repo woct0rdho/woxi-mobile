@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 """Per-frame continuity of a plot gesture, from a screen recording.
 
-A gesture is only smooth if the curve moves by the same small step in every frame, and
-if every frame shows the whole curve: the parts that were outside the viewport have to
-enter the frame the moment the pan brings them in. This measures the blue ink inside the
-plot card on every frame, along the pan's axis (a column profile for a horizontal pan, a
-row profile for a vertical one), and cross-correlates consecutive profiles to get the
-step the curve actually took. A part that appears late shows up as a frame where the
-curve did not move followed by one where it jumped. A resized card shows up as the ink
-frame changing.
+Measures the blue ink inside the plot card on every frame along the pan's axis,
+cross-correlates consecutive profiles to compute the pixel step, and checks
+whether the card's background box moved or resized.
 
-Usage: python tools/check-pan-frames.py <video> [--axis x|y] [--from S] [--to S]
-       [--card x0,y0,x1,y1] [--montage PATH]
+Usage: python tools/check-pan-frames.py <video> [--axis x|y] [--from N] [--to N]
+       [--card x0,y0,x1,y1] [--background r,g,b] [--limit PX] [--tolerance N]
+       [--montage PATH]
 """
 
 import os
@@ -19,6 +15,7 @@ import shutil
 import subprocess
 import sys
 
+import numpy as np
 from PIL import Image
 
 FRAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "pan-frames")
@@ -41,77 +38,77 @@ def ffmpeg_path():
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def modal_color(pixels, card):
-    """The color the picture is mostly filled with, inside the card's search area."""
-    x0, y0, x1, y1 = card
-    counts = {}
-    for y in range(y0, y1, 3):
-        for x in range(x0, x1, 3):
-            color = pixels[x, y]
-            counts[color] = counts.get(color, 0) + 1
-    return max(counts, key=counts.get)
+def load_crop(path, card):
+    with Image.open(path) as img:
+        return img.convert("RGB").crop(card)
 
 
-def picture_box(pixels, card, background, tolerance=3):
-    """The box the picture's background fills: the card, as the canvas sizes it."""
-    x0, y0, x1, y1 = card
-
-    def matches(pixel):
-        return all(abs(pixel[i] - background[i]) <= tolerance for i in range(3))
-
-    rows = []
-    for y in range(y0, y1):
-        hits = 0
-        total = 0
-        for x in range(x0, x1, 2):
-            total += 1
-            hits += matches(pixels[x, y])
-        if hits >= total * 0.5:
-            rows.append(y)
-    cols = []
-    for x in range(x0, x1):
-        hits = 0
-        total = 0
-        for y in range(y0, y1, 2):
-            total += 1
-            hits += matches(pixels[x, y])
-        if hits >= total * 0.5:
-            cols.append(x)
-    if not rows or not cols:
-        return None
-    return (cols[0], rows[0], cols[-1], rows[-1])
+def modal_color(crop):
+    """The most common RGB triple inside `crop` (subsampled by 3 for speed)."""
+    arr = np.asarray(crop, dtype=np.uint8)[::3, ::3].reshape(-1, 3)
+    packed = (arr[:, 0].astype(np.int32) << 16) | (arr[:, 1].astype(np.int32) << 8) | arr[:, 2].astype(np.int32)
+    vals, counts = np.unique(packed, return_counts=True)
+    top = int(vals[int(np.argmax(counts))])
+    return ((top >> 16) & 255, (top >> 8) & 255, top & 255)
 
 
-def measure(path, card, background=None):
-    image = Image.open(path).convert("RGB")
-    pixels = image.load()
-    x0, y0, x1, y1 = card
-    columns = [0] * (x1 - x0)
-    rows = [0] * (y1 - y0)
-    box = [x1, y1, x0, y0]
-    total = 0
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            r, g, b = pixels[x, y]
-            # Woxi's curve blue. The frame, ticks and labels are gray.
-            if b > 140 and b - r > 70 and 90 < g < 220:
-                columns[x - x0] += 1
-                rows[y - y0] += 1
-                total += 1
-                box[0] = min(box[0], x)
-                box[1] = min(box[1], y)
-                box[2] = max(box[2], x)
-                box[3] = max(box[3], y)
+def border_color(crop):
+    """Modal RGB along the 2 px outer rim of `crop` (the surrounding page background)."""
+    w, h = crop.size
+    if w < 4 or h < 4:
+        return modal_color(crop)
+    arr = np.asarray(crop, dtype=np.uint8)
+    rim = np.concatenate(
+        [
+            arr[:2, :, :].reshape(-1, 3),
+            arr[-2:, :, :].reshape(-1, 3),
+            arr[:, :2, :].reshape(-1, 3),
+            arr[:, -2:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    packed = (rim[:, 0].astype(np.int32) << 16) | (rim[:, 1].astype(np.int32) << 8) | rim[:, 2].astype(np.int32)
+    vals, counts = np.unique(packed, return_counts=True)
+    top = int(vals[int(np.argmax(counts))])
+    return ((top >> 16) & 255, (top >> 8) & 255, top & 255)
+
+
+def measure(path, card, background, tolerance, detect_card=True):
+    crop = load_crop(path, card)
+    x0, y0, _, _ = card
+    arr = np.asarray(crop, dtype=np.int16)
+    r = arr[:, :, 0]
+    g = arr[:, :, 1]
+    b = arr[:, :, 2]
+    # Woxi's curve blue. The frame, ticks and labels are gray.
+    mask = (b > 140) & ((b - r) > 70) & (g > 90) & (g < 220)
+    total = int(mask.sum())
     if total < 60:
         return None
-    if background is None:
-        background = modal_color(pixels, card)
+    col_arr = mask.sum(axis=0)
+    row_arr = mask.sum(axis=1)
+    xs = np.flatnonzero(col_arr)
+    ys = np.flatnonzero(row_arr)
+    box = (x0 + int(xs[0]), y0 + int(ys[0]), x0 + int(xs[-1]), y0 + int(ys[-1]))
+    card_box = None
+    if detect_card:
+        bg = np.array(background, dtype=np.int16).reshape(1, 1, 3)
+        bg_mask = np.max(np.abs(arr - bg), axis=2) <= tolerance
+        r_hits = np.flatnonzero(bg_mask[:, ::2].mean(axis=1) >= 0.5)
+        c_hits = np.flatnonzero(bg_mask[::2, :].mean(axis=0) >= 0.5)
+        if r_hits.size and c_hits.size:
+            card_box = (
+                x0 + int(c_hits[0]),
+                y0 + int(r_hits[0]),
+                x0 + int(c_hits[-1]),
+                y0 + int(r_hits[-1]),
+            )
     return {
-        "columns": columns,
-        "rows": rows,
-        "box": tuple(box),
+        "columns": col_arr.astype(np.int32),
+        "rows": row_arr.astype(np.int32),
+        "box": box,
         "pixels": total,
-        "card": picture_box(pixels, card, background),
+        "card": card_box,
     }
 
 
@@ -121,10 +118,11 @@ def shift_of(profile, reference, limit):
     best_cost = None
     length = len(profile)
     for offset in range(-limit, limit + 1):
-        cost = 0
-        for index in range(max(0, -offset), min(length, length - offset)):
-            difference = profile[index] - reference[index + offset]
-            cost += difference if difference > 0 else -difference
+        start = -offset if offset < 0 else 0
+        end = length - offset if offset > 0 else length
+        if end <= start:
+            continue
+        cost = int(np.abs(profile[start:end] - reference[start + offset : end + offset]).sum())
         if best_cost is None or cost < best_cost:
             best_cost = cost
             best = offset
@@ -142,7 +140,8 @@ def main():
     montage = None
     card = CARD
     background = None
-    limit = 40
+    limit = 90
+    tolerance = None
     index = 1
     while index < len(arguments):
         if arguments[index] == "--axis":
@@ -164,10 +163,10 @@ def main():
             background = tuple(int(value) for value in arguments[index + 1].split(","))
             index += 2
         elif arguments[index] == "--limit":
-            # How far the curve may have moved between two frames, in pixels. A periodic curve
-            # (a sine) would otherwise match its own next period and report a jump of a whole
-            # period on one noisy frame.
             limit = int(arguments[index + 1])
+            index += 2
+        elif arguments[index] == "--tolerance":
+            tolerance = int(arguments[index + 1])
             index += 2
         else:
             raise SystemExit(f"unknown argument {arguments[index]}")
@@ -178,7 +177,17 @@ def main():
     else:
         os.makedirs(FRAMES)
     subprocess.run(
-        [ffmpeg, "-loglevel", "error", "-i", video, "-fps_mode", "passthrough", os.path.join(FRAMES, "f%05d.png")],
+        [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            video,
+            "-fps_mode",
+            "passthrough",
+            os.path.join(FRAMES, "f%05d.png"),
+        ],
         check=True,
     )
     names = sorted(os.listdir(FRAMES))
@@ -187,17 +196,22 @@ def main():
     names = names[first:last]
     print(f"{len(names)} frames from {video}")
     if background is None:
-        # One background for the whole video: the picture's fill, voted over its frames. Taking
-        # each frame's own mode misfires on the frames where the picture is not painted yet, and
-        # that would report the card as resized when it is only about to appear.
         votes = {}
         for name in names[::4]:
-            image = Image.open(os.path.join(FRAMES, name)).convert("RGB")
-            color = modal_color(image.load(), card)
+            color = modal_color(load_crop(os.path.join(FRAMES, name), card))
             votes[color] = votes.get(color, 0) + 1
         background = max(votes, key=votes.get)
-    print(f"background: {background}")
-    measured = [(name, measure(os.path.join(FRAMES, name), card, background)) for name in names]
+    sample_border = border_color(load_crop(os.path.join(FRAMES, names[0]), card)) if names else background
+    contrast = max(abs(background[i] - sample_border[i]) for i in range(3))
+    # Dark-mode H.264 encodes the card bg (~26) and page bg (~29) within 3-4 luma steps of each
+    # other, so macroblock noise causes false card-edge jitter with tolerance=3.
+    detect_card = tolerance is not None or contrast > 8
+    eff_tol = tolerance if tolerance is not None else min(3, max(1, contrast // 3))
+    print(
+        f"background: {background} border: {sample_border} contrast={contrast} "
+        + (f"tolerance={eff_tol}" if detect_card else "(card edge check skipped: low contrast)")
+    )
+    measured = [(name, measure(os.path.join(FRAMES, name), card, background, eff_tol, detect_card)) for name in names]
     known = [(name, result) for name, result in measured if result]
     if not known:
         raise SystemExit("no curve found in the card")
@@ -213,7 +227,6 @@ def main():
             previous = None
             continue
         profile = result["columns"] if axis == "x" else result["rows"]
-        limit = 90
         if previous is None:
             steps.append((name, None, result))
         else:
@@ -229,22 +242,21 @@ def main():
             continue
         box = result["box"]
         gaps = (box[0] - box0[0], box[1] - box0[1], box0[2] - box[2], box0[3] - box[3])
-        crossed = all(value <= 2 for value in gaps) and all(value >= -2 for value in gaps)
+        crossed = all(-2 <= value <= 2 for value in gaps)
         shown = "-" if step is None else f"{step:+d}"
-        card = result["card"]
-        if card is None:
+        cbox = result["card"]
+        if not detect_card:
+            card_note = "-"
+        elif cbox is None:
             card_note = "?"
-        elif card0 is None or card == card0:
+        elif card0 is None or all(abs(cbox[i] - card0[i]) <= 1 for i in range(4)):
             card_note = "ok"
         else:
-            # The card is the canvas: if its edges move, everything the canvas drew moves too.
-            card_changes.append((name, card))
-            card_note = ",".join(str(value) for value in card) + (
+            card_changes.append((name, cbox))
+            card_note = ",".join(str(value) for value in cbox) + (
                 " resized"
-                if (card[2] - card[0], card[3] - card[1]) != (card0[2] - card0[0], card0[3] - card0[1])
+                if (cbox[2] - cbox[0], cbox[3] - cbox[1]) != (card0[2] - card0[0], card0[3] - card0[1])
                 else " moved"
-                if card0
-                else ""
             )
         print(
             f"  {name:>10}  {shown:>6}  {box!s:>26}  {result['pixels']:>7}  {card_note}"
@@ -256,12 +268,9 @@ def main():
         print(f"card: {width}x{height} aspect {width / height:.4f}")
     print(f"card changes: {len(card_changes)} {card_changes[:6]}")
     if shifts:
-        moves = [abs(step) for step in shifts]
-        moves.sort()
+        moves = sorted(abs(step) for step in shifts)
         median = moves[len(moves) // 2]
         print(f"moves: {len(moves)} frames, median {median} px, smallest {moves[0]}, largest {moves[-1]}")
-        # A recording repeats frames when it runs slower than the app. Those are not
-        # stalls. Compare the pixels of consecutive frames to tell the two apart.
         identical = 0
         real = []
         previous_bytes = None
@@ -283,7 +292,7 @@ def main():
         print(f"jumping frames (>{max(3, median * 3):.3f} px): {len(jumps)} {jumps[:8]}")
     if montage:
         ranked = []
-        for name, step, result in steps:
+        for name, _, result in steps:
             if result is None:
                 continue
             box = result["box"]

@@ -2,16 +2,16 @@
 //! `plot_*` protocol the frontend drives them with. One `PlotView` per rendered plot, kept
 //! until its handle is released or the cap evicts the least recently used.
 
-use super::contour::{repair_graphic, repair_graphic_source};
 use super::frame::{layer_drawable, plot_layer, plot_source};
 use super::sample::{
-    aspect_rule, densify_head, densify_points, no_padding_rule, padded_range, plot_range_rule,
-    rewrite_sampling, with_plot_points, Capture, PlotCall, Sampling, SAMPLE_PAD,
+    aspect_rule, densify_head, densify_points, no_padding_rule, padded_range, padded_range_asym,
+    plot_range_rule, rewrite_sampling, with_plot_points, Capture, PlotCall, RewriteSpec, Sampling,
+    SAMPLE_PAD,
 };
 use super::scene::{scene, unmodeled_options};
 use crate::json::{
-    json_field_bool_opt, json_field_number, json_field_text, json_handle, json_object, json_range,
-    json_view, reply_error, reply_ok,
+    field_bool_opt, field_handle, field_number, field_pair, field_text, field_view, json_object,
+    json_range, parse_request, reply_error, reply_ok,
 };
 use crate::output::graphics_item_with_plot;
 use std::cell::{Cell, RefCell};
@@ -26,9 +26,6 @@ pub(crate) struct PlotView {
     /// The statement that produced the graphic, unevaluated, so it can be re-run to
     /// sample a different range. `None` when the plot has no iterator to rewrite.
     pub(super) call: Option<PlotCall>,
-    /// The statement mentions a contour picture, so its SVG and plot source go
-    /// through the contour junction cleanup before a view, sample or picture is read.
-    contour: bool,
     /// Monotonic use counter, so eviction at the cap drops the least recently
     /// touched plot rather than the oldest registered one.
     touched: u64,
@@ -139,6 +136,7 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
     let (svg, source) = match graphic {
         Expr::Graphics {
             svg,
+            is_3d: false,
             source: Some(source),
             ..
         } => (svg, source),
@@ -186,10 +184,9 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
         views.insert(
             id,
             PlotView {
-                graphic: without_svg(graphic.clone()),
+                graphic: without_svg(graphic),
                 samples,
                 call,
-                contour: capture.contour(),
                 // Ids and use order share a counter, so a fresh handle is the newest.
                 touched: id,
                 // The first view request brings it, measured from the picture on screen.
@@ -227,10 +224,30 @@ fn touch(id: u64) {
 }
 
 /// The graphic without its SVG: the renderer rebuilds the picture from the plot data, and
-/// the samples are all a re-render needs.
-fn without_svg(mut graphic: Expr) -> Expr {
+/// the samples are all a re-render needs. Avoids cloning the SVG buffer or keeping its capacity.
+fn without_svg(graphic: &Expr) -> Expr {
+    match graphic {
+        Expr::Graphics {
+            is_3d,
+            source,
+            head,
+            structure,
+            ..
+        } => Expr::Graphics {
+            svg: String::new(),
+            is_3d: *is_3d,
+            source: source.clone(),
+            head: head.clone(),
+            structure: structure.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Moves a rendered graphic into storage without retaining its SVG buffer's capacity.
+fn strip_svg(mut graphic: Expr) -> Expr {
     if let Expr::Graphics { svg, .. } = &mut graphic {
-        svg.clear();
+        *svg = String::new();
     }
     graphic
 }
@@ -338,18 +355,12 @@ pub(crate) fn render_view(
     measured_aspect: Option<f64>,
     want_picture: bool,
 ) -> Result<String, PlotFailure> {
-    let (two_axis, stored, stored_aspect, logs, contour) = with_view(id, |entry| {
+    let (two_axis, stored, stored_aspect, logs) = with_view(id, |entry| {
         let two_axis = entry.samples.two_axis();
         // A two-axis view re-evaluates the captured call. The stored graphic is not read, and for
         // a big contour its source points are large. Clone it only for a one-axis crop.
         let stored = (!two_axis).then(|| entry.graphic.clone());
-        (
-            two_axis,
-            stored,
-            entry.aspect,
-            log_axes(entry),
-            entry.contour,
-        )
+        (two_axis, stored, entry.aspect, log_axes(entry))
     })?;
     let view = drawable_view(view, logs);
     // A ratio of a plot's frame: anything else is a request to draw nothing.
@@ -362,19 +373,16 @@ pub(crate) fn render_view(
     // first and 2842 for the second - a shape that changes per frame puts the axes somewhere other
     // than the curve. Evaluating at the range keeps the shape its convention asks for (a contour
     // comes back 3444x3444 at any range).
-    let mut rendered = if two_axis {
-        evaluate_at(id, view, 0.0, logs)?
+    let rendered = if two_axis {
+        evaluate_at(id, view, [0.0, 0.0], [0.0, 0.0], logs, None)?
     } else {
         render_at(stored.as_ref().ok_or(PlotFailure::Failed)?, view, aspect)?
     };
-    if contour {
-        repair_graphic(&mut rendered);
-    }
     let svg = graphics_svg(&rendered).ok_or(PlotFailure::Failed)?;
     // What the client draws is the scene, so a failure to express it means this view cannot be
     // served - the plot keeps the last scene it has instead of half-updating the aspect too.
     let mut drawn = match plot_source(&rendered) {
-        Some(source) => scene(&svg, source, view, two_axis).ok_or(PlotFailure::Failed)?,
+        Some(source) => scene(svg, source, view, two_axis).ok_or(PlotFailure::Failed)?,
         None => return Err(PlotFailure::Failed),
     };
     // The shape this picture has is the shape the next crop has to keep. Only a view that was
@@ -390,8 +398,10 @@ pub(crate) fn render_view(
     // a whole extra evaluation per frame. Its ticks arrive with the next answer. A framed plot
     // has no axis ticks and its frame ticks are on fixed edges, so there is nothing to absorb:
     // skip the second render, which is the larger half of a gesture frame's engine cost.
-    let has_axis_lines = drawn.has_axis_lines();
-    if !want_picture && !two_axis && has_axis_lines {
+    // When every axis line uses automatic ticks, the client computes ticks locally at 60 fps
+    // from the pinned Woxi algorithm, so skip the second padded `Show` render. Keep it for
+    // custom-tick axes so entering ticks still travel ahead of the finger.
+    if !want_picture && !two_axis && drawn.needs_ahead_ticks() {
         let padded = (
             padded_range(view.0, SAMPLE_PAD, logs.0),
             padded_range(view.1, SAMPLE_PAD, logs.1),
@@ -401,7 +411,7 @@ pub(crate) fn render_view(
                 if let (Some(ahead_svg), Some(ahead_source)) =
                     (graphics_svg(&ahead), plot_source(&ahead))
                 {
-                    if let Some(ahead_scene) = scene(&ahead_svg, ahead_source, padded, two_axis) {
+                    if let Some(ahead_scene) = scene(ahead_svg, ahead_source, padded, two_axis) {
                         drawn.absorb_ticks(&ahead_scene, logs);
                     }
                 }
@@ -411,7 +421,7 @@ pub(crate) fn render_view(
     let scene = drawn.json();
     // A gesture frame carries no picture: the client is drawing from the scene and the samples,
     // and the markup only exists to be saved (the next answer at rest brings it).
-    let picture = want_picture.then_some(svg.as_str());
+    let picture = want_picture.then_some(svg);
     reply_picture(id, view, picture, &scene)
 }
 
@@ -440,9 +450,9 @@ fn render_at(
 
 /// The SVG of a rendered graphic, or `None` when the evaluation produced something
 /// else (an error message, an unevaluated call).
-fn graphics_svg(expr: &Expr) -> Option<String> {
+fn graphics_svg(expr: &Expr) -> Option<&str> {
     match expr {
-        Expr::Graphics { svg, .. } if !svg.trim().is_empty() => Some(svg.clone()),
+        Expr::Graphics { svg, .. } if !svg.trim().is_empty() => Some(svg.as_str()),
         _ => None,
     }
 }
@@ -531,15 +541,16 @@ fn reply_samples(id: u64) -> Result<String, PlotFailure> {
     ))
 }
 
-/// Evaluates the registered plot's call with its iterators bound to `padded_range(view, pad)`.
+/// Evaluates the registered plot's call with its iterators bound to `padded_range_asym`.
 /// Nothing is stored here: the caller decides whether the result is the new picture (a
-/// view), the new samples (a re-sample), or both. `logs` is the entry's axes, which the
-/// caller has read once: the same pad rule and the same measurement read the same entry.
+/// view), the new samples (a re-sample), or both.
 fn evaluate_at(
     id: u64,
     view: ((f64, f64), (f64, f64)),
-    pad: f64,
+    pad_x: [f64; 2],
+    pad_y: [f64; 2],
     logs: (bool, bool),
+    min_points: Option<usize>,
 ) -> Result<Expr, PlotFailure> {
     let call = with_view(id, |entry| entry.call.clone())?;
     let Some(call) = call else {
@@ -551,7 +562,18 @@ fn evaluate_at(
         return Err(PlotFailure::Unsupported);
     }
     let mut path = Vec::new();
-    let rewritten = rewrite_sampling(&call.expr, view, &call.sites, &mut path, pad, logs);
+    let rewritten = rewrite_sampling(
+        &call.expr,
+        &call.sites,
+        &mut path,
+        RewriteSpec {
+            view,
+            pad_x,
+            pad_y,
+            log: logs,
+            min_points,
+        },
+    );
     woxi::evaluator::evaluate_expr_to_expr(&rewritten).map_err(|_| PlotFailure::Failed)
 }
 
@@ -562,49 +584,51 @@ fn evaluate_at(
 pub(crate) fn render_refine(
     id: u64,
     view: ((f64, f64), (f64, f64)),
-    pad: f64,
+    pad_x: [f64; 2],
+    pad_y: [f64; 2],
 ) -> Result<String, PlotFailure> {
     let (logs, two_axis) = with_view(id, |entry| (log_axes(entry), entry.samples.two_axis()))?;
     let view = drawable_view(view, logs);
     // A two-axis re-sample evaluates the call over an area, so its margin is capped lower. A
     // wider one would multiply the work. The clamp also protects against a bad request.
-    let pad = pad.clamp(
-        0.0,
-        if two_axis {
-            TWO_AXIS_MAX_REFINE_PAD
-        } else {
-            MAX_REFINE_PAD
-        },
-    );
-    resample(id, view, pad, logs)?;
+    let limit = if two_axis {
+        TWO_AXIS_MAX_REFINE_PAD
+    } else {
+        MAX_REFINE_PAD
+    };
+    let clamp_pair = |[lo, hi]: [f64; 2]| [lo.clamp(0.0, limit), hi.clamp(0.0, limit)];
+    let pad_x = clamp_pair(pad_x);
+    let pad_y = clamp_pair(pad_y);
+    resample(id, view, pad_x, pad_y, logs, two_axis)?;
     reply_samples(id)
 }
 
-/// Runs the plot call again with its iterators bound to `padded_range(view, pad)` and keeps
+/// Runs the plot call again with its iterators bound to `padded_range_asym` and keeps
 /// the samples it produced. With a pad of zero that picture is the view. With a pad it is
 /// only good for its samples, so it is never the picture sent back.
 fn resample(
     id: u64,
     view: ((f64, f64), (f64, f64)),
-    pad: f64,
+    pad_x: [f64; 2],
+    pad_y: [f64; 2],
     logs: (bool, bool),
+    two_axis: bool,
 ) -> Result<(), PlotFailure> {
-    let mut rendered = evaluate_at(id, view, pad, logs)?;
-    let contour = with_view(id, |entry| entry.contour)?;
-    if contour {
-        repair_graphic_source(&mut rendered);
-    }
-    if !has_svg(&rendered) {
+    let total_pad_x = pad_x[0] + pad_x[1];
+    let min_points = (!two_axis && total_pad_x > 2.0)
+        .then(|| (50.0 * (1.0 + total_pad_x)).round().clamp(50.0, 400.0) as usize);
+    let rendered = evaluate_at(id, view, pad_x, pad_y, logs, min_points)?;
+    if !has_svg(&rendered) || !plot_source(&rendered).is_some_and(layer_drawable) {
         return Err(PlotFailure::Failed);
     }
     // The range the plot now samples is the padded iterator, not what the graphic reports:
     // Woxi's plot source keeps the `PlotRange` it was drawn with, while the extra room
     // sampled around it is what the next pan uses before another re-sample is needed.
     let sampled = (
-        padded_range(view.0, pad, logs.0),
-        padded_range(view.1, pad, logs.1),
+        padded_range_asym(view.0, pad_x, logs.0),
+        padded_range_asym(view.1, pad_y, logs.1),
     );
-    let rendered = without_svg(rendered);
+    let rendered = strip_svg(rendered);
     with_view(id, |entry| {
         entry.graphic = rendered;
         entry.samples = entry.samples.with_coverage(sampled.0, sampled.1);
@@ -628,17 +652,18 @@ pub(crate) fn render_densify(id: u64, level: u32) -> Result<String, PlotFailure>
     }
     // The denser graphic serves later re-renders. The call stays as the user wrote it, so
     // a later level samples from the original again. The picture on screen does not move.
-    let denser = without_svg(denser);
+    let denser = strip_svg(denser);
     with_view(id, |entry| entry.graphic = denser)?;
     reply_samples(id)
 }
 
 /// One request, one reply. This is the whole plot-interaction channel.
 pub(crate) fn plot_request(json: &str) -> String {
-    let msg_type = json_field_text(json, "msg_type").unwrap_or_default();
+    let request = parse_request(json);
+    let msg_type = field_text(&request, "msg_type").unwrap_or_default();
     match msg_type.as_str() {
         "plot_view" | "plot_refine" | "plot_densify" => {
-            let Some(id) = json_handle(json) else {
+            let Some(id) = field_handle(&request) else {
                 return reply_error(&msg_type, "BadRequest", "a handle is required");
             };
             // One request, one use: `with_view` reads the entry several times below, and
@@ -648,19 +673,21 @@ pub(crate) fn plot_request(json: &str) -> String {
                 // A denser drawing of the same domain needs no range: the picture it serves
                 // is the one on screen, and that one does not move.
                 "plot_densify" => {
-                    let level = json_field_number(json, "level").unwrap_or(1.0).max(1.0) as u32;
+                    let level = field_number(&request, "level").unwrap_or(1.0).max(1.0) as u32;
                     render_densify(id, level)
                 }
-                _ => match json_view(json) {
+                _ => match field_view(&request) {
                     Some(view) if msg_type == "plot_refine" => {
-                        let pad = json_field_number(json, "pad").unwrap_or(SAMPLE_PAD);
-                        render_refine(id, view, pad)
+                        let pad = field_number(&request, "pad").unwrap_or(SAMPLE_PAD);
+                        let pad_x = field_pair(&request, "pd").unwrap_or([pad, pad]);
+                        let pad_y = field_pair(&request, "pdy").unwrap_or([pad, pad]);
+                        render_refine(id, view, pad_x, pad_y)
                     }
                     Some(view) => render_view(
                         id,
                         view,
-                        json_field_number(json, "aspect"),
-                        json_field_bool_opt(json, "picture").unwrap_or(true),
+                        field_number(&request, "aspect"),
+                        field_bool_opt(&request, "picture").unwrap_or(true),
                     ),
                     None => {
                         return reply_error(&msg_type, "BadRequest", "x and y ranges are required");
@@ -673,7 +700,7 @@ pub(crate) fn plot_request(json: &str) -> String {
             }
         }
         "plot_release" => {
-            if let Some(id) = json_handle(json) {
+            if let Some(id) = field_handle(&request) {
                 release_view(id);
             }
             reply_ok(&msg_type, "{}")
