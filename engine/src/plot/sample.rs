@@ -102,10 +102,9 @@ pub(crate) const PLOT_KINDS: &[PlotKind] = &[
 /// pad is capped lower.
 pub(crate) const SAMPLE_PAD: f64 = 0.5;
 
-/// The sampling range around a view with independent low/high padding (in views on a linear
-/// axis, in decades on a logarithmic axis). Guards reversed, non-positive, or overflowing bounds
-/// so an iterator never receives `NaN`, `Inf`, or `0` on a log axis.
-pub(crate) fn padded_range_asym(range: (f64, f64), pad: [f64; 2], logarithmic: bool) -> (f64, f64) {
+/// The sampling range around a drawing-space view with independent low/high padding (in view
+/// widths on linear axes, or in decades on log axes since views arrive in drawing space).
+pub(crate) fn padded_range_asym(range: (f64, f64), pad: [f64; 2]) -> (f64, f64) {
     let (low, high) = if range.0 <= range.1 {
         range
     } else {
@@ -121,49 +120,18 @@ pub(crate) fn padded_range_asym(range: (f64, f64), pad: [f64; 2], logarithmic: b
     } else {
         0.0
     };
-    if !logarithmic || low <= 0.0 || high <= 0.0 {
-        let span = (high - low).abs();
-        let out_lo = low - span * pad_lo;
-        let out_hi = high + span * pad_hi;
-        return (
-            if out_lo.is_finite() { out_lo } else { low },
-            if out_hi.is_finite() { out_hi } else { high },
-        );
-    }
-    let ratio = high / low;
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return (low, high);
-    }
-    let decades = ratio.log10();
-    let scale_lo = 10f64.powf(decades * pad_lo);
-    let scale_hi = 10f64.powf(decades * pad_hi);
-    let out_lo = if scale_lo.is_finite() && scale_lo > 0.0 {
-        let candidate = low / scale_lo;
-        if candidate > 0.0 && candidate.is_finite() {
-            candidate
-        } else {
-            f64::MIN_POSITIVE
-        }
-    } else {
-        f64::MIN_POSITIVE
-    };
-    let out_hi = if scale_hi.is_finite() && scale_hi > 0.0 {
-        let candidate = high * scale_hi;
-        if candidate.is_finite() && candidate > out_lo {
-            candidate
-        } else {
-            f64::MAX
-        }
-    } else {
-        f64::MAX
-    };
-    (out_lo, out_hi)
+    let span = (high - low).abs();
+    let out_lo = low - span * pad_lo;
+    let out_hi = high + span * pad_hi;
+    (
+        if out_lo.is_finite() { out_lo } else { low },
+        if out_hi.is_finite() { out_hi } else { high },
+    )
 }
 
-/// The sampling range around a view: `pad` views beyond it on each side, in data units on a
-/// linear axis and in decades on a logarithmic one.
-pub(crate) fn padded_range(range: (f64, f64), pad: f64, logarithmic: bool) -> (f64, f64) {
-    padded_range_asym(range, [pad, pad], logarithmic)
+/// The sampling range around a drawing-space view: `pad` views beyond it on each side.
+pub(crate) fn padded_range(range: (f64, f64), pad: f64) -> (f64, f64) {
+    padded_range_asym(range, [pad, pad])
 }
 
 /// Does an iterator argument look like `{var, min, max}`? Woxi's plotting heads accept only
@@ -477,44 +445,56 @@ fn is_one_axis_curve_head(name: &str) -> bool {
     )
 }
 
-fn existing_plot_points(args: &[Expr]) -> Option<usize> {
-    for arg in args {
-        let (pattern, replacement) = match arg {
-            Expr::Rule {
-                pattern,
-                replacement,
-            }
-            | Expr::RuleDelayed {
-                pattern,
-                replacement,
-            } => (pattern.as_ref(), replacement.as_ref()),
-            _ => continue,
-        };
-        if !matches!(pattern, Expr::Identifier(name) if name == "PlotPoints") {
-            continue;
+/// Default `MaxRecursion` passed on 1D curve re-samples when the user did not specify one.
+/// Woxi 0.5.0 defaults to `MaxRecursion -> 6` and clamps to `15` (`functions/plot.rs`)
+/// while capping total points at `initial_samples << max_depth.min(6)`, so raising this to 15
+/// lets smooth curves stay cheap while refining steep flanks and boundaries much deeper.
+pub(crate) const DEFAULT_RESAMPLE_MAX_RECURSION: usize = 15;
+
+fn option_value<'a>(args: &'a [Expr], name: &str) -> Option<&'a Expr> {
+    args.iter().find_map(|arg| match arg {
+        Expr::Rule {
+            pattern,
+            replacement,
         }
-        return match replacement {
-            Expr::Integer(n) if *n > 0 => usize::try_from(*n).ok(),
-            Expr::Real(n) if n.is_finite() && *n > 0.0 => Some(*n as usize),
-            _ => None,
-        };
-    }
-    None
+        | Expr::RuleDelayed {
+            pattern,
+            replacement,
+        } if matches!(pattern.as_ref(), Expr::Identifier(option) if option == name) => {
+            Some(replacement.as_ref())
+        }
+        _ => None,
+    })
 }
 
-/// Sampling parameters passed to [`rewrite_sampling`].
+fn existing_max_recursion(args: &[Expr]) -> Option<usize> {
+    match option_value(args, "MaxRecursion")? {
+        Expr::Integer(n) if *n >= 0 => usize::try_from(*n).ok(),
+        Expr::Real(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+        Expr::Identifier(s) if s == "Infinity" => Some(DEFAULT_RESAMPLE_MAX_RECURSION),
+        _ => None,
+    }
+}
+
+fn existing_plot_points(args: &[Expr]) -> Option<usize> {
+    match option_value(args, "PlotPoints")? {
+        Expr::Integer(n) if *n > 0 => usize::try_from(*n).ok(),
+        Expr::Real(n) if n.is_finite() && *n > 0.0 => Some(*n as usize),
+        _ => None,
+    }
+}
+
+/// Sampling parameters passed to [`rewrite_sampling`], already converted into Woxi's data space.
 #[derive(Clone, Copy)]
 pub(crate) struct RewriteSpec {
     pub(crate) view: ((f64, f64), (f64, f64)),
-    pub(crate) pad_x: [f64; 2],
-    pub(crate) pad_y: [f64; 2],
-    pub(crate) log: (bool, bool),
+    pub(crate) sampled: ((f64, f64), (f64, f64)),
     pub(crate) min_points: Option<usize>,
 }
 
-/// Rebuilds the statement with every sampling site bound to the visible range, padded
-/// asymmetrically by `pad_x` / `pad_y`. Also updates any enclosing `Show`'s `PlotRange` and,
-/// when `min_points` is given, raises `PlotPoints` on 1D curve calls without shrinking an
+/// Rebuilds the statement with every sampling site bound to `spec.sampled` and `PlotRange` set
+/// to `spec.view`. Also updates any enclosing `Show`'s `PlotRange`, raises `PlotPoints` when
+/// `min_points` is given, and sets `MaxRecursion -> 15` on 1D curves without overriding an
 /// explicit user setting.
 pub(crate) fn rewrite_sampling(
     expr: &Expr,
@@ -524,9 +504,7 @@ pub(crate) fn rewrite_sampling(
 ) -> Expr {
     let RewriteSpec {
         view,
-        pad_x,
-        pad_y,
-        log,
+        sampled,
         min_points,
     } = spec;
     let owns_site = sites
@@ -542,20 +520,11 @@ pub(crate) fn rewrite_sampling(
                 path.push(index);
                 match sites.iter().find(|site| site.path == *path) {
                     Some(site) if site.complex => {
-                        let rx = padded_range_asym(view.0, pad_x, log.0);
-                        let ry = padded_range_asym(view.1, pad_y, log.1);
-                        rebuilt.push(iterator_with_complex_bounds(arg, rx, ry));
+                        rebuilt.push(iterator_with_complex_bounds(arg, sampled.0, sampled.1));
                     }
                     Some(site) => {
-                        let (range, pad, logarithmic) = if site.axis == 0 {
-                            (view.0, pad_x, log.0)
-                        } else {
-                            (view.1, pad_y, log.1)
-                        };
-                        rebuilt.push(iterator_with_bounds(
-                            arg,
-                            padded_range_asym(range, pad, logarithmic),
-                        ));
+                        let range = if site.axis == 0 { sampled.0 } else { sampled.1 };
+                        rebuilt.push(iterator_with_bounds(arg, range));
                     }
                     None => rebuilt.push(rewrite_sampling(arg, sites, path, spec)),
                 }
@@ -574,6 +543,9 @@ pub(crate) fn rewrite_sampling(
                     if target > current {
                         call = with_plot_points(&call, target);
                     }
+                }
+                if existing_max_recursion(args).is_none() {
+                    call = with_max_recursion(&call, DEFAULT_RESAMPLE_MAX_RECURSION);
                 }
             }
             call
@@ -785,4 +757,91 @@ pub(crate) fn aspect_rule(aspect: f64) -> Expr {
 /// Replaces (or adds) the sampling density of a call.
 pub(crate) fn with_plot_points(call: &Expr, points: usize) -> Expr {
     with_option(call, "PlotPoints", Expr::Integer(points as i128))
+}
+
+/// Replaces (or adds) `MaxRecursion` on a call.
+pub(crate) fn with_max_recursion(call: &Expr, depth: usize) -> Expr {
+    with_option(call, "MaxRecursion", Expr::Integer(depth as i128))
+}
+
+fn peel_curve_wrapper(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::FunctionCall { name, args }
+                if !args.is_empty()
+                    && matches!(
+                        name.as_str(),
+                        "Evaluate"
+                            | "Style"
+                            | "Tooltip"
+                            | "Labeled"
+                            | "Callout"
+                            | "Legended"
+                            | "Annotation"
+                    ) =>
+            {
+                expr = &args[0];
+            }
+            _ => return expr,
+        }
+    }
+}
+
+pub(crate) struct OneAxisCurveCall<'a> {
+    pub(crate) var: &'a str,
+    pub(crate) domain: (&'a Expr, &'a Expr),
+    pub(crate) bodies: Vec<Expr>,
+}
+
+/// Extracts `(var_name, domain_exprs, curve_bodies)` when `call` has a single 1D real-valued
+/// curve plot site (`Plot`, `LogPlot`, `LogLinearPlot`, `LogLogPlot`). Used by [`super::refine`]
+/// to evaluate `f(x)` cleanly at domain boundaries, poles, and sharp cusps without mutating
+/// global state.
+pub(crate) fn one_axis_curve_bodies(call: &PlotCall) -> Option<OneAxisCurveCall<'_>> {
+    if call.sites.len() != 1 {
+        return None;
+    }
+    let site = &call.sites[0];
+    if site.complex || site.axis != 0 || site.path.is_empty() {
+        return None;
+    }
+    let mut node = &call.expr;
+    for &index in &site.path[..site.path.len() - 1] {
+        node = match node {
+            Expr::FunctionCall { args, .. } => args.get(index)?,
+            Expr::List(items) => items.get(index)?,
+            Expr::CompoundExpr(items) => items.get(index)?,
+            _ => return None,
+        };
+    }
+    let Expr::FunctionCall { name, args } = node else {
+        return None;
+    };
+    if !matches!(
+        name.as_str(),
+        "Plot" | "LogPlot" | "LogLinearPlot" | "LogLogPlot"
+    ) {
+        return None;
+    }
+    let iterator_idx = *site.path.last()?;
+    let (var, domain) = match args.get(iterator_idx)? {
+        Expr::List(items) if items.len() == 3 => match &items[0] {
+            Expr::Identifier(var) => (var.as_str(), (&items[1], &items[2])),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let peeled = peel_curve_wrapper(args.first()?);
+    let bodies = match peeled {
+        Expr::List(items) if !items.is_empty() => items
+            .iter()
+            .map(|item| peel_curve_wrapper(item).clone())
+            .collect(),
+        other => vec![other.clone()],
+    };
+    Some(OneAxisCurveCall {
+        var,
+        domain,
+        bodies,
+    })
 }

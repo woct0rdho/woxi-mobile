@@ -16,8 +16,9 @@
 // brought back at rest, so what the notebook stores is a picture of the range the user left.
 //
 // The curve does not wait for those answers. The engine also sends the sampled points (base64
-// `u16` pairs on a shared grid, see `plot_layer()` in engine/src/plot/frame.rs) and the gesture
-// draws them on the canvas at every display frame, clipped where the picture clips its own curves.
+// little-endian `f64` pairs in drawing space, see `plot_layer()` in engine/src/plot/frame.rs)
+// and the gesture draws them on the canvas at every display frame, clipped in `f64` drawing
+// space before mapping to user coordinates so extreme off-screen values never overflow Skia.
 // The samples reach half a view past the view, so a pan brings the curve in without a round trip.
 // A re-sample (`plot_refine`) brings fresh points and no scene: the canvas redraws the curve and
 // the labels, whose values did not change, stay as they are.
@@ -37,7 +38,6 @@ import {
   panViewFrom,
   pinchAnchor,
   pinchMode,
-  positiveView,
   refineKind,
   refinePad,
   SPEED_EMA,
@@ -260,28 +260,28 @@ function wire(container, send, onFrame, seed) {
   let layout = seed.layout || WoxiPlotLayer.layoutOf(scene);
   if (layout && scene) scene = WoxiPlotLayer.normalize(scene, layout);
   let prepared = seed.prepared || null;
-  // The range in `data-woxi-plot` is the saved picture's. A seed's scene is that picture, so the
-  // range is both what the canvas drew and what was persisted: a gesture starts from a settled
-  // state. A stored view that a log axis cannot draw (an older notebook) is repaired before the
-  // first paint, not only at the first touch.
-  let initialView = viewOf(container);
-  if (initialView) {
-    const repaired = positiveView(initialView, logAxes);
-    if (rangeDiffers(initialView, repaired)) {
-      setView(container, repaired);
-      initialView = viewOf(container);
-    }
-    if (scene) {
-      sceneView = initialView;
-      wanted = initialView;
-    }
+  // The range in `data-woxi-plot` is the saved picture's, in drawing space (data units, or
+  // `log10` decades on a log axis). A seed's scene is that picture, so the range is both what
+  // the canvas drew and what was persisted: a gesture starts from a settled state.
+  const initialView = viewOf(container);
+  if (initialView && scene) {
+    sceneView = initialView;
+    wanted = initialView;
   }
   let layer = null;
   // The range the samples cover, from the newest reply that said so (or the seed's). Only used
   // to decide when a re-sample is due.
   let coverage =
     seed.coverage && seed.coverage.d ? { d: seed.coverage.d, dy: seed.coverage.dy || null } : null;
-  if (initialView) basis = viewBasis(initialView, logAxes);
+  if (initialView) basis = viewBasis(initialView);
+  // The initial picture's x range (before the first horizontal coverage refine), used to avoid
+  // triggering a spurious 6-view X-pad on a pure vertical pan when Woxi's initial 2%
+  // `PlotRangePadding` puts `view.x` slightly outside `samples.d`.
+  const initialX = initialView && initialView.x ? [initialView.x[0], initialView.x[1]] : null;
+  // The drawing-space y range the current samples were targeted at (initial render or last
+  // refine), used by `needsVerticalDetail` to detect deep 1D vertical pans.
+  let sampledY =
+    seed.sampledY || (initialView && initialView.y ? [initialView.y[0], initialView.y[1]] : null);
 
   function currentView() {
     return gestureView || wanted || viewOf(container);
@@ -388,13 +388,11 @@ function wire(container, send, onFrame, seed) {
   // The data-to-screen mapping the drag and the pinch convert pixels with. The canvas holds the
   // box and the scene, so this is one call, not a measurement.
   function mappingOf(view) {
-    return layer
-      ? WoxiPlotLayer.dataMapping(view, layer.scene, layer.box, layer.scale, logAxes)
-      : null;
+    return layer ? WoxiPlotLayer.dataMapping(view, layer.scene, layer.box, layer.scale) : null;
   }
 
   function beginGesture() {
-    gestureView = positiveView(currentView(), logAxes);
+    gestureView = currentView();
     gestureSpeed = 0;
     dirX = 0;
     dirY = 0;
@@ -432,7 +430,7 @@ function wire(container, send, onFrame, seed) {
     // Use the SVG's rect rather than the container's so `.woxi-out-graphic { padding: 6px 0 }`
     // does not introduce a 6 px vertical anchor offset.
     const anchorRect = (layer && layer.svg ? layer.svg : container).getBoundingClientRect();
-    const anchor = pinchAnchor(view, mapping, a, b, anchorRect, logAxes);
+    const anchor = pinchAnchor(view, mapping, a, b, anchorRect);
     pinch = {
       startDistance: startDistance,
       mode: pinchMode(a, b),
@@ -522,8 +520,8 @@ function wire(container, send, onFrame, seed) {
     const seconds = (at - lastMoveAt) / 1000;
     if (seconds > 0 && previousView) {
       const share = Math.max(
-        movedShare(previousView.x, next.x, logAxes.x),
-        movedShare(previousView.y, next.y, logAxes.y)
+        movedShare(previousView.x, next.x),
+        movedShare(previousView.y, next.y)
       );
       const speed = share / seconds;
       gestureSpeed = gestureSpeed > 0 ? SPEED_EMA * gestureSpeed + (1 - SPEED_EMA) * speed : speed;
@@ -540,7 +538,7 @@ function wire(container, send, onFrame, seed) {
     if (moved) {
       wanted = next;
       const due = dueRefine();
-      if (due && due.reason === "coverage") {
+      if (due && (due.reason === "coverage" || due.reason === "vertical")) {
         enqueue(due.kind, due.view, due.density, due);
       } else if (!canSynthesizeTicks()) {
         enqueue("view", next);
@@ -603,7 +601,11 @@ function wire(container, send, onFrame, seed) {
     if (needsDensify(view, samples, density, basis)) {
       return { kind: "densify", view: view, density: density + 1 };
     }
-    const kind = refineKind(view, samples, logAxes, basis);
+    const kind = refineKind(view, samples, basis, {
+      initialX: covered ? null : initialX,
+      prepared: prepared,
+      sampledY: sampledY,
+    });
     if (!kind) return null;
     return {
       kind: "refine",
@@ -611,7 +613,8 @@ function wire(container, send, onFrame, seed) {
       density: 0,
       reason: kind,
       pad: refinePad(kind, covered, gestureSpeed, tripMs(), !!samples.dy),
-      basis: viewBasis(view, logAxes),
+      basis: viewBasis(view),
+      sampledY: view.y ? [view.y[0], view.y[1]] : null,
     };
   }
 
@@ -687,6 +690,7 @@ function wire(container, send, onFrame, seed) {
       job.pad = details.pad;
       job.reason = details.reason;
       job.basis = details.basis;
+      job.sampledY = details.sampledY;
     }
     // One queue, one rule. A view coalesces with a queued view and never replaces a queued
     // re-sample: the re-sample is what puts the curve under the finger. A re-sample replaces a
@@ -721,7 +725,8 @@ function wire(container, send, onFrame, seed) {
     if (job.kind === "refine" && job.pad > 0) {
       content.pad = job.pad;
       const twoAxis = !!(coverage && coverage.dy);
-      content.pd = directionalPad(job.pad, dirX, twoAxis);
+      content.pd =
+        job.reason === "coverage" ? directionalPad(job.pad, dirX, twoAxis) : [job.pad, job.pad];
       if (twoAxis) content.pdy = directionalPad(job.pad, dirY, true);
     }
     if (job.kind === "view") {
@@ -846,6 +851,7 @@ function wire(container, send, onFrame, seed) {
       if (job.kind !== "view" && acceptedData) {
         if (job.reason === "coverage") covered = true;
         if (job.basis) basis = job.basis;
+        if (job.sampledY) sampledY = job.sampledY;
       }
       reconcile();
       pump(true);
@@ -976,6 +982,7 @@ function wire(container, send, onFrame, seed) {
         layout: layout,
         log: logAxes,
         coverage: coverage,
+        sampledY: sampledY,
       };
     },
     // The harness reads this to see a controller as it sees itself.

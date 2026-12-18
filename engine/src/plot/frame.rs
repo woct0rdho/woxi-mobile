@@ -1,7 +1,7 @@
 //! One picture and one reply: where its range sits in the picture's own user units, and
 //! the samples the canvas draws, as the single payload the frontend receives.
 
-use crate::json::{json_array, json_number, json_object, json_range, json_str};
+use crate::json::{json_array, json_number, json_object, json_str};
 use crate::svg::{format_hex, parse_data_plot_frame};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -20,17 +20,16 @@ pub(crate) fn plot_source(expr: &Expr) -> Option<&woxi::syntax::PlotSource> {
     }
 }
 
-/// The client quantizes and inverts the same grid, so the divisor is part of the protocol.
-const U16_MAX: f64 = 65535.0;
-
-/// A 16-bit position on a shared grid over the drawing range. The frontend inverts
-/// it to a data value, so a point costs four bytes instead of a JSON number.
-fn quantize(value: f64, range: (f64, f64)) -> u16 {
-    let span = range.1 - range.0;
-    if !span.is_finite() || span <= 0.0 {
-        return 0;
+/// Mutable plot data behind a rendered graphic, used by boundary/pole refinement.
+pub(crate) fn plot_source_mut(expr: &mut Expr) -> Option<&mut woxi::syntax::PlotSource> {
+    match expr {
+        Expr::Graphics {
+            is_3d: false,
+            source: Some(source),
+            ..
+        } => Some(source),
+        _ => None,
     }
-    (((value - range.0) / span) * U16_MAX).round() as u16
 }
 
 /// The shape the canvas draws for a marker, and whether it is filled. The glyph set is Woxi's
@@ -113,7 +112,7 @@ fn layer_shaped(source: &woxi::syntax::PlotSource) -> bool {
     })
 }
 
-/// Mirrors Woxi 0.5.0's `is_pole_jump` (`functions/plot.rs:1511`): neighboring samples on
+/// Mirrors Woxi 0.5.0's `is_pole_jump` (`functions/plot.rs`): neighboring samples on
 /// opposite sides of `[lo, hi]`, each more than one full range height beyond its edge, indicate
 /// an asymptote rather than a steep continuous curve (e.g. `Tan[x]` when `Plot` records huge
 /// finite values on either side of `±π/2` instead of `NaN`).
@@ -122,9 +121,9 @@ fn is_pole_jump(a: f64, b: f64, (lo, hi): (f64, f64)) -> bool {
     height > 0.0 && ((a > hi + height && b < lo - height) || (a < lo - height && b > hi + height))
 }
 
-/// Mirrors Woxi 0.5.0's `automatic_exclusions_enabled` (`functions/plot.rs:1485`): true when
+/// Mirrors Woxi 0.5.0's `automatic_exclusions_enabled` (`functions/plot.rs`): true when
 /// `Exclusions` is absent, `Automatic`, or a list containing `Automatic`.
-fn automatic_exclusions_enabled(options: &[Expr]) -> bool {
+pub(super) fn automatic_exclusions_enabled(options: &[Expr]) -> bool {
     let value = options.iter().find_map(|opt| match opt {
         Expr::Rule {
             pattern,
@@ -157,7 +156,7 @@ fn pole_range(source: &woxi::syntax::PlotSource) -> Option<(f64, f64)> {
 /// Counts contiguous in-domain runs for one series (scatter series always form at most one run).
 fn series_run_count(
     series: &woxi::syntax::PlotSeriesData,
-    draw: &Draw,
+    draw: &DrawSpace,
     pole: Option<(f64, f64)>,
 ) -> usize {
     if series.is_scatter {
@@ -191,7 +190,7 @@ pub(crate) fn layer_drawable(source: &woxi::syntax::PlotSource) -> bool {
     if !layer_shaped(source) {
         return false;
     }
-    let draw = Draw::new(source);
+    let draw = DrawSpace::from_source(source);
     let pole = pole_range(source);
     let mut any_point = false;
     let mut run_counts = Vec::with_capacity(source.series.len());
@@ -274,41 +273,162 @@ fn filling_json(
     Some(json_object(&fields))
 }
 
-/// The payload's data space, mapped to the renderer's drawing space: the logarithm of a
-/// coordinate on a log axis. One place, so the extent the grid is measured from and the
-/// points that are quantized against it always agree.
-struct Draw {
-    log_x: bool,
-    log_y: bool,
+/// Maps between Woxi's data space and the unified drawing space used across the client,
+/// scenes, and sample payloads: plain data coordinates on linear axes, and `log10` decades on
+/// logarithmic axes.
+#[derive(Clone, Copy)]
+pub(crate) struct DrawSpace {
+    pub(crate) log_x: bool,
+    pub(crate) log_y: bool,
 }
 
-impl Draw {
-    fn new(source: &woxi::syntax::PlotSource) -> Self {
-        Draw {
+/// Safe `log10` exponent bound when converting drawing-space views back into Woxi's `f64`
+/// data-space `PlotRange` / iterators (`10^±300` stays finite, strictly positive, and well
+/// inside `f64`'s `[-307.6, +308.2]` exponent range). Shared with JS via `protocol.json`.
+pub(crate) const MAX_LOG_EXPONENT: f64 = 300.0;
+
+/// Fallback decade span when repairing a non-positive low bound emitted by Woxi on a log axis.
+const WOXI_LOG_FALLBACK_DECADES: f64 = 12.0;
+
+impl DrawSpace {
+    pub(crate) fn new(log_x: bool, log_y: bool) -> Self {
+        DrawSpace { log_x, log_y }
+    }
+
+    pub(crate) fn from_source(source: &woxi::syntax::PlotSource) -> Self {
+        DrawSpace {
             log_x: source.log_x,
             log_y: source.log_y,
         }
     }
 
-    fn point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let dx = if self.log_x { x.log10() } else { x };
-        let dy = if self.log_y { y.log10() } else { y };
-        (dx.is_finite() && dy.is_finite()).then_some((dx, dy))
+    pub(crate) fn x(self, x: f64) -> Option<f64> {
+        if self.log_x {
+            (x > 0.0 && x.is_finite()).then(|| x.log10())
+        } else {
+            x.is_finite().then_some(x)
+        }
+    }
+
+    pub(crate) fn inv_x(self, dx: f64) -> f64 {
+        if self.log_x {
+            10f64.powf(dx)
+        } else {
+            dx
+        }
+    }
+
+    pub(crate) fn y(self, y: f64) -> Option<f64> {
+        if self.log_y {
+            (y > 0.0 && y.is_finite()).then(|| y.log10())
+        } else {
+            y.is_finite().then_some(y)
+        }
+    }
+
+    pub(crate) fn point(self, x: f64, y: f64) -> Option<(f64, f64)> {
+        Some((self.x(x)?, self.y(y)?))
+    }
+
+    pub(crate) fn from_woxi_axis(range: (f64, f64), logarithmic: bool) -> Option<(f64, f64)> {
+        let (lo, hi) = range;
+        if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+            return None;
+        }
+        if !logarithmic {
+            return Some((lo, hi));
+        }
+        if hi <= 0.0 {
+            return None;
+        }
+        let d_hi = hi.log10().clamp(-MAX_LOG_EXPONENT, MAX_LOG_EXPONENT);
+        let d_lo = if lo > 0.0 {
+            lo.log10().clamp(-MAX_LOG_EXPONENT, MAX_LOG_EXPONENT)
+        } else {
+            (d_hi - WOXI_LOG_FALLBACK_DECADES).max(-MAX_LOG_EXPONENT)
+        };
+        (d_hi > d_lo).then_some((d_lo, d_hi))
+    }
+
+    pub(crate) fn to_drawing_view(
+        self,
+        view: ((f64, f64), (f64, f64)),
+    ) -> Option<((f64, f64), (f64, f64))> {
+        Some((
+            Self::from_woxi_axis(view.0, self.log_x)?,
+            Self::from_woxi_axis(view.1, self.log_y)?,
+        ))
+    }
+
+    /// Clamps a drawing-space range to what Woxi can render: any finite ordered pair on a
+    /// linear axis, and `[-MAX_LOG_EXPONENT, MAX_LOG_EXPONENT]` on a logarithmic axis
+    /// (preserving span when a pan pushes past the wall).
+    pub(crate) fn clamp_axis(range: (f64, f64), logarithmic: bool) -> Option<(f64, f64)> {
+        let (lo, hi) = range;
+        if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+            return None;
+        }
+        if !logarithmic {
+            return Some((lo, hi));
+        }
+        let span = (hi - lo).min(2.0 * MAX_LOG_EXPONENT);
+        let (c_lo, c_hi) = if hi <= -MAX_LOG_EXPONENT {
+            (
+                -MAX_LOG_EXPONENT,
+                (-MAX_LOG_EXPONENT + span).min(MAX_LOG_EXPONENT),
+            )
+        } else if lo >= MAX_LOG_EXPONENT {
+            (
+                (MAX_LOG_EXPONENT - span).max(-MAX_LOG_EXPONENT),
+                MAX_LOG_EXPONENT,
+            )
+        } else {
+            (lo.max(-MAX_LOG_EXPONENT), hi.min(MAX_LOG_EXPONENT))
+        };
+        (c_hi > c_lo).then_some((c_lo, c_hi))
+    }
+
+    pub(crate) fn clamp_view(
+        self,
+        view: ((f64, f64), (f64, f64)),
+    ) -> Option<((f64, f64), (f64, f64))> {
+        Some((
+            Self::clamp_axis(view.0, self.log_x)?,
+            Self::clamp_axis(view.1, self.log_y)?,
+        ))
+    }
+
+    pub(crate) fn to_woxi_axis(range: (f64, f64), logarithmic: bool) -> (f64, f64) {
+        if logarithmic {
+            (10f64.powf(range.0), 10f64.powf(range.1))
+        } else {
+            range
+        }
+    }
+
+    pub(crate) fn to_woxi_view(self, view: ((f64, f64), (f64, f64))) -> ((f64, f64), (f64, f64)) {
+        (
+            Self::to_woxi_axis(view.0, self.log_x),
+            Self::to_woxi_axis(view.1, self.log_y),
+        )
     }
 }
 
-fn encode_points(points: &[(f64, f64)], grid: ((f64, f64), (f64, f64))) -> String {
-    let mut raw = Vec::with_capacity(points.len() * 4);
+/// Packs drawing-space `(x, y)` pairs as little-endian IEEE-754 `f64` values (16 bytes/point)
+/// and base64-encodes them. Raw `f64` avoids `u16` quantization collapse when off-screen padded
+/// points grow huge (`Exp[x]`, `x^10`, `Gamma[x]`, `1/x`) and keeps full precision at deep zoom.
+fn encode_points(points: &[(f64, f64)]) -> String {
+    let mut raw = Vec::with_capacity(points.len() * 16);
     for &(dx, dy) in points {
-        raw.extend_from_slice(&quantize(dx, grid.0).to_le_bytes());
-        raw.extend_from_slice(&quantize(dy, grid.1).to_le_bytes());
+        raw.extend_from_slice(&dx.to_le_bytes());
+        raw.extend_from_slice(&dy.to_le_bytes());
     }
     BASE64.encode(&raw)
 }
 
 fn series_runs(
     series: &woxi::syntax::PlotSeriesData,
-    draw: &Draw,
+    draw: &DrawSpace,
     pole: Option<(f64, f64)>,
 ) -> Vec<Vec<(f64, f64)>> {
     if series.is_scatter {
@@ -346,12 +466,11 @@ fn series_runs(
 fn run_layer_json(
     series: &woxi::syntax::PlotSeriesData,
     points: &[(f64, f64)],
-    grid: ((f64, f64), (f64, f64)),
     image: f64,
     source: &woxi::syntax::PlotSource,
     target_segment: Option<usize>,
 ) -> String {
-    let encoded = encode_points(points, grid);
+    let encoded = encode_points(points);
     let opacity = series.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
     let dashing = series.dashing.as_ref().map(|dashing| {
         json_array(dashing.iter().map(|length| {
@@ -405,52 +524,15 @@ fn mesh_radius(size: Option<f64>) -> f64 {
 fn refusal_flags(log_x: bool, log_y: bool) -> String {
     format!("{{\"ok\":false,\"lx\":{log_x},\"ly\":{log_y}}}")
 }
-/// The extent of every series point in the space the payload sends them in, after the
-/// logarithms: `[x_min, y_min, x_max, y_max]`. One measurement, because the grid
-/// the points are quantized against (`plot_layer`) and the data rectangle the client maps
-/// through (`picture_mapping`) have to be the same rectangle or the curve lands where the
-/// picture did not draw it.
-fn point_extent(source: &woxi::syntax::PlotSource, draw: &Draw) -> Option<[f64; 4]> {
-    let mut extent = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for series in &source.series {
-        for &(x, y) in &series.points {
-            let Some((dx, dy)) = draw.point(x, y) else {
-                continue;
-            };
-            extent[0] = extent[0].min(dx);
-            extent[1] = extent[1].min(dy);
-            extent[2] = extent[2].max(dx);
-            extent[3] = extent[3].max(dy);
-        }
-    }
-    for mark in &source.mesh_marks {
-        let Some((dx, dy)) = draw.point(mark.pos.0, mark.pos.1) else {
-            continue;
-        };
-        extent[0] = extent[0].min(dx);
-        extent[1] = extent[1].min(dy);
-        extent[2] = extent[2].max(dx);
-        extent[3] = extent[3].max(dy);
-    }
-    (!extent.iter().any(|value| !value.is_finite())).then_some(extent)
-}
-
-/// The series of a rendered plot as the canvas needs them: points on a shared 16-bit
-/// grid over the drawing range, plus color, width, dashing, opacity, filling and
-/// markers.
+/// The series of a rendered plot as the canvas needs them: base64 little-endian `f64` pairs
+/// in drawing space, color, width, dashing, opacity, filling, and markers.
 ///
 /// `{"ok":false,"lx":..,"ly":..}` when there is nothing to draw: no plot source at all, a
 /// graphic with no series (`RegionPlot`, user `Graphics[...]`), or series the canvas cannot
 /// reproduce. The client reads one payload shape either way.
 ///
-/// The grid is measured in the renderer's drawing space - plain data coordinates, or their
-/// logarithm on a log axis - so the frontend can invert a point without knowing the axis
-/// type.
+/// Points are emitted in the renderer's drawing space - plain data coordinates, or their
+/// logarithm on a log axis - so the frontend can draw them without knowing the axis type.
 pub(crate) fn plot_layer(graphic: &Expr) -> String {
     let Some(source) = plot_source(graphic) else {
         return refusal_flags(false, false);
@@ -458,14 +540,7 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
     if source.series.is_empty() || !layer_drawable(source) {
         return refusal_flags(source.log_x, source.log_y);
     }
-    let draw = Draw::new(source);
-    let Some(extent) = point_extent(source, &draw) else {
-        return refusal_flags(source.log_x, source.log_y);
-    };
-    // A flat range still draws (a horizontal line). The grid needs a span to divide
-    // by, and every point then lands on the same position.
-    let grid = |lo: f64, hi: f64| if hi > lo { (lo, hi) } else { (lo, lo + 1.0) };
-    let grid = (grid(extent[0], extent[2]), grid(extent[1], extent[3]));
+    let draw = DrawSpace::from_source(source);
     let image = f64::from(source.image_size.0.max(1));
     let pole = pole_range(source);
     let all_runs: Vec<Vec<Vec<(f64, f64)>>> = source
@@ -493,14 +568,7 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
             _ => None,
         };
         for run in runs {
-            series.push(run_layer_json(
-                entry,
-                run,
-                grid,
-                image,
-                source,
-                target_segment,
-            ));
+            series.push(run_layer_json(entry, run, image, source, target_segment));
         }
     }
     if !source.mesh_marks.is_empty() {
@@ -520,7 +588,7 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
         for ((color, radius_bits, opacity_bits), points) in groups {
             let radius = f64::from_bits(radius_bits);
             let opacity = f64::from_bits(opacity_bits);
-            let encoded = encode_points(&points, grid);
+            let encoded = encode_points(&points);
             series.push(json_object(&[
                 ("c", Some(json_str(&format_hex(color)))),
                 ("w", Some(json_number(0.0))),
@@ -532,8 +600,6 @@ pub(crate) fn plot_layer(graphic: &Expr) -> String {
         }
     }
     json_object(&[
-        ("x", Some(json_range(grid.0))),
-        ("y", Some(json_range(grid.1))),
         ("lx", Some(source.log_x.to_string())),
         ("ly", Some(source.log_y.to_string())),
         ("ok", Some("true".to_string())),
@@ -575,8 +641,6 @@ pub(super) fn picture_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::U16_MAX;
-
     /// The values the client mirrors. `tests/fixtures/protocol.json` is read here and by
     /// `tests/plot-props.test.js`, so the two languages cannot drift apart silently: a constant
     /// changed on one side fails a test on the other. The wire is the contract.
@@ -587,10 +651,9 @@ mod tests {
             crate::json::json_field_number(FIXTURE, key).expect("a number in the fixture")
         };
         assert_eq!(
-            number("log_fallback_decades"),
-            crate::plot::handle::LOG_FALLBACK_DECADES
+            number("max_log_exponent"),
+            crate::plot::frame::MAX_LOG_EXPONENT
         );
-        assert_eq!(number("u16_max"), U16_MAX);
         assert_eq!(number("sample_pad"), crate::plot::sample::SAMPLE_PAD);
         assert_eq!(
             number("max_refine_pad"),

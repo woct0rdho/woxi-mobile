@@ -34,45 +34,38 @@ fn view_refine_and_release() {
 }
 
 #[test]
-fn a_log_axis_view_through_zero_still_draws_a_frame() {
+fn a_log_axis_extreme_exponent_view_clamps_and_draws_a_frame() {
     reset();
-    // A view that reaches zero on a log axis cannot be drawn (Woxi answers with an
-    // axis-less SVG), so the engine moves the bound instead of passing it on, and the
-    // reply reports the repaired range for the client to continue from.
+    // Views on a log axis travel in `log10` drawing space, so a range can never hit zero.
+    // An exponent beyond `±MAX_LOG_EXPONENT` is clamped cleanly at the Woxi boundary and
+    // reported back so the client stays inside Woxi's positive `f64` range.
     let items = evaluate_all("LogPlot[Exp[x], {x, -5, 5}]");
     let handle = handle_of(&items);
     let reply = plot_request(&view_request(
         "plot_view",
         handle,
         (-5.0, 5.0),
-        (0.0, 258.0),
+        (-350.0, -340.0),
     ));
     assert!(reply.contains("\"status\":\"ok\""), "{reply}");
     let frame = frame_extent(&reply);
     assert!(frame[2] - frame[0] > 3000.0, "{frame:?}: {reply}");
     let (y0, y1) = payload_range(&reply, "y");
-    assert!(y0 > 0.0 && y1 > y0, "{y0} {y1}");
+    assert_eq!((y0, y1), (-300.0, -290.0));
 }
 
 #[test]
 fn a_log_axis_is_resampled_in_decades() {
     reset();
-    // Half a view beyond `{1, 100}` is one decade on each side. Padded linearly it would
-    // be `{-50, 150}`, whose lower bound has no logarithm: the evaluation fails and the
-    // client latches `resampleOff`, so the plot never re-samples again (measured on the
-    // emulator). Woxi pads its own log range the same way it is padded here.
+    // In drawing space `{1, 100}` is `[0, 2]` decades. Half a view on each side is `[-1, 3]`
+    // (`{0.1, 1000}` in Woxi's data space).
     let items = evaluate_all("LogLinearPlot[x, {x, 1, 100}]");
     let handle = handle_of(&items);
-    let reply = plot_request(&view_request(
-        "plot_refine",
-        handle,
-        (1.0, 100.0),
-        (0.0, 1.0),
-    ));
+    let reply = plot_request(&view_request("plot_refine", handle, (0.0, 2.0), (0.0, 1.0)));
     assert!(reply.contains("\"status\":\"ok\""), "{reply}");
     let (low, high) = payload_range(&reply, "d");
-    assert!((low - 0.1).abs() < 1e-6, "{low} {high}");
-    assert!((high - 1000.0).abs() < 1e-3, "{low} {high}");
+    assert!((low + 1.0).abs() < 1e-6, "{low} {high}");
+    assert!((high - 3.0).abs() < 1e-6, "{low} {high}");
 }
 
 #[test]
@@ -257,15 +250,12 @@ fn deep_pinch_views_render_without_failure() {
         &mut failures,
     );
 
-    // LogPlot deep pinch
+    // LogPlot deep pinch (drawing-space log10 bounds).
     let mut log_ranges = Vec::new();
     for step in 0..40 {
         let z = 1.2_f64.powi(step);
         let ly = 2.0 / z;
-        log_ranges.push((
-            (-2.0 / z, 2.0 / z),
-            (10f64.powf(1.0 - ly), 10f64.powf(1.0 + ly)),
-        ));
+        log_ranges.push(((-2.0 / z, 2.0 / z), (1.0 - ly, 1.0 + ly)));
     }
     probe(
         "LogPlot[Exp[x], {x, -5, 5}]",

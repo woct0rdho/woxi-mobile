@@ -63,25 +63,47 @@ fn frame_size(reply: &str) -> (f64, f64) {
     (0.0, 0.0)
 }
 
-/// The grid the canvas maps the points onto, read out of an item's layer payload.
-fn layer_grid(items: &str) -> [f64; 4] {
-    let at = items.find("\"data\":{\"x\":[").expect("layer payload") + 13;
-    let rest = &items[at..];
-    let numbers: Vec<f64> = rest[..rest.find(']').unwrap()]
-        .split(',')
-        .filter_map(|value| value.parse().ok())
-        .collect();
-    let after = rest[rest.find(']').unwrap() + 1..].to_string();
-    let at = after.find("\"y\":[").expect("y grid") + 5;
-    let tail = &after[at..];
-    let mut numbers: Vec<f64> = numbers;
-    numbers.extend(
-        tail[..tail.find(']').unwrap()]
-            .split(',')
-            .filter_map(|value| value.parse::<f64>().ok()),
+/// The drawing-space extent of every encoded `f64` sample in an item's layer payload:
+/// `[x_min, x_max, y_min, y_max]`.
+fn layer_extent(items: &str) -> [f64; 4] {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+
+    let val: serde_json::Value = serde_json::from_str(items).expect("valid json");
+    let data = if let Some(arr) = val.as_array() {
+        arr.iter()
+            .find_map(|item| item.get("data"))
+            .expect("item data")
+    } else {
+        val["content"].get("data").expect("reply data")
+    };
+    let series = data["s"].as_array().expect("series array");
+    let mut extent = [
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for entry in series {
+        let bytes = BASE64
+            .decode(entry["p"].as_str().expect("p"))
+            .expect("base64");
+        let (chunks, rem) = bytes.as_chunks::<16>();
+        assert!(rem.is_empty());
+        for chunk in chunks {
+            let x = f64::from_le_bytes(chunk[0..8].try_into().unwrap());
+            let y = f64::from_le_bytes(chunk[8..16].try_into().unwrap());
+            extent[0] = extent[0].min(x);
+            extent[1] = extent[1].max(x);
+            extent[2] = extent[2].min(y);
+            extent[3] = extent[3].max(y);
+        }
+    }
+    assert!(
+        extent.iter().all(|v| v.is_finite()),
+        "non-finite extent {extent:?}"
     );
-    assert_eq!(numbers.len(), 4, "grid");
-    [numbers[0], numbers[1], numbers[2], numbers[3]]
+    extent
 }
 
 /// The `x` or `y` range of a reply's plot payload.

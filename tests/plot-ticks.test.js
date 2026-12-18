@@ -112,7 +112,7 @@ test("needsDensify scales threshold by level and directionalPad biases toward mo
   // 20x zoom (ratio 0.05 < 0.0625) triggers level 2, including on y-axis alone.
   assert.equal(needsDensify({ x: [0, 100], y: [0, 5] }, samples, 1, basis), true);
   // movedShare captures upper-bound changes when lower bound stays anchored.
-  assert.equal(movedShare([0, 10], [0, 20], false), 1);
+  assert.equal(movedShare([0, 10], [0, 20]), 1);
   // directionalPad favors the direction of travel and respects the two-axis cap.
   const right = directionalPad(2, 1, false);
   assert.ok(right[1] > right[0] && right[1] <= 4);
@@ -121,9 +121,9 @@ test("needsDensify scales threshold by level and directionalPad biases toward mo
   assert.deepEqual(directionalPad(2, 0, false), [2, 2]);
   const two = directionalPad(1, 1, true);
   assert.ok(two[0] <= 1 && two[1] <= 1);
-  // Overflowing one log axis freezes only that axis, keeping the other axis movable.
-  const view = { id: 1, x: [0, 10], y: [1e300, 1e308] };
+  // Pushing one log axis past +MAX_LOG_EXPONENT clamps only that axis, keeping the other movable.
+  const view = { id: 1, x: [0, 10], y: [292, 300] };
   const moved = panViewFrom(view, -100, 1000, { a: 10, b: 0, d: -10, f: 0 }, { x: false, y: true });
   assert.deepEqual(moved.x, [10, 20]);
-  assert.deepEqual(moved.y, view.y);
+  assert.deepEqual(moved.y, [292, 300]);
 });

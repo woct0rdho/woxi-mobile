@@ -9,12 +9,13 @@ import { test } from "node:test";
 import {
   DENSIFY_MAX_LEVEL,
   fractionOf,
-  LOG_FALLBACK_DECADES,
+  MAX_LOG_EXPONENT,
   MAX_REFINE_PAD,
+  needsVerticalDetail,
   panViewFrom,
-  positiveView,
   REFINE_NEAR,
   refineKind,
+  refinePad,
   ZOOM_IN,
   zoomViewFrom,
 } from "../app/src/main/assets/www/js/plot-gesture.js";
@@ -30,7 +31,7 @@ import {
   tickPlace,
 } from "../app/src/main/assets/www/js/plot-layer.js";
 import { setFallbackMeasure } from "../app/src/main/assets/www/js/plot-metrics.js";
-import { U16_MAX } from "../app/src/main/assets/www/js/plot-samples.js";
+import { build as buildSamples } from "../app/src/main/assets/www/js/plot-samples.js";
 import { plotSummary } from "../app/src/main/assets/www/js/render-output.js";
 import { estimateWidth } from "./plot-metrics-fallback.js";
 
@@ -38,7 +39,7 @@ import { estimateWidth } from "./plot-metrics-fallback.js";
 setFallbackMeasure(estimateWidth);
 
 // `refineKind` is the production decision. This keeps the tests reading like the question.
-const needsRefine = (view, samples, log, basis) => refineKind(view, samples, log, basis) !== null;
+const needsRefine = (view, samples, basis) => refineKind(view, samples, basis) !== null;
 
 const FIXTURE = JSON.parse(
   fs.readFileSync(new URL("./fixtures/protocol.json", import.meta.url), "utf8")
@@ -107,13 +108,6 @@ test("a saved view keeps the range and the sample capability flags", () => {
     s: false,
     dn: true,
   });
-  // Repairing a stored log range keeps the capability flags that came with it.
-  const repaired = positiveView(
-    { id: 4, x: [0, 100], y: [-1, 1], s: true, dn: false },
-    { x: true }
-  );
-  assert.equal(repaired.s, true);
-  assert.equal(repaired.dn, false);
 });
 
 test("an axes plot keeps its frame whole and puts its labels in rails", () => {
@@ -434,22 +428,17 @@ test("an unlabeled axis mark still reserves its rail", () => {
 });
 
 test("a fill baseline follows its kind and the view it is drawn at", () => {
-  // `Axis` and `Value` are view-independent. `Bottom`/`Top` are the range the renderer is
-  // drawing now (Woxi's `reference_y(y_min, y_max)`), not the picture's original range.
+  // `Axis` and `Value` are view-independent. `Bottom`/`Top` follow the drawing-space view
+  // (already in decades on a log axis), matching Woxi's `reference_y(y_min, y_max)`.
   const view = { id: 1, x: [-1, 1], y: [2, 6] };
   const color = "#3D99CC";
   const fill = (kind, value) => ({ kind, value, color, opacity: 0.2 });
-  assert.equal(fillBaseline(fill("axis"), view, null), 0);
-  assert.equal(fillBaseline(fill("value", 5), view, null), 5);
-  assert.equal(fillBaseline(fill("bottom"), view, null), 2);
-  assert.equal(fillBaseline(fill("top"), view, null), 6);
+  assert.equal(fillBaseline(fill("axis"), view), 0);
+  assert.equal(fillBaseline(fill("value", 5), view), 5);
+  assert.equal(fillBaseline(fill("bottom"), view), 2);
+  assert.equal(fillBaseline(fill("top"), view), 6);
   // A fill without a kind (not a shape the engine emits) has no baseline to draw to.
-  assert.equal(fillBaseline({ value: 4, color, opacity: 0.2 }, view, null), null);
-  const log = { x: false, y: true };
-  assert.equal(fillBaseline(fill("bottom"), view, log), Math.log10(2));
-  assert.equal(fillBaseline(fill("top"), view, log), Math.log10(6));
-  // A `Value` is already in the drawing space (the engine took the logarithm).
-  assert.equal(fillBaseline(fill("value", 0.5), view, log), 0.5);
+  assert.equal(fillBaseline({ value: 4, color, opacity: 0.2 }, view), null);
 });
 
 test("a later scene is drawn in the first scene's layout", () => {
@@ -1029,8 +1018,8 @@ test("a zoom keeps its anchor under the finger on either axis type (I1)", () => 
     const log = { x: next() < 0.5, y: next() < 0.5 };
     const view = {
       id: 3,
-      x: log.x ? [0.01 + next(), 10 + 100 * next()] : [-10 + 2 * next(), 2 + 10 * next()],
-      y: log.y ? [0.01 + next(), 10 + 100 * next()] : [-10 + 2 * next(), 2 + 10 * next()],
+      x: [-10 + 2 * next(), 2 + 10 * next()],
+      y: [-10 + 2 * next(), 2 + 10 * next()],
     };
     const scene = sceneOf(next);
     const box = boxOf(scene);
@@ -1039,54 +1028,65 @@ test("a zoom keeps its anchor under the finger on either axis type (I1)", () => 
     const factor = 0.3 + 2.5 * next();
     const zoomed = zoomViewFrom(view, factor, fx, fy, log);
     assert.ok(zoomed, `zoom ${i}`);
-    const axisValue = (logarithmic, value) => (logarithmic ? Math.log10(value) : value);
-    // The anchor is a fraction of each axis (of its decades on a log axis), from the left and from
-    // the top. It may sit outside the range.
-    const fromFraction = (logarithmic, low, high, fraction, fromTop) => {
-      const a = axisValue(logarithmic, low);
-      const b = axisValue(logarithmic, high);
-      const value = fromTop ? b - fraction * (b - a) : a + fraction * (b - a);
-      return logarithmic ? Math.pow(10, value) : value;
-    };
     const anchor = [
-      fromFraction(log.x, view.x[0], view.x[1], fx, false),
-      fromFraction(log.y, view.y[0], view.y[1], fy, true),
+      view.x[0] + fx * (view.x[1] - view.x[0]),
+      view.y[1] - fy * (view.y[1] - view.y[0]),
     ];
-    const mapping = dataMapping(view, scene, box, 1, log);
+    const mapping = dataMapping(view, scene, box, 1);
     if (!mapping) continue;
     const anchorPixels = {
-      x: mapping.a * axisValue(log.x, anchor[0]) + mapping.b,
-      y: mapping.d * axisValue(log.y, anchor[1]) + mapping.f,
+      x: mapping.a * anchor[0] + mapping.b,
+      y: mapping.d * anchor[1] + mapping.f,
     };
-    const after = fractionOf(zoomed, mapping, anchorPixels.x, anchorPixels.y, log);
+    const after = fractionOf(zoomed, mapping, anchorPixels.x, anchorPixels.y);
     assert.ok(Math.abs(after.fx - fx) < 1e-9, `case ${i}: fx ${after.fx} vs ${fx}`);
     assert.ok(Math.abs(after.fy - fy) < 1e-9, `case ${i}: fy ${after.fy} vs ${fy}`);
   }
 });
 
-test("a logarithmic view never reaches a non-positive bound (I7)", () => {
+test("a logarithmic view stays within ±MAX_LOG_EXPONENT across pans and zooms (I7)", () => {
   const next = sequence(0x1ce);
   for (let i = 0; i < CASES; i += 1) {
     const log = { x: true, y: true };
     const view = {
       id: 4,
-      x: [Math.pow(10, -300 + 300 * next()), Math.pow(10, -100 + 100 * next())],
-      y: [Math.pow(10, -300 + 300 * next()), Math.pow(10, -100 + 100 * next())],
+      x: [-300 + 300 * next(), -100 + 400 * next()],
+      y: [-300 + 300 * next(), -100 + 400 * next()],
     };
     if (!(view.x[0] < view.x[1] && view.y[0] < view.y[1])) continue;
     const scene = sceneOf(next);
     const box = boxOf(scene);
-    const mapping = dataMapping(view, scene, box, 1, log);
+    const mapping = dataMapping(view, scene, box, 1);
     if (!mapping) continue;
     const panned = panViewFrom(view, (next() - 0.5) * 4000, (next() - 0.5) * 4000, mapping, log);
     if (panned) {
-      assert.ok(panned.x[0] > 0 && panned.x[1] > panned.x[0], `case ${i}: ${panned.x}`);
-      assert.ok(panned.y[0] > 0 && panned.y[1] > panned.y[0], `case ${i}: ${panned.y}`);
+      assert.ok(
+        panned.x[0] >= -MAX_LOG_EXPONENT &&
+          panned.x[1] <= MAX_LOG_EXPONENT &&
+          panned.x[1] > panned.x[0],
+        `case ${i}: ${panned.x}`
+      );
+      assert.ok(
+        panned.y[0] >= -MAX_LOG_EXPONENT &&
+          panned.y[1] <= MAX_LOG_EXPONENT &&
+          panned.y[1] > panned.y[0],
+        `case ${i}: ${panned.y}`
+      );
     }
     const zoomed = zoomViewFrom(view, 0.2 + 3 * next(), 0.5, 0.5, log);
     assert.ok(zoomed, `zoom ${i}`);
-    assert.ok(zoomed.x[0] > 0 && zoomed.x[1] > zoomed.x[0], `case ${i}: ${zoomed.x}`);
-    assert.ok(zoomed.y[0] > 0 && zoomed.y[1] > zoomed.y[0], `case ${i}: ${zoomed.y}`);
+    assert.ok(
+      zoomed.x[0] >= -MAX_LOG_EXPONENT &&
+        zoomed.x[1] <= MAX_LOG_EXPONENT &&
+        zoomed.x[1] > zoomed.x[0],
+      `case ${i}: ${zoomed.x}`
+    );
+    assert.ok(
+      zoomed.y[0] >= -MAX_LOG_EXPONENT &&
+        zoomed.y[1] <= MAX_LOG_EXPONENT &&
+        zoomed.y[1] > zoomed.y[0],
+      `case ${i}: ${zoomed.y}`
+    );
   }
 });
 
@@ -1099,7 +1099,7 @@ test("a re-sample is asked for only when the samples cannot serve the view (I2)"
     const samples = { s: true, dn: false, d: [d0, d1] };
     const view = { x: [d0 + width * next(), d0 + width * next()], y: [0, 1] };
     if (!(view.x[0] < view.x[1])) continue;
-    const due = needsRefine(view, samples, null, { x: width, y: 1 });
+    const due = needsRefine(view, samples, { x: width, y: 1 });
     const outside = view.x[0] < d0 || view.x[1] > d1;
     const margin = Math.min(view.x[0] - d0, d1 - view.x[1]);
     const narrow = view.x[1] - view.x[0] < width * ZOOM_IN;
@@ -1109,17 +1109,270 @@ test("a re-sample is asked for only when the samples cannot serve the view (I2)"
       `case ${i}: ${JSON.stringify(view)} against ${JSON.stringify(samples.d)}`
     );
     assert.equal(
-      needsRefine(view, { s: false, dn: false, d: [d0, d1] }, null, { x: width, y: 1 }),
+      needsRefine(view, { s: false, dn: false, d: [d0, d1] }, { x: width, y: 1 }),
       false
     );
   }
 });
 
 test("the protocol constants agree with the shared fixture", () => {
-  assert.equal(LOG_FALLBACK_DECADES, FIXTURE.log_fallback_decades);
-  assert.equal(U16_MAX, FIXTURE.u16_max);
+  assert.equal(MAX_LOG_EXPONENT, FIXTURE.max_log_exponent);
   assert.equal(REFINE_NEAR, FIXTURE.refine_near);
   assert.equal(ZOOM_IN, FIXTURE.zoom_in);
   assert.equal(DENSIFY_MAX_LEVEL, FIXTURE.densify_max_level);
   assert.equal(MAX_REFINE_PAD, FIXTURE.max_refine_pad);
+});
+
+function encodeF64Pairs(pairs) {
+  const bytes = new Uint8Array(pairs.length * 16);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < pairs.length; i += 1) {
+    view.setFloat64(i * 16, pairs[i][0], true);
+    view.setFloat64(i * 16 + 8, pairs[i][1], true);
+  }
+  return Buffer.from(bytes).toString("base64");
+}
+
+test("f64 sample decoding keeps full precision across extreme ranges and rejects malformed buffers", () => {
+  const pairs = [
+    [-2, Math.exp(-2)],
+    [0, 1],
+    [2, Math.exp(2)],
+    [24, Math.exp(24)],
+  ];
+  const prepared = buildSamples({
+    ok: true,
+    lx: false,
+    ly: false,
+    x: [-2, 24],
+    y: [Math.exp(-2), Math.exp(24)],
+    s: [{ c: "#5e81b5", w: 0.005, p: encodeF64Pairs(pairs) }],
+  });
+  assert.ok(prepared);
+  const pts = prepared.series[0].points;
+  assert.equal(pts.length, 8);
+  assert.equal(pts[2], 0);
+  assert.equal(pts[3], 1);
+  assert.equal(pts[5], Math.exp(2));
+  assert.equal(pts[7], Math.exp(24));
+
+  // Odd byte count (not a multiple of 16) and non-finite coordinates are refused.
+  assert.equal(
+    buildSamples({
+      ok: true,
+      x: [0, 1],
+      y: [0, 1],
+      s: [{ c: "#5e81b5", w: 0.005, p: Buffer.from(new Uint8Array(12)).toString("base64") }],
+    }),
+    null
+  );
+  assert.equal(
+    buildSamples({
+      ok: true,
+      x: [0, 1],
+      y: [0, 1],
+      s: [{ c: "#5e81b5", w: 0.005, p: encodeF64Pairs([[0, Number.POSITIVE_INFINITY]]) }],
+    }),
+    null
+  );
+});
+
+test("f64 drawing-space clipping keeps extreme off-screen strokes and fills within f32 bounds", () => {
+  const scene = {
+    box: [0, 0, 1000, 1000],
+    frame: [100, 100, 800, 800],
+    rect: [100, 900, 900, 100],
+    bg: "#FFFFFF",
+    fs: { c: "#666666", w: 2 },
+    lines: [],
+    ticks: [],
+    texts: [],
+  };
+  const layout = layoutOf(scene);
+  const drawn = normalize(scene, layout);
+  const box = { x: layout.box[0], y: layout.box[1], width: layout.box[2], height: layout.box[3] };
+  // Off-screen coordinates exceed IEEE-754 f32 max (3.4e38) like `Gamma[37]` or `Exp[700]`.
+  const prepared = buildSamples({
+    ok: true,
+    lx: false,
+    ly: false,
+    x: [-1, 37],
+    y: [-10, 1e300],
+    s: [
+      {
+        c: "#5e81b5",
+        w: 0.005,
+        f: { k: "axis", c: "#5e81b5", o: 0.2 },
+        p: encodeF64Pairs([
+          [-1, 0.5],
+          [0, 1.0],
+          [1, 2.0],
+          [2, 5.0],
+          [3, 20.0],
+          [37, 1.38e43],
+          [700, 1e300],
+        ]),
+      },
+    ],
+  });
+  assert.ok(prepared);
+  const coords = [];
+  let strokes = 0;
+  let fills = 0;
+  const context = {
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    setTransform() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    save() {},
+    restore() {},
+    beginPath() {},
+    rect() {},
+    clip() {},
+    closePath() {},
+    setLineDash() {},
+    moveTo(x, y) {
+      coords.push([x, y]);
+    },
+    lineTo(x, y) {
+      coords.push([x, y]);
+    },
+    stroke() {
+      strokes += 1;
+    },
+    fill() {
+      fills += 1;
+    },
+    fillText() {},
+    arc() {},
+  };
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    const ok = paint(
+      {
+        canvas: { width: 0, height: 0, style: {} },
+        context,
+        scene: drawn,
+        prepared,
+        log: { x: false, y: false },
+        box,
+        rect: { width: box.width, height: box.height },
+        scale: 1,
+        labelLayer: null,
+        labelKey: "",
+      },
+      { id: 1, x: [-1, 4], y: [0, 10] },
+      false
+    );
+    assert.equal(ok, true);
+  } finally {
+    delete globalThis.window;
+  }
+  assert.ok(strokes > 0, "visible clipped curve should stroke");
+  assert.ok(fills > 0, "visible clipped fill polygon should fill");
+  assert.ok(coords.length >= 6, "clipped stroke and fill emitted vertices");
+  for (const [cx, cy] of coords) {
+    assert.ok(
+      Number.isFinite(cx) && Number.isFinite(cy) && Math.abs(cx) < 1e5 && Math.abs(cy) < 1e5,
+      `canvas coordinate escaped safe f32 bounds: (${cx}, ${cy})`
+    );
+  }
+});
+
+test("pure vertical pans keep x locked while deep plunges and vertical zooms trigger tight refines", () => {
+  // Initial 2% `PlotRangePadding` puts `view.x` slightly outside `samples.d`. A pure vertical pan
+  // leaves `view.x === initialX` and must not trigger a 6-view horizontal coverage refine.
+  const samples = { s: true, dn: false, d: [1e-7, 5] };
+  const initialX = [-0.1, 5.1];
+  const basis = { x: 5.2, y: 3.1 };
+  assert.equal(refineKind({ x: [-0.1, 5.1], y: [-4, -1] }, samples, basis, { initialX }), null);
+  // Moving x even slightly unlocks horizontal coverage refinement.
+  assert.equal(
+    refineKind({ x: [0.0, 5.2], y: [-4, -1] }, samples, basis, { initialX }),
+    "coverage"
+  );
+  // A 4x vertical zoom-in on a 1D plot triggers a tight resolution refine.
+  assert.equal(
+    refineKind({ x: [-0.1, 5.1], y: [-1, -0.5] }, samples, basis, { initialX }),
+    "resolution"
+  );
+
+  // Bounded `Sin[x]` panned into empty space above or below never triggers vertical refinement.
+  const sinPrepared = {
+    series: [{ scatter: false, points: new Float64Array([-5, 0, -2, -1, 0, 0, 2, 1, 5, 0]) }],
+  };
+  assert.equal(
+    needsVerticalDetail(
+      { x: [-5, 5], y: [5, 10] },
+      sinPrepared,
+      { s: true, d: [-5, 5] },
+      [-1.05, 1.05]
+    ),
+    false
+  );
+  assert.equal(
+    needsVerticalDetail(
+      { x: [-5, 5], y: [-10, -5] },
+      sinPrepared,
+      { s: true, d: [-5, 5] },
+      [-1.05, 1.05]
+    ),
+    false
+  );
+
+  // A plunging `LogPlot[Sin[x]]` curve refined down to `-12` decades needs no refine at `[-4, -2]`,
+  // then triggers a tight `vertical` refine when panned near `-12`.
+  const logPts = [];
+  for (let d = 0; d >= -12; d -= 0.25) logPts.push(1.0 + Math.pow(10, d), d);
+  const logPrepared = { series: [{ scatter: false, points: new Float64Array(logPts) }] };
+  assert.equal(
+    needsVerticalDetail({ x: [0, 4], y: [-4, -2] }, logPrepared, { s: true, d: [0, 4] }, [-2, 0]),
+    false
+  );
+  assert.equal(
+    refineKind(
+      { x: [0, 4], y: [-12, -10] },
+      { s: true, d: [0, 4] },
+      { x: 4, y: 2 },
+      { initialX: [0, 4], prepared: logPrepared, sampledY: [-2, 0] }
+    ),
+    "vertical"
+  );
+  assert.equal(refinePad("vertical", false, 5, 200, false), 0.5);
+
+  // A visibly wide coarse vertical chord across the newly panned viewport triggers vertical
+  // refinement, while a sub-pixel vertical asymptote already extending past the margin does not.
+  const coarseLog = {
+    series: [{ scatter: false, points: new Float64Array([1e-7, -16.1, 0.08, -2.5, 5, 1.6]) }],
+  };
+  assert.equal(
+    needsVerticalDetail({ x: [-0.1, 5.1], y: [-10, -5] }, coarseLog, samples, [-1.5, 1.6]),
+    true
+  );
+  const thinAsymptote = {
+    series: [
+      {
+        scatter: false,
+        points: new Float64Array([0.005, 200, 0.01, 100, 0.02, 50, 0.03, 33, 0.1, 10, 2, 0.5]),
+      },
+    ],
+  };
+  assert.equal(
+    needsVerticalDetail(
+      { x: [-2, 2], y: [45, 58] },
+      thinAsymptote,
+      { s: true, d: [-2, 2] },
+      [-10, 10]
+    ),
+    false
+  );
 });

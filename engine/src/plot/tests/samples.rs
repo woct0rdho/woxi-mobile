@@ -1,17 +1,128 @@
 use super::reset;
-use super::{handle_of, layer_grid, payload_range, view_request};
+use super::{handle_of, layer_extent, payload_range, view_request};
 use crate::eval::evaluate_all;
 use crate::plot::plot_request;
 
 #[test]
-fn a_log_plot_quantizes_in_log_space() {
+fn a_log_plot_encodes_in_log_space() {
     reset();
     let items = evaluate_all("LogPlot[Exp[x], {x, 0, 3}]");
     assert!(items.contains("\"ly\":true"), "{items}");
-    let grid = layer_grid(&items);
-    // The vertical grid is the logarithm of the sampled y range, so a point decodes
+    let grid = layer_extent(&items);
+    // The vertical extent is the logarithm of the sampled y range, so points decode directly
     // to log10(y) and the frontend needs no axis knowledge.
     assert!(grid[3] > 0.5 && grid[3] < 2.0, "{grid:?}");
+}
+
+#[test]
+fn f64_samples_preserve_precision_across_extreme_offscreen_values() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+
+    reset();
+    let items = evaluate_all("Plot[Exp[x], {x, -2, 3}]");
+    let handle = handle_of(&items);
+    // Pan right with a wide pad so off-screen samples reach `Exp[24] ≈ 2.6e10`. Under the old
+    // `u16` grid, `Exp[0..3]` quantized to 0. Raw `f64` keeps full precision.
+    let req = format!(
+        "{{\"msg_type\":\"plot_refine\",\"content\":{{\"handle\":{handle},\"x\":[0,5],\"y\":[0,20],\"pd\":[0.5,4]}}}}"
+    );
+    let reply = plot_request(&req);
+    assert!(reply.contains("\"status\":\"ok\""), "{reply}");
+    let val: serde_json::Value = serde_json::from_str(&reply).expect("json");
+    let p_b64 = val["content"]["data"]["s"][0]["p"].as_str().expect("p");
+    let bytes = BASE64.decode(p_b64).expect("base64");
+    let (chunks, rem) = bytes.as_chunks::<16>();
+    assert!(rem.is_empty());
+    let mut visible_checked = 0usize;
+    for chunk in chunks {
+        let x = f64::from_le_bytes(chunk[0..8].try_into().unwrap());
+        let y = f64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        if (0.0..=3.0).contains(&x) {
+            assert!(
+                (y - x.exp()).abs() < 1e-10,
+                "precision lost at x={x}: got {y}, expected {}",
+                x.exp()
+            );
+            visible_checked += 1;
+        }
+    }
+    assert!(
+        visible_checked >= 10,
+        "expected >= 10 visible Exp[x] samples, got {visible_checked}"
+    );
+
+    // `Plot[Gamma[x], {x, -4, 4}]` padded right hits huge `Gamma[36]` values off-screen while
+    // keeping finite visible points intact.
+    reset();
+    let g_items = evaluate_all("Plot[Gamma[x], {x, -4, 4}]");
+    let g_handle = handle_of(&g_items);
+    let g_req = format!(
+        "{{\"msg_type\":\"plot_refine\",\"content\":{{\"handle\":{g_handle},\"x\":[-2,6],\"y\":[-5,5],\"pd\":[0.5,4]}}}}"
+    );
+    let g_reply = plot_request(&g_req);
+    assert!(g_reply.contains("\"status\":\"ok\""), "{g_reply}");
+    let g_val: serde_json::Value = serde_json::from_str(&g_reply).expect("json");
+    assert_eq!(g_val["content"]["data"]["ok"], true);
+    let series = g_val["content"]["data"]["s"].as_array().unwrap();
+    let mut good_visible = 0usize;
+    for s in series {
+        let b = BASE64.decode(s["p"].as_str().unwrap()).unwrap();
+        let (chunks, rem) = b.as_chunks::<16>();
+        assert!(rem.is_empty());
+        for chunk in chunks {
+            let x = f64::from_le_bytes(chunk[0..8].try_into().unwrap());
+            let y = f64::from_le_bytes(chunk[8..16].try_into().unwrap());
+            assert!(x.is_finite() && y.is_finite());
+            if (0.5..=4.0).contains(&x) && y.abs() < 20.0 {
+                good_visible += 1;
+            }
+        }
+    }
+    assert!(
+        good_visible >= 10,
+        "expected >= 10 visible Gamma[x] samples, got {good_visible}"
+    );
+}
+
+#[test]
+fn one_axis_resample_sets_max_recursion_without_overriding_user_value() {
+    use crate::plot::sample::{capture_statement, rewrite_sampling, RewriteSpec};
+
+    let auto = capture_statement("LogPlot[Sin[x], {x, 0, 4 Pi}]")
+        .held
+        .unwrap();
+    let mut path = Vec::new();
+    let rewritten = rewrite_sampling(
+        &auto.expr,
+        &auto.sites,
+        &mut path,
+        RewriteSpec {
+            view: ((0.0, 12.0), (1e-4, 1.0)),
+            sampled: ((-6.0, 18.0), (1e-6, 100.0)),
+            min_points: None,
+        },
+    );
+    let text = woxi::syntax::expr_to_string(&rewritten);
+    assert!(text.contains("MaxRecursion -> 15"), "{text}");
+
+    let explicit = capture_statement("Plot[Sin[x], {x, 0, 4 Pi}, MaxRecursion -> 2]")
+        .held
+        .unwrap();
+    path.clear();
+    let rewritten_user = rewrite_sampling(
+        &explicit.expr,
+        &explicit.sites,
+        &mut path,
+        RewriteSpec {
+            view: ((0.0, 12.0), (-1.0, 1.0)),
+            sampled: ((-6.0, 18.0), (-2.0, 2.0)),
+            min_points: None,
+        },
+    );
+    let user_text = woxi::syntax::expr_to_string(&rewritten_user);
+    assert!(user_text.contains("MaxRecursion -> 2"), "{user_text}");
+    assert!(!user_text.contains("MaxRecursion -> 15"), "{user_text}");
 }
 
 #[test]
@@ -68,7 +179,7 @@ fn a_plot_sends_its_points_in_data_coordinates() {
     let items = evaluate_all("Plot[Sin[x], {x, -5, 5}]");
     assert!(items.contains("\"ok\":true"), "{items}");
     assert!(items.contains("\"p\":\""), "{items}");
-    let grid = layer_grid(&items);
+    let grid = layer_extent(&items);
     // The grid is the extent of the curve itself, in data coordinates.
     assert!((grid[0] + 5.0).abs() < 0.01, "x0 {} in {items}", grid[0]);
     assert!((grid[1] - 5.0).abs() < 0.01, "x1 {} in {items}", grid[1]);
@@ -127,7 +238,7 @@ fn a_two_axis_plot_sends_its_points_unmirrored() {
     // it survived until an asymmetric test). `plot_layer` undoes it, so the grid of
     // the point layer is the curve's own extent - y in [0, 3], not [-3, 0].
     let items = evaluate_all("ContourPlot[y - x^2 == 0, {x, -3, 3}, {y, -3, 3}]");
-    let grid = layer_grid(&items);
+    let grid = layer_extent(&items);
     assert!(
         grid[2] > -0.01 && grid[2] < 0.01,
         "y0 {} in {items}",
@@ -146,7 +257,7 @@ fn a_two_axis_plot_sends_its_points_unmirrored() {
         (0.0, 6.0),
     ));
     assert!(reply.contains("\"status\":\"ok\""), "{reply}");
-    let grid = layer_grid(&reply);
+    let grid = layer_extent(&reply);
     // The reply pads its samples by half a view, so the curve runs past the view it
     // was asked for: here up to 9, while the view stops at 6. It also starts at 0,
     // never below (a mirrored curve would be).

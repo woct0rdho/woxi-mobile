@@ -19,10 +19,14 @@ pub(crate) fn json_str(text: &str) -> String {
 }
 
 pub(crate) fn json_number(value: f64) -> String {
-    if value.is_finite() {
-        format!("{value}")
+    if !value.is_finite() {
+        return "null".to_string();
+    }
+    let abs = value.abs();
+    if abs != 0.0 && !(1e-6..1e15).contains(&abs) {
+        format!("{value:e}")
     } else {
-        "null".to_string()
+        format!("{value}")
     }
 }
 

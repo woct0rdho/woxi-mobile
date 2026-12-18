@@ -21,7 +21,9 @@ pub(super) fn scene_of_axes(statement: &str, two_axis: bool) -> Option<String> {
         return None;
     };
     let source = source.as_ref()?;
-    scene(svg, source, (source.x_range, source.y_range), two_axis).map(|scene| scene.json())
+    let draw_view = crate::plot::frame::DrawSpace::from_source(source)
+        .to_drawing_view((source.x_range, source.y_range))?;
+    scene(svg, source, draw_view, two_axis).map(|scene| scene.json())
 }
 
 fn numbers_after(json: &str, needle: &str) -> Vec<f64> {
@@ -63,7 +65,8 @@ pub(super) fn scene_obj_at(statement: &str, view: ((f64, f64), (f64, f64))) -> O
         return None;
     };
     let source = source.as_ref()?;
-    scene(svg, source, view, false)
+    let draw_view = crate::plot::frame::DrawSpace::from_source(source).to_drawing_view(view)?;
+    scene(svg, source, draw_view, false)
 }
 
 fn scene_at(statement: &str, view: ((f64, f64), (f64, f64))) -> Option<String> {

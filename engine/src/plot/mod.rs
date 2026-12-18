@@ -11,6 +11,7 @@
 //!   and the samples the canvas draws, as one payload.
 //! - [`handle`]: the registry of stored plots, the requests that re-render or re-sample
 //!   one, and the `plot_*` protocol the frontend drives them with.
+//! - [`refine`]: proof-of-concept boundary, pole, and cusp refinement on 1D curve samples.
 //! - [`sample`]: the statement a gesture re-runs - its plot calls, the iterator arguments
 //!   that describe the axes, and the option rules that bind them to a range.
 //! - [`scene`]: the SVG picture as the data the client draws: its reader, its layout and
@@ -20,6 +21,7 @@
 pub(crate) mod expr;
 mod frame;
 mod handle;
+mod refine;
 mod sample;
 mod scene;
 

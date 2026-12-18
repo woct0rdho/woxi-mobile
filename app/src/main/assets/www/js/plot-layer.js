@@ -119,30 +119,22 @@ function rethemeScene(scene, isDark) {
   };
 }
 
-// A coordinate in the space the gesture maths works in: data units, or decades on a
-// logarithmic axis.
-function axisValue(logarithmic, value) {
-  return logarithmic ? Math.log10(value) : value;
-}
-
-// The affine from the drawing space (data units, or decades) to the picture's own user units,
-// for the range `view` drawn onto the scene's data rectangle. `ax`/`ay` carry the sign: the
-// picture's y axis grows downward, so the lowest data value maps to the larger user y.
+// The affine from the drawing space (data units, or `log10` decades on a log axis) to the
+// picture's own user units, for the drawing-space range `view` drawn onto the scene's data
+// rectangle. `ax`/`ay` carry the sign: the picture's y axis grows downward, so the lowest value
+// maps to the larger user y.
 /**
  * @param {import('./types.js').Scene} scene
  * @param {import('./types.js').View} view
- * @param {import('./types.js').LogAxes|null} log
  * @returns {{ ax: number, bx: number, ay: number, by: number }|null}
  */
-function sceneMapping(scene, view, log) {
+function sceneMapping(scene, view) {
   if (!scene || !scene.rect || !view || !view.x || !view.y) return null;
   const rect = scene.rect;
-  const logX = !!(log && log.x);
-  const logY = !!(log && log.y);
-  const x0 = axisValue(logX, view.x[0]);
-  const x1 = axisValue(logX, view.x[1]);
-  const y0 = axisValue(logY, view.y[0]);
-  const y1 = axisValue(logY, view.y[1]);
+  const x0 = view.x[0];
+  const x1 = view.x[1];
+  const y0 = view.y[0];
+  const y1 = view.y[1];
   if (!(x1 > x0) || !(y1 > y0)) return null;
   const ax = (rect[2] - rect[0]) / (x1 - x0);
   const bx = rect[0] - ax * x0;
@@ -152,39 +144,25 @@ function sceneMapping(scene, view, log) {
   return { ax: ax, bx: bx, ay: ay, by: by };
 }
 
-// Data -> screen pixels for the range being drawn: `screenX = a * x + b` and
-// `screenY = d * y + f`, in CSS pixels of the canvas. `log` says which axes are decades rather
-// than data units. The picture's data rectangle is `scene.rect`. The mapping does not copy it.
-//
-// `scene`, `box` and `scale` are what the handle carries: the scene, the pinned box in user
-// units, and the CSS pixels per user unit.
+// Drawing space -> screen pixels for the range being drawn: `screenX = a * x + b` and
+// `screenY = d * y + f`, in CSS pixels of the canvas.
 /**
  * @param {import('./types.js').View} view
  * @param {import('./types.js').Scene} scene
  * @param {import('./types.js').UserRect} box
  * @param {number} scale
- * @param {import('./types.js').LogAxes|null} log
  * @returns {import('./types.js').Mapping|null}
  */
-function dataMapping(view, scene, box, scale, log) {
+function dataMapping(view, scene, box, scale) {
   if (!scene || !scene.rect || !box || !(scale > 0)) return null;
-  if (!view || !view.x || !view.y) return null;
-  const logX = !!(log && log.x);
-  const logY = !!(log && log.y);
-  if (logX && (!(view.x[0] > 0) || !(view.x[1] > 0))) return null;
-  if (logY && (!(view.y[0] > 0) || !(view.y[1] > 0))) return null;
-  const x0 = axisValue(logX, view.x[0]);
-  const x1 = axisValue(logX, view.x[1]);
-  const y0 = axisValue(logY, view.y[0]);
-  const y1 = axisValue(logY, view.y[1]);
-  const map = sceneMapping(scene, view, log);
-  if (!(x1 > x0) || !(y1 > y0) || !map) return null;
-  const a = map.ax * scale;
-  const b = (map.bx - box.x) * scale;
-  const d = map.ay * scale;
-  const f = (map.by - box.y) * scale;
-  // The drawing space is data units, or decades: a log axis maps through its logarithm.
-  return { a: a, b: b, d: d, f: f };
+  const map = sceneMapping(scene, view);
+  if (!map) return null;
+  return {
+    a: map.ax * scale,
+    b: (map.bx - box.x) * scale,
+    d: map.ay * scale,
+    f: (map.by - box.y) * scale,
+  };
 }
 
 // Extra room kept beyond a label's extent, as a fraction of its font size, so that a wider value
@@ -235,15 +213,14 @@ function axisPosition(line, mapping, log, frame, rails) {
 /**
  * @param {{ kind: 'axis'|'bottom'|'top'|'value', value?: number }|null} fill
  * @param {import('./types.js').View} view
- * @param {import('./types.js').LogAxes|null} log
  * @returns {number|null}
  */
-function fillBaseline(fill, view, log) {
+function fillBaseline(fill, view) {
   if (!fill) return null;
   const y = view && view.y;
   if (fill.kind === "axis") return 0;
-  if (fill.kind === "bottom" && y) return axisValue(log && log.y, y[0]);
-  if (fill.kind === "top" && y) return axisValue(log && log.y, y[1]);
+  if (fill.kind === "bottom" && y) return y[0];
+  if (fill.kind === "top" && y) return y[1];
   if (fill.kind === "value" && typeof fill.value === "number") return fill.value;
   return null;
 }
@@ -697,34 +674,244 @@ function unmount(handle) {
   handle.mathKey = "";
 }
 
-// The curve closed down to a horizontal baseline, for `Filling`.
-function fillPath(series, matrix, baseline) {
-  const out = new Path2D();
-  const points = series.points;
-  const firstX = points[0] * matrix.a + matrix.e;
-  out.moveTo(firstX, baseline);
-  for (let i = 0; i < series.count; i += 1) {
-    out.lineTo(points[i * 2] * matrix.a + matrix.e, points[i * 2 + 1] * matrix.d + matrix.f);
+// Clips a drawing-space polygon against one axis-aligned half-plane (Sutherland-Hodgman), so
+// steep fills (`Exp[x]`, `Gamma[x]`, `1/x`) never pass `f32`-overflowing coordinates to Skia.
+function clipPolyEdge(poly, axis, limit, keepGreater) {
+  const n = poly.length / 2;
+  if (n < 3) return [];
+  const out = [];
+  let ax = poly[(n - 1) * 2];
+  let ay = poly[(n - 1) * 2 + 1];
+  let aIn = keepGreater
+    ? axis === 0
+      ? ax >= limit
+      : ay >= limit
+    : axis === 0
+      ? ax <= limit
+      : ay <= limit;
+  for (let i = 0; i < n; i += 1) {
+    const bx = poly[i * 2];
+    const by = poly[i * 2 + 1];
+    const bIn = keepGreater
+      ? axis === 0
+        ? bx >= limit
+        : by >= limit
+      : axis === 0
+        ? bx <= limit
+        : by <= limit;
+    if (aIn !== bIn) {
+      let ix;
+      let iy;
+      if (axis === 0) {
+        const dx = bx - ax;
+        const t = dx !== 0 && Number.isFinite(dx) ? (limit - ax) / dx : 0.5;
+        ix = limit;
+        iy = ay + t * (by - ay);
+      } else {
+        const dy = by - ay;
+        const t = dy !== 0 && Number.isFinite(dy) ? (limit - ay) / dy : 0.5;
+        ix = ax + t * (bx - ax);
+        iy = limit;
+      }
+      if (Number.isFinite(ix) && Number.isFinite(iy)) out.push(ix, iy);
+    }
+    if (bIn) out.push(bx, by);
+    ax = bx;
+    ay = by;
+    aIn = bIn;
   }
-  out.lineTo(points[(series.count - 1) * 2] * matrix.a + matrix.e, baseline);
-  out.closePath();
   return out;
 }
 
+// Clips and fills a drawing-space polygon inside `[dMinX, dMaxX] × [dMinY, dMaxY]` in `f64`
+// before mapping to Canvas user coordinates.
+function fillClippedPolygon(context, poly, mapping, dMinX, dMinY, dMaxX, dMaxY) {
+  const n = poly.length / 2;
+  if (n < 3) return;
+  let allInside = true;
+  for (let i = 0; i < n; i += 1) {
+    const x = poly[i * 2];
+    const y = poly[i * 2 + 1];
+    if (x < dMinX || x > dMaxX || y < dMinY || y > dMaxY) {
+      allInside = false;
+      break;
+    }
+  }
+  let clipped = poly;
+  if (!allInside) {
+    clipped = clipPolyEdge(clipped, 0, dMinX, true);
+    clipped = clipPolyEdge(clipped, 0, dMaxX, false);
+    clipped = clipPolyEdge(clipped, 1, dMinY, true);
+    clipped = clipPolyEdge(clipped, 1, dMaxY, false);
+  }
+  const m = clipped.length / 2;
+  if (m < 3) return;
+  const ax = mapping.ax;
+  const bx = mapping.bx;
+  const ay = mapping.ay;
+  const by = mapping.by;
+  context.beginPath();
+  context.moveTo(clipped[0] * ax + bx, clipped[1] * ay + by);
+  for (let i = 1; i < m; i += 1) {
+    context.lineTo(clipped[i * 2] * ax + bx, clipped[i * 2 + 1] * ay + by);
+  }
+  context.closePath();
+  context.fill();
+}
+
+// The curve closed down to a horizontal baseline, for `Filling`.
+function fillSeriesToBaseline(context, series, mapping, baseline, dMinX, dMinY, dMaxX, dMaxY) {
+  const points = series.points;
+  const count = series.count;
+  if (count < 2) return;
+  const base = Math.max(dMinY, Math.min(dMaxY, baseline));
+  const poly = new Array((count + 2) * 2);
+  poly[0] = points[0];
+  poly[1] = base;
+  for (let i = 0; i < count; i += 1) {
+    poly[(i + 1) * 2] = points[i * 2];
+    poly[(i + 1) * 2 + 1] = points[i * 2 + 1];
+  }
+  poly[(count + 1) * 2] = points[(count - 1) * 2];
+  poly[(count + 1) * 2 + 1] = base;
+  fillClippedPolygon(context, poly, mapping, dMinX, dMinY, dMaxX, dMaxY);
+}
+
 // The region between two single-run curves, for `Filling -> {i -> {j}}`.
-function fillBetweenPath(series, target, matrix) {
-  const out = new Path2D();
+function fillBetweenSeries(context, series, target, mapping, dMinX, dMinY, dMaxX, dMaxY) {
   const a = series.points;
   const b = target.points;
-  out.moveTo(a[0] * matrix.a + matrix.e, a[1] * matrix.d + matrix.f);
-  for (let i = 1; i < series.count; i += 1) {
-    out.lineTo(a[i * 2] * matrix.a + matrix.e, a[i * 2 + 1] * matrix.d + matrix.f);
+  const total = series.count + target.count;
+  if (total < 3) return;
+  const poly = new Array(total * 2);
+  let k = 0;
+  for (let i = 0; i < series.count; i += 1) {
+    poly[k] = a[i * 2];
+    poly[k + 1] = a[i * 2 + 1];
+    k += 2;
   }
   for (let j = target.count - 1; j >= 0; j -= 1) {
-    out.lineTo(b[j * 2] * matrix.a + matrix.e, b[j * 2 + 1] * matrix.d + matrix.f);
+    poly[k] = b[j * 2];
+    poly[k + 1] = b[j * 2 + 1];
+    k += 2;
   }
-  out.closePath();
-  return out;
+  fillClippedPolygon(context, poly, mapping, dMinX, dMinY, dMaxX, dMaxY);
+}
+
+// Liang-Barsky segment clipping in `f64` drawing space, writing clipped endpoints to `out`.
+// Prevents Skia `f32` (`SkScalar`) overflow on off-screen values like `Exp[700]` or `Gamma[37]`
+// and preserves full `f64` precision under deep zoom at large offsets.
+function clipSegment(x0, y0, x1, y1, minX, minY, maxX, maxY, out) {
+  if (
+    x0 >= minX &&
+    x0 <= maxX &&
+    y0 >= minY &&
+    y0 <= maxY &&
+    x1 >= minX &&
+    x1 <= maxX &&
+    y1 >= minY &&
+    y1 <= maxY
+  ) {
+    out.x0 = x0;
+    out.y0 = y0;
+    out.x1 = x1;
+    out.y1 = y1;
+    out.clippedStart = false;
+    out.clippedEnd = false;
+    return true;
+  }
+  if (
+    (x0 < minX && x1 < minX) ||
+    (x0 > maxX && x1 > maxX) ||
+    (y0 < minY && y1 < minY) ||
+    (y0 > maxY && y1 > maxY)
+  ) {
+    return false;
+  }
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+  // Left: x >= minX (-dx * t <= x0 - minX)
+  if (dx === 0) {
+    if (x0 < minX || x0 > maxX) return false;
+  } else {
+    const rLeft = (minX - x0) / dx;
+    const rRight = (maxX - x0) / dx;
+    const enterX = dx > 0 ? rLeft : rRight;
+    const leaveX = dx > 0 ? rRight : rLeft;
+    if (enterX > t0) t0 = enterX;
+    if (leaveX < t1) t1 = leaveX;
+    if (t0 > t1) return false;
+  }
+  // Bottom/Top: minY <= y <= maxY
+  if (dy === 0) {
+    if (y0 < minY || y0 > maxY) return false;
+  } else {
+    const rLow = (minY - y0) / dy;
+    const rHigh = (maxY - y0) / dy;
+    const enterY = dy > 0 ? rLow : rHigh;
+    const leaveY = dy > 0 ? rHigh : rLow;
+    if (enterY > t0) t0 = enterY;
+    if (leaveY < t1) t1 = leaveY;
+    if (t0 > t1) return false;
+  }
+  const cx0 = t0 > 0 ? Math.max(minX, Math.min(maxX, x0 + t0 * dx)) : x0;
+  const cy0 = t0 > 0 ? Math.max(minY, Math.min(maxY, y0 + t0 * dy)) : y0;
+  const cx1 = t1 < 1 ? Math.max(minX, Math.min(maxX, x0 + t1 * dx)) : x1;
+  const cy1 = t1 < 1 ? Math.max(minY, Math.min(maxY, y0 + t1 * dy)) : y1;
+  if (
+    !Number.isFinite(cx0) ||
+    !Number.isFinite(cy0) ||
+    !Number.isFinite(cx1) ||
+    !Number.isFinite(cy1)
+  ) {
+    return false;
+  }
+  out.x0 = cx0;
+  out.y0 = cy0;
+  out.x1 = cx1;
+  out.y1 = cy1;
+  out.clippedStart = t0 > 0;
+  out.clippedEnd = t1 < 1;
+  return true;
+}
+
+const CLIP_SEG = { x0: 0, y0: 0, x1: 0, y1: 0, clippedStart: false, clippedEnd: false };
+
+function strokeClippedSeries(context, entry, mapping, dMinX, dMinY, dMaxX, dMaxY) {
+  const pts = entry.points;
+  const count = entry.count;
+  const ax = mapping.ax;
+  const bx = mapping.bx;
+  const ay = mapping.ay;
+  const by = mapping.by;
+  let inPath = false;
+  let anyDrawn = false;
+  let allInside = true;
+  context.beginPath();
+  for (let i = 0; i < count - 1; i += 1) {
+    const x0 = pts[i * 2];
+    const y0 = pts[i * 2 + 1];
+    const x1 = pts[(i + 1) * 2];
+    const y1 = pts[(i + 1) * 2 + 1];
+    if (!clipSegment(x0, y0, x1, y1, dMinX, dMinY, dMaxX, dMaxY, CLIP_SEG)) {
+      inPath = false;
+      allInside = false;
+      continue;
+    }
+    if (!inPath || CLIP_SEG.clippedStart) {
+      context.moveTo(CLIP_SEG.x0 * ax + bx, CLIP_SEG.y0 * ay + by);
+    }
+    context.lineTo(CLIP_SEG.x1 * ax + bx, CLIP_SEG.y1 * ay + by);
+    anyDrawn = true;
+    if (CLIP_SEG.clippedStart || CLIP_SEG.clippedEnd) allInside = false;
+    inPath = !CLIP_SEG.clippedEnd;
+  }
+  if (!anyDrawn) return;
+  if (entry.closed && allInside && inPath) context.closePath();
+  context.stroke();
 }
 
 // The corner of a triangle marker as a fraction of its radius, from Woxi's `▲` outline: the
@@ -856,23 +1043,18 @@ function paintLines(context, scene, mapping, log, frameRect, rails, axes) {
   context.restore();
 }
 
-// The series, mapped through the view and clipped to the data rectangle. Everything is drawn in
-// the picture's own units (the canvas transform is user -> device pixels), so the series matrix
-// is the drawing-space -> user affine, not the pixel one.
-function paintSeries(context, scene, prepared, mapping, view, log, scale) {
+// The series, mapped through the view and clipped in `f64` drawing space before touching Canvas,
+// preventing Skia `f32` overflow and preserving precision under deep zoom.
+function paintSeries(context, scene, prepared, mapping, view, scale) {
   if (!prepared) return;
-  const matrix = {
-    a: mapping.ax,
-    b: 0,
-    c: 0,
-    d: mapping.ay,
-    e: mapping.bx,
-    f: mapping.by,
-  };
   const dataRect = scene.rect;
+  const rectLeft = Math.min(dataRect[0], dataRect[2]);
+  const rectRight = Math.max(dataRect[0], dataRect[2]);
+  const rectTop = Math.min(dataRect[1], dataRect[3]);
+  const rectBottom = Math.max(dataRect[1], dataRect[3]);
   context.save();
   context.beginPath();
-  context.rect(dataRect[0], dataRect[3], dataRect[2] - dataRect[0], dataRect[1] - dataRect[3]);
+  context.rect(rectLeft, rectTop, rectRight - rectLeft, rectBottom - rectTop);
   context.clip();
   // The samples' stroke, dash and marker sizes are fractions of the picture's image width, which
   // is the scene's own box, not the card's (the card adds the label bands). `normalize` maps the
@@ -884,16 +1066,25 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
   for (let i = 0; i < prepared.series.length; i += 1) {
     const entry = prepared.series[i];
     const lineWidth = Math.max(strokeFloor, entry.width * image);
+    const pad = Math.max(20, lineWidth * 4);
+    const xA = (rectLeft - pad - mapping.bx) / mapping.ax;
+    const xB = (rectRight + pad - mapping.bx) / mapping.ax;
+    const yA = (rectBottom + pad - mapping.by) / mapping.ay;
+    const yB = (rectTop - pad - mapping.by) / mapping.ay;
+    const dMinX = Math.min(xA, xB);
+    const dMaxX = Math.max(xA, xB);
+    const dMinY = Math.min(yA, yB);
+    const dMaxY = Math.max(yA, yB);
     // The fill's baseline is a drawing-space value. A fixed value is pinned to the data. A
     // `Top`/`Bottom` reference follows the view, as Woxi's own render does.
-    const baseline = fillBaseline(entry.fill, view, log);
+    const baseline = fillBaseline(entry.fill, view);
     if (entry.fill && entry.fill.kind === "series") {
       const target =
         typeof entry.fill.to === "number" ? prepared.series[entry.fill.to] || null : null;
       if (target && target.count > 0 && entry.count > 0 && !entry.scatter) {
         context.globalAlpha = Math.max(0, Math.min(1, entry.fill.opacity));
         context.fillStyle = entry.fill.color || entry.color;
-        context.fill(fillBetweenPath(entry, target, matrix));
+        fillBetweenSeries(context, entry, target, mapping, dMinX, dMinY, dMaxX, dMaxY);
         context.globalAlpha = 1;
       }
     } else if (entry.fill && baseline !== null && isFinite(baseline)) {
@@ -904,15 +1095,22 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
         // Woxi's stems are a one-pixel stroke on its 360 px reference canvas, whatever the
         // curve's `Thick`/`Thin`. The payload's fill opacity carries its 0.3 default.
         context.lineWidth = Math.max(strokeFloor, image * STEM_WIDTH_FRACTION);
+        const clampedBase = Math.max(dMinY, Math.min(dMaxY, baseline));
+        const baseY = clampedBase * mapping.ay + mapping.by;
         context.beginPath();
         for (let j = 0; j < entry.count; j += 1) {
-          const dx = entry.points[j * 2] * matrix.a + matrix.e;
-          context.moveTo(dx, entry.points[j * 2 + 1] * matrix.d + matrix.f);
-          context.lineTo(dx, matrix.d * baseline + matrix.f);
+          const sx = entry.points[j * 2];
+          if (sx < dMinX || sx > dMaxX) continue;
+          const sy = entry.points[j * 2 + 1];
+          if ((sy < dMinY && baseline < dMinY) || (sy > dMaxY && baseline > dMaxY)) continue;
+          const clampedY = Math.max(dMinY, Math.min(dMaxY, sy));
+          const ux = sx * mapping.ax + mapping.bx;
+          context.moveTo(ux, clampedY * mapping.ay + mapping.by);
+          context.lineTo(ux, baseY);
         }
         context.stroke();
       } else {
-        context.fill(fillPath(entry, matrix, matrix.d * baseline + matrix.f));
+        fillSeriesToBaseline(context, entry, mapping, baseline, dMinX, dMinY, dMaxX, dMaxY);
       }
       context.globalAlpha = 1;
     }
@@ -931,9 +1129,7 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
       } else {
         context.setLineDash([]);
       }
-      const path = new Path2D();
-      path.addPath(entry.path, matrix);
-      context.stroke(path);
+      strokeClippedSeries(context, entry, mapping, dMinX, dMinY, dMaxX, dMaxY);
       context.setLineDash([]);
       context.globalAlpha = 1;
     }
@@ -945,15 +1141,14 @@ function paintSeries(context, scene, prepared, mapping, view, log, scale) {
       context.lineWidth = lineWidth;
       const kind = entry.marker || "circle";
       for (let k = 0; k < entry.count; k += 1) {
-        const markerX = entry.points[k * 2] * matrix.a + matrix.e;
-        const markerY = entry.points[k * 2 + 1] * matrix.d + matrix.f;
+        const px = entry.points[k * 2];
+        const py = entry.points[k * 2 + 1];
+        if (px < dMinX || px > dMaxX || py < dMinY || py > dMaxY) continue;
+        const markerX = px * mapping.ax + mapping.bx;
+        const markerY = py * mapping.ay + mapping.by;
         // Culled by the clip, not by the frame: outside it nothing would be drawn anyway.
-        if (markerX < dataRect[0] - radius || markerX > dataRect[2] + radius) continue;
-        if (
-          markerY < Math.min(dataRect[1], dataRect[3]) - radius ||
-          markerY > Math.max(dataRect[1], dataRect[3]) + radius
-        )
-          continue;
+        if (markerX < rectLeft - radius || markerX > rectRight + radius) continue;
+        if (markerY < rectTop - radius || markerY > rectBottom + radius) continue;
         drawMarker(context, kind, markerX, markerY, radius, entry.markerOpen);
       }
       context.globalAlpha = 1;
@@ -1346,7 +1541,7 @@ function paint(handle, view, localTicks) {
   if (!scene || !box || !(box.width > 0) || !(box.height > 0)) return false;
   const rect = handle.rect && handle.rect.width > 0 ? handle.rect : measureHandle(handle);
   if (!rect || !(rect.width > 0)) return false;
-  const mapping = sceneMapping(scene, view, handle.log);
+  const mapping = sceneMapping(scene, view);
   if (!mapping) return false;
   const scale = rect.width / box.width;
   handle.scale = scale;
@@ -1392,7 +1587,7 @@ function paint(handle, view, localTicks) {
     context.lineWidth = scene.fs.w;
     context.strokeRect(frameRect.x, frameRect.y, frameRect.width, frameRect.height);
   }
-  paintSeries(context, scene, handle.prepared, mapping, view, handle.log, scale);
+  paintSeries(context, scene, handle.prepared, mapping, view, scale);
   paintTicks(context, scene, mapping, view, handle.log, frameRect, box, axes, !!localTicks);
   paintTexts(context, scene);
   syncMathLabels(handle, scene, rect, scale);

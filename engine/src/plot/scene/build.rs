@@ -157,23 +157,10 @@ pub(crate) fn scene(
     if !(view.0 .1 > view.0 .0 && view.1 .1 > view.1 .0) {
         return None;
     }
-    let drawing_x = if source.log_x {
-        (view.0 .0.log10(), view.0 .1.log10())
-    } else {
-        view.0
-    };
-    let drawing_y = if source.log_y {
-        (view.1 .0.log10(), view.1 .1.log10())
-    } else {
-        view.1
-    };
-    if !(drawing_x.1 > drawing_x.0 && drawing_y.1 > drawing_y.0) {
-        return None;
-    }
-    let ax = (data[2] - data[0]) / (drawing_x.1 - drawing_x.0);
-    let bx = data[0] - ax * drawing_x.0;
-    let ay = (data[3] - data[1]) / (drawing_y.1 - drawing_y.0);
-    let by = data[1] - ay * drawing_y.0;
+    let ax = (data[2] - data[0]) / (view.0 .1 - view.0 .0);
+    let bx = data[0] - ax * view.0 .0;
+    let ay = (data[3] - data[1]) / (view.1 .1 - view.1 .0);
+    let by = data[1] - ay * view.1 .0;
     if !(ax.is_finite() && ay.is_finite() && ax != 0.0 && ay != 0.0) {
         return None;
     }
@@ -223,7 +210,7 @@ pub(crate) fn scene(
     }
 
     // A chart's default vertical axis always stands at the left end of the displayed x range in
-    // Woxi (`functions/plot.rs:10869`), even across `Show` crops. Pin it as `'f'` so its ticks
+    // Woxi (`functions/plot.rs`), even across `Show` crops. Pin it as `'f'` so its ticks
     // stay in the left band instead of drifting during a pan and snapping back on lift.
     if is_chart && !framed && !partial_frame && !has_explicit_axes_origin_x(source) {
         for line in &mut lines {

@@ -12,13 +12,12 @@ import { test } from "node:test";
 
 import {
   fractionOf,
-  LOG_FALLBACK_DECADES,
+  MAX_LOG_EXPONENT,
   needsDensify,
   panViewFrom,
   PINCH_AXIS_DEGREES,
   pinchAnchor,
   pinchMode,
-  positiveView,
   REFINE_NEAR,
   refineKind,
   refinePad,
@@ -28,10 +27,9 @@ import {
   zoomViewFrom,
 } from "../app/src/main/assets/www/js/plot-gesture.js";
 import * as layer from "../app/src/main/assets/www/js/plot-layer.js";
-import { U16_MAX } from "../app/src/main/assets/www/js/plot-samples.js";
 
 // `refineKind` is the production decision. This keeps the tests reading like the question.
-const needsRefine = (view, samples, log, basis) => refineKind(view, samples, log, basis) !== null;
+const needsRefine = (view, samples, basis) => refineKind(view, samples, basis) !== null;
 
 // The scene of a `Plot[Sin[x], {x, -5, 5}]` card: a frame inset in the picture, and a data
 // rectangle inside the frame (the renderer's `PlotRangePadding`). The rect's second number is
@@ -164,37 +162,40 @@ test("a pinch anchor is the finger midpoint in the mapping's own coordinates", (
 
 test("a pinch anchored outside the frame keeps that anchor, on either axis type", () => {
   const mapping = { a: 10, b: 0, d: -10, f: 0 };
-  for (const view of [
-    { id: 6, x: [0, 10], y: [0, 10] },
-    { id: 7, x: [1, 100], y: [1, 100] },
+  for (const [view, log] of [
+    [{ id: 6, x: [0, 10], y: [0, 10] }, null],
+    [
+      { id: 7, x: [0, 2], y: [0, 2] },
+      { x: true, y: true },
+    ],
   ]) {
-    const log = view.x[1] === 100 ? { x: true, y: true } : null;
     const fraction = 1.5;
     const zoomed = zoomViewFrom(view, 2, fraction, fraction, log);
     assert.ok(zoomed, "zoomed");
-    const axisSpan = (range) =>
-      log ? Math.log10(range[1]) - Math.log10(range[0]) : range[1] - range[0];
-    close(axisSpan(zoomed.x), axisSpan(view.x) / 2, "span");
-    const anchor = log
-      ? Math.pow(
-          10,
-          Math.log10(view.x[0]) + fraction * (Math.log10(view.x[1]) - Math.log10(view.x[0]))
-        )
-      : view.x[0] + fraction * span(view.x);
-    const inMapping = log ? Math.log10(anchor) : anchor;
-    close(fractionOf(zoomed, mapping, mapping.a * inMapping, 0, log).fx, fraction, "anchor");
+    close(span(zoomed.x), span(view.x) / 2, "span");
+    const anchor = view.x[0] + fraction * span(view.x);
+    close(fractionOf(zoomed, mapping, mapping.a * anchor, 0).fx, fraction, "anchor");
   }
 });
 
-test("a logarithmic pan and zoom keep both bounds positive", () => {
-  const view = { id: 5, x: [1, 100], y: [1, 100] };
-  const panned = panViewFrom(view, -60, 0, { a: 10, b: 0, d: -10, f: 0 }, { x: true, y: true });
+test("a logarithmic pan and zoom stay linear in decades and clamp at ±MAX_LOG_EXPONENT", () => {
+  const view = { id: 5, x: [0, 2], y: [0, 2] };
+  const log = { x: true, y: true };
+  const panned = panViewFrom(view, -60, 0, { a: 10, b: 0, d: -10, f: 0 }, log);
   assert.ok(panned, "panned");
-  assert.ok(panned.x[0] > 0 && panned.x[1] > panned.x[0], `${panned.x}`);
-  close(Math.log10(panned.x[1] / panned.x[0]), 2, "decades kept");
-  const zoomed = zoomViewFrom(view, 2, 0.5, 0.5, { x: true, y: true });
-  assert.ok(zoomed.x[0] > 0 && zoomed.y[0] > 0);
-  close(Math.log10(zoomed.x[1] / zoomed.x[0]), 1, "decades halved");
+  close(span(panned.x), 2, "decades kept");
+  close(panned.x[0], 6, "shifted by 6 decades");
+  const zoomed = zoomViewFrom(view, 2, 0.5, 0.5, log);
+  close(span(zoomed.x), 1, "decades halved");
+  // Panning past -MAX_LOG_EXPONENT stops cleanly at the wall preserving the span.
+  const wall = panViewFrom(
+    { id: 5, x: [-295, -293], y: [0, 2] },
+    1000,
+    0,
+    { a: 10, b: 0, d: -10, f: 0 },
+    log
+  );
+  assert.deepEqual(wall.x, [-MAX_LOG_EXPONENT, -MAX_LOG_EXPONENT + 2]);
 });
 
 test("a zoom beyond the minimum step keeps zooming, and a bad factor is refused", () => {
@@ -275,53 +276,42 @@ test("a two-finger move scales about its start midpoint and then pans with it", 
   close(span(xMoved.y), span(VIEW.y), "x-only y span");
 });
 
-test("an axis pinch keeps its scale in the drawing space on a log axis", () => {
-  const view = { id: 11, x: [1, 100], y: [1, 100] };
+test("an axis pinch keeps its scale in drawing space on a log axis", () => {
+  const view = { id: 11, x: [0, 2], y: [0, 2] };
   const log = { x: true, y: true };
   const xOnly = zoomAxesViewFrom(view, 2, 1, 0.5, 0.5, log);
   const yOnly = zoomAxesViewFrom(view, 1, 2, 0.5, 0.5, log);
-  close(Math.log10(xOnly.x[1] / xOnly.x[0]), 1, "x decades");
-  close(Math.log10(xOnly.y[1] / xOnly.y[0]), 2, "y decades are left alone");
-  close(Math.log10(yOnly.x[1] / yOnly.x[0]), 2, "x decades are left alone");
-  close(Math.log10(yOnly.y[1] / yOnly.y[0]), 1, "y decades");
-  assert.ok(xOnly.x[0] > 0 && yOnly.y[0] > 0);
-});
-
-test("a stored log view is repaired only when its high bound can be drawn", () => {
-  const log = { x: true, y: false };
-  const repaired = positiveView({ id: 8, x: [0, 100], y: [-1, 1] }, log);
-  close(repaired.x[0], 100 / Math.pow(10, LOG_FALLBACK_DECADES), "low bound");
-  assert.equal(repaired.x[1], 100);
-  const undrawable = { id: 9, x: [-10, -1], y: [-1, 1] };
-  assert.deepEqual(positiveView(undrawable, log), undrawable);
+  close(span(xOnly.x), 1, "x decades");
+  close(span(xOnly.y), 2, "y decades are left alone");
+  close(span(yOnly.x), 2, "x decades are left alone");
+  close(span(yOnly.y), 1, "y decades");
 });
 
 test("a view that has run out of samples asks for a re-sample", () => {
   const samples = { s: true, dn: false, d: [-10, 10] };
-  assert.equal(needsRefine({ x: [-5, 5] }, samples, null), false);
-  assert.equal(needsRefine({ x: [8, 18] }, samples, null), true);
-  assert.equal(needsRefine({ x: [11, 21] }, samples, null), true);
+  assert.equal(needsRefine({ x: [-5, 5] }, samples), false);
+  assert.equal(needsRefine({ x: [8, 18] }, samples), true);
+  assert.equal(needsRefine({ x: [11, 21] }, samples), true);
   // A zoom-in asks for a denser sample only relative to the span at the last re-sample. A large
   // coverage pad is not itself a zoom-in.
-  assert.equal(needsRefine({ x: [-1, 1] }, samples, null, { x: 10, y: 2 }), true);
-  assert.equal(needsRefine({ x: [-1, 1] }, samples, null, { x: 2, y: 2 }), false);
+  assert.equal(needsRefine({ x: [-1, 1] }, samples, { x: 10, y: 2 }), true);
+  assert.equal(needsRefine({ x: [-1, 1] }, samples, { x: 2, y: 2 }), false);
   assert.equal(
-    needsRefine({ x: [-0.5, 0.5] }, { s: true, d: [-3.5, 3.5] }, null, { x: 1, y: 1 }),
+    needsRefine({ x: [-0.5, 0.5] }, { s: true, d: [-3.5, 3.5] }, { x: 1, y: 1 }),
     false,
     "a large pad is not a zoom-in"
   );
   // A plot the canvas refuses is never asked for samples.
-  assert.equal(needsRefine({ x: [11, 21] }, { s: false, d: [-10, 10] }, null), false);
-  // A log axis is judged in decades: a margin that looks wide in data units can be tiny.
-  assert.equal(needsRefine({ x: [11.96, 131.7] }, { s: true, d: [3.6, 437] }, { x: true }), false);
-  assert.equal(needsRefine({ x: [11.96, 131.7] }, { s: true, d: [3.6, 437] }, null), true);
+  assert.equal(needsRefine({ x: [11, 21] }, { s: false, d: [-10, 10] }), false);
+  // Log axes travel in decades (drawing space), so the same linear margin rule applies directly.
+  assert.equal(needsRefine({ x: [1.08, 2.12] }, { s: true, d: [0.56, 2.64] }), false);
 });
 
 test("the refine kind separates coverage from resolution, and the pad follows it", () => {
   const samples = { s: true, d: [-10, 10] };
-  assert.equal(refineKind({ x: [8, 18] }, samples, null, { x: 10, y: 2 }), "coverage");
-  assert.equal(refineKind({ x: [-1, 1] }, samples, null, { x: 10, y: 2 }), "resolution");
-  assert.equal(refineKind({ x: [-5, 5] }, samples, null, { x: 10, y: 2 }), null);
+  assert.equal(refineKind({ x: [8, 18] }, samples, { x: 10, y: 2 }), "coverage");
+  assert.equal(refineKind({ x: [-1, 1] }, samples, { x: 10, y: 2 }), "resolution");
+  assert.equal(refineKind({ x: [-5, 5] }, samples, { x: 10, y: 2 }), null);
   // The first coverage re-sample gets the large first-interaction margin. Later ones have a
   // floor, grow with the finger's speed and the round trip, and stop at the shared cap.
   close(refinePad("coverage", false, 0, 100), 2.5, "first");
@@ -347,8 +337,7 @@ test("the protocol constants agree with the shared fixture", () => {
   const values = JSON.parse(
     fs.readFileSync(new URL("./fixtures/protocol.json", import.meta.url), "utf8")
   );
-  assert.equal(LOG_FALLBACK_DECADES, values.log_fallback_decades);
-  assert.equal(U16_MAX, values.u16_max);
+  assert.equal(MAX_LOG_EXPONENT, values.max_log_exponent);
   assert.equal(REFINE_NEAR, values.refine_near);
   assert.equal(ZOOM_IN, values.zoom_in);
   assert.equal(TWO_AXIS_REFINE_PAD, values.two_axis_max_refine_pad);

@@ -9,13 +9,13 @@
 // Use minified field names in payloads crossing engine-frontend boundary, and self-evident
 // field names in frontend internal payloads.
 
-// A closed interval, in the space the field that holds it names: data units, or their
-// logarithm (`decades`) on a logarithmic axis.
+// A closed interval in drawing space: plain data units on a linear axis, or `log10` decades on a
+// logarithmic axis.
 /**
  * @typedef {[number, number]} Range
  */
 
-// The range a plot is drawn at: the finger's view, or the picture's own.
+// The drawing-space range a plot is drawn at: the finger's view, or the picture's own.
 /**
  * @typedef {{ id: number, x: Range, y: Range }} View
  */
@@ -139,13 +139,8 @@
  * }} Layout
  */
 
-// Data (or decades) to viewport pixels: `screenX = a * x + b`, `screenY = d * y + f`.
-/**
- * @typedef {{ a: number, b: number, d: number, f: number }} Affine
- */
-
-// The affine a canvas draw uses. The data rectangle the picture clips its curves to is
-// `scene.rect`. It is not copied into the mapping.
+// Drawing space (data units, or `log10` decades) to viewport CSS pixels: `screenX = a * x + b`,
+// `screenY = d * y + f`. The data rectangle the picture clips its curves to is `scene.rect`.
 /**
  * @typedef {{ a: number, b: number, d: number, f: number }} Mapping
  */
@@ -160,7 +155,7 @@
  * @typedef {{
  *   points: Float64Array,
  *   count: number,
- *   path: Path2D,
+ *   closed: boolean,
  *   color: string,
  *   width: number,
  *   opacity: number,

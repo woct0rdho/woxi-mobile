@@ -355,3 +355,46 @@ fn absorb_ticks_uses_y_span_and_skips_frame_ticks() {
     view.absorb_ticks(&framed, (false, false));
     assert_eq!(view.ticks.len(), before_all);
 }
+
+#[test]
+fn pins_woxi_max_recursion_cap_and_log_plot_truncation() {
+    use crate::plot::frame::plot_source;
+
+    // Pin Woxi 0.5.0's `LogPlot` default truncation (`MaxRecursion -> 6` stops near `dx ≈ 0.004`,
+    // and `PlotRange` y bounds are ignored by `adaptive_sample` when `scaling.1.is_some()`).
+    // When upstream Woxi implements boundary bisection and scaled `visible_y` natively, this
+    // test will trip and alert us that `engine/src/plot/refine.rs` can be retired or simplified.
+    let (_, raw_default) = eval_graphic("LogPlot[Sin[x], {x, 0, 4 Pi}]");
+    let two_pi = 2.0 * std::f64::consts::PI;
+    // Check `x = 2 Pi` (at `x = Pi`, 49 intervals hit `49/49 Pi` cleanly, where `Sin[f64::PI]`
+    // is `+1.22e-16`. At `2 Pi`, `Sin[2 f64::PI] = -2.45e-16 < 0` so Woxi halts at `step / 64`).
+    let raw_min = plot_source(&raw_default).unwrap().series[0]
+        .points
+        .iter()
+        .filter(|&&(x, y)| (x - two_pi).abs() < 0.05 && y.is_finite() && y > 0.0)
+        .map(|&(_, y)| y)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        raw_min > 1e-4,
+        "upstream Woxi now refines LogPlot[Sin[x]] past 1e-4 natively ({raw_min}); re-evaluate plot/refine.rs"
+    );
+
+    // Pin Woxi 0.5.0's `MaxRecursion -> 15` cap (`functions/plot.rs`): raising
+    // `MaxRecursion` to 15 refines much deeper than default 6 while keeping point counts bounded.
+    let (_, raw_deep) = eval_graphic("LogPlot[Sin[x], {x, 0, 4 Pi}, MaxRecursion -> 15]");
+    let deep_pts = &plot_source(&raw_deep).unwrap().series[0].points;
+    let deep_min = deep_pts
+        .iter()
+        .filter(|&&(x, y)| (x - two_pi).abs() < 0.05 && y.is_finite() && y > 0.0)
+        .map(|&(_, y)| y)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        deep_min < raw_min * 0.05,
+        "MaxRecursion -> 15 should refine deeper than default ({deep_min} vs {raw_min})"
+    );
+    assert!(
+        deep_pts.len() < 4000,
+        "MaxRecursion -> 15 should remain bounded by max_total, got {}",
+        deep_pts.len()
+    );
+}

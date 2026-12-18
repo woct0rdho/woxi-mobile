@@ -2,7 +2,7 @@
 //! `plot_*` protocol the frontend drives them with. One `PlotView` per rendered plot, kept
 //! until its handle is released or the cap evicts the least recently used.
 
-use super::frame::{layer_drawable, plot_layer, plot_source};
+use super::frame::{layer_drawable, plot_layer, plot_source, DrawSpace};
 use super::sample::{
     aspect_rule, densify_head, densify_points, no_padding_rule, padded_range, padded_range_asym,
     plot_range_rule, rewrite_sampling, with_plot_points, Capture, PlotCall, RewriteSpec, Sampling,
@@ -151,11 +151,13 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
     // iterator (`Plot[Sin[x], {x, -5, 5}, PlotRange -> {{-10, 10}, Automatic}]` draws nothing past
     // x = 5, but `x_range` is [-10, 10]), so a pan to [5, 10] would never ask for a re-sample.
     // A two-axis plot has no `data_y_range`. Its y coverage stays the displayed range.
-    let view = (source.x_range, source.y_range);
-    let coverage = (
+    let space = DrawSpace::from_source(source);
+    let woxi_view = (source.x_range, source.y_range);
+    let view = space.to_drawing_view(woxi_view)?;
+    let coverage = space.to_drawing_view((
         source.data_x_range.unwrap_or(source.x_range),
         source.y_range,
-    );
+    ))?;
     let id = next_sequence();
     let call = capture.held.as_ref().map(|held| PlotCall {
         expr: held.expr.clone(),
@@ -170,6 +172,8 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
     // samples, the axes and labels from the scene. A picture the scene cannot express is not
     // interactive - it stays a still picture, and no handle is registered for it.
     let scene = scene(svg, source, view, samples.two_axis())?.json();
+    let mut stored = without_svg(graphic);
+    super::refine::refine_graphic(&mut stored, call.as_ref(), woxi_view, None);
     PLOT_VIEWS.with(|views| {
         let mut views = views.borrow_mut();
         if views.len() >= MAX_PLOT_VIEWS {
@@ -184,7 +188,7 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
         views.insert(
             id,
             PlotView {
-                graphic: without_svg(graphic),
+                graphic: stored,
                 samples,
                 call,
                 // Ids and use order share a counter, so a fresh handle is the newest.
@@ -302,19 +306,11 @@ impl PlotFailure {
     }
 }
 
-/// Decades below its high bound a logarithmic axis is allowed to reach. Woxi draws an
-/// axis-less picture for a range that includes zero (measured: `Show[LogPlot[Exp[x], {x, -5,
-/// 5}], PlotRange -> {{-5, 5}, {0, 258}}]` is 762 B with one polyline and no ticks, labels or
-/// frame), and it draws any positive bound. A gesture keeps a log range positive by scaling
-/// both bounds, so this only repairs a request from an older client or a notebook that stored
-/// such a view. The reply reports the repaired range, so the client starts from it next time.
-pub(crate) const LOG_FALLBACK_DECADES: f64 = 12.0;
-
-/// Whether each axis of the picture is logarithmic, from its plot source.
-fn log_axes(entry: &PlotView) -> (bool, bool) {
+/// The drawing space of a stored plot, from its plot source.
+fn draw_space(entry: &PlotView) -> DrawSpace {
     super::frame::plot_source(&entry.graphic)
-        .map(|source| (source.log_x, source.log_y))
-        .unwrap_or((false, false))
+        .map(DrawSpace::from_source)
+        .unwrap_or_else(|| DrawSpace::new(false, false))
 }
 
 /// The largest sample margin a one-axis re-sample may ask for, in views. The client's first
@@ -323,28 +319,11 @@ pub(crate) const MAX_REFINE_PAD: f64 = 4.0;
 /// A two-axis re-sample evaluates the call over an area, so its margin is capped lower.
 pub(crate) const TWO_AXIS_MAX_REFINE_PAD: f64 = 1.0;
 
-/// A view with each logarithmic axis made drawable. Only a non-positive low bound is
-/// touched. A valid one is returned as it came.
-fn drawable_view(
-    view: ((f64, f64), (f64, f64)),
-    (log_x, log_y): (bool, bool),
-) -> ((f64, f64), (f64, f64)) {
-    let axis = |range: (f64, f64), logarithmic: bool| {
-        let (low, high) = range;
-        if !logarithmic || low > 0.0 || high <= 0.0 {
-            return range;
-        }
-        let fallback = high / 10f64.powf(LOG_FALLBACK_DECADES);
-        (if fallback > 0.0 { fallback } else { high }, high)
-    };
-    (axis(view.0, log_x), axis(view.1, log_y))
-}
-
 /// A frame's height over width accepted from the client. Anything outside this is not a ratio of
 /// a frame (a bad measurement or a corrupted request), and the crop uses the picture's own shape.
 const MAX_FRAME_ASPECT: f64 = 1e3;
 
-/// Re-renders a registered plot at another data range, from Woxi's cached plot data.
+/// Re-renders a registered plot at another drawing-space range, from Woxi's cached plot data.
 /// `measured_aspect` is the frame's shape the client measured on the picture it is showing. It
 /// is what keeps a crop from being laid out at a different shape than the picture it replaces.
 /// `want_picture` asks for the markup: a gesture frame leaves it out, because the client is
@@ -355,14 +334,15 @@ pub(crate) fn render_view(
     measured_aspect: Option<f64>,
     want_picture: bool,
 ) -> Result<String, PlotFailure> {
-    let (two_axis, stored, stored_aspect, logs) = with_view(id, |entry| {
+    let (two_axis, stored, stored_aspect, space) = with_view(id, |entry| {
         let two_axis = entry.samples.two_axis();
         // A two-axis view re-evaluates the captured call. The stored graphic is not read, and for
         // a big contour its source points are large. Clone it only for a one-axis crop.
         let stored = (!two_axis).then(|| entry.graphic.clone());
-        (two_axis, stored, entry.aspect, log_axes(entry))
+        (two_axis, stored, entry.aspect, draw_space(entry))
     })?;
-    let view = drawable_view(view, logs);
+    let view = space.clamp_view(view).ok_or(PlotFailure::Failed)?;
+    let woxi_view = space.to_woxi_view(view);
     // A ratio of a plot's frame: anything else is a request to draw nothing.
     let aspect = measured_aspect
         .filter(|aspect| aspect.is_finite() && *aspect > 0.0 && *aspect < MAX_FRAME_ASPECT)
@@ -374,9 +354,13 @@ pub(crate) fn render_view(
     // than the curve. Evaluating at the range keeps the shape its convention asks for (a contour
     // comes back 3444x3444 at any range).
     let rendered = if two_axis {
-        evaluate_at(id, view, [0.0, 0.0], [0.0, 0.0], logs, None)?
+        evaluate_at(id, woxi_view, woxi_view, None)?
     } else {
-        render_at(stored.as_ref().ok_or(PlotFailure::Failed)?, view, aspect)?
+        render_at(
+            stored.as_ref().ok_or(PlotFailure::Failed)?,
+            woxi_view,
+            aspect,
+        )?
     };
     let svg = graphics_svg(&rendered).ok_or(PlotFailure::Failed)?;
     // What the client draws is the scene, so a failure to express it means this view cannot be
@@ -390,29 +374,21 @@ pub(crate) fn render_view(
     if aspect != stored_aspect {
         with_view(id, |entry| entry.aspect = aspect)?;
     }
-    // A one-axis gesture frame carries the ticks the finger is about to reach: the picture is
-    // rendered a second time at the samples' margin, and the ticks that render has and this one
-    // does not are merged in. The layout (frame, labels' offsets, texts) stays the view's, so
-    // they are drawn exactly like the ones in the view - they are simply outside it until the
-    // finger gets there. A two-axis plot is re-evaluated at the padded range instead, which is
-    // a whole extra evaluation per frame. Its ticks arrive with the next answer. A framed plot
-    // has no axis ticks and its frame ticks are on fixed edges, so there is nothing to absorb:
-    // skip the second render, which is the larger half of a gesture frame's engine cost.
     // When every axis line uses automatic ticks, the client computes ticks locally at 60 fps
     // from the pinned Woxi algorithm, so skip the second padded `Show` render. Keep it for
-    // custom-tick axes so entering ticks still travel ahead of the finger.
+    // custom-tick and log axes so entering ticks still travel ahead of the finger.
     if !want_picture && !two_axis && drawn.needs_ahead_ticks() {
         let padded = (
-            padded_range(view.0, SAMPLE_PAD, logs.0),
-            padded_range(view.1, SAMPLE_PAD, logs.1),
+            padded_range(view.0, SAMPLE_PAD),
+            padded_range(view.1, SAMPLE_PAD),
         );
-        if let Some(stored) = stored.as_ref() {
-            if let Ok(ahead) = render_at(stored, padded, aspect) {
+        if let (Some(stored), Some(padded)) = (stored.as_ref(), space.clamp_view(padded)) {
+            if let Ok(ahead) = render_at(stored, space.to_woxi_view(padded), aspect) {
                 if let (Some(ahead_svg), Some(ahead_source)) =
                     (graphics_svg(&ahead), plot_source(&ahead))
                 {
                     if let Some(ahead_scene) = scene(ahead_svg, ahead_source, padded, two_axis) {
-                        drawn.absorb_ticks(&ahead_scene, logs);
+                        drawn.absorb_ticks(&ahead_scene, (space.log_x, space.log_y));
                     }
                 }
             }
@@ -541,15 +517,12 @@ fn reply_samples(id: u64) -> Result<String, PlotFailure> {
     ))
 }
 
-/// Evaluates the registered plot's call with its iterators bound to `padded_range_asym`.
-/// Nothing is stored here: the caller decides whether the result is the new picture (a
-/// view), the new samples (a re-sample), or both.
+/// Evaluates the registered plot's call with its iterators bound to `woxi_sampled` and
+/// `PlotRange` set to `woxi_view` (both already in Woxi's data space).
 fn evaluate_at(
     id: u64,
-    view: ((f64, f64), (f64, f64)),
-    pad_x: [f64; 2],
-    pad_y: [f64; 2],
-    logs: (bool, bool),
+    woxi_view: ((f64, f64), (f64, f64)),
+    woxi_sampled: ((f64, f64), (f64, f64)),
     min_points: Option<usize>,
 ) -> Result<Expr, PlotFailure> {
     let call = with_view(id, |entry| entry.call.clone())?;
@@ -567,18 +540,16 @@ fn evaluate_at(
         &call.sites,
         &mut path,
         RewriteSpec {
-            view,
-            pad_x,
-            pad_y,
-            log: logs,
+            view: woxi_view,
+            sampled: woxi_sampled,
             min_points,
         },
     );
     woxi::evaluator::evaluate_expr_to_expr(&rewritten).map_err(|_| PlotFailure::Failed)
 }
 
-/// Samples a registered plot again over the visible range. This is what adds points
-/// outside the range the picture was created with (panning away, or zooming out) and
+/// Samples a registered plot again over the visible drawing-space range. This is what adds
+/// points outside the range the picture was created with (panning away, or zooming out) and
 /// finer detail inside it. No picture comes back: the canvas draws the new samples on
 /// the picture already on screen.
 pub(crate) fn render_refine(
@@ -587,8 +558,8 @@ pub(crate) fn render_refine(
     pad_x: [f64; 2],
     pad_y: [f64; 2],
 ) -> Result<String, PlotFailure> {
-    let (logs, two_axis) = with_view(id, |entry| (log_axes(entry), entry.samples.two_axis()))?;
-    let view = drawable_view(view, logs);
+    let (space, two_axis) = with_view(id, |entry| (draw_space(entry), entry.samples.two_axis()))?;
+    let view = space.clamp_view(view).ok_or(PlotFailure::Failed)?;
     // A two-axis re-sample evaluates the call over an area, so its margin is capped lower. A
     // wider one would multiply the work. The clamp also protects against a bad request.
     let limit = if two_axis {
@@ -599,7 +570,7 @@ pub(crate) fn render_refine(
     let clamp_pair = |[lo, hi]: [f64; 2]| [lo.clamp(0.0, limit), hi.clamp(0.0, limit)];
     let pad_x = clamp_pair(pad_x);
     let pad_y = clamp_pair(pad_y);
-    resample(id, view, pad_x, pad_y, logs, two_axis)?;
+    resample(id, view, pad_x, pad_y, space, two_axis)?;
     reply_samples(id)
 }
 
@@ -611,24 +582,32 @@ fn resample(
     view: ((f64, f64), (f64, f64)),
     pad_x: [f64; 2],
     pad_y: [f64; 2],
-    logs: (bool, bool),
+    space: DrawSpace,
     two_axis: bool,
 ) -> Result<(), PlotFailure> {
+    let call = with_view(id, |entry| entry.call.clone())?;
     let total_pad_x = pad_x[0] + pad_x[1];
     let min_points = (!two_axis && total_pad_x > 2.0)
         .then(|| (50.0 * (1.0 + total_pad_x)).round().clamp(50.0, 400.0) as usize);
-    let rendered = evaluate_at(id, view, pad_x, pad_y, logs, min_points)?;
+    let sampled = space
+        .clamp_view((
+            padded_range_asym(view.0, pad_x),
+            padded_range_asym(view.1, pad_y),
+        ))
+        .ok_or(PlotFailure::Failed)?;
+    let woxi_view = space.to_woxi_view(view);
+    let woxi_sampled = space.to_woxi_view(sampled);
+    let rendered = evaluate_at(id, woxi_view, woxi_sampled, min_points)?;
     if !has_svg(&rendered) || !plot_source(&rendered).is_some_and(layer_drawable) {
         return Err(PlotFailure::Failed);
     }
-    // The range the plot now samples is the padded iterator, not what the graphic reports:
-    // Woxi's plot source keeps the `PlotRange` it was drawn with, while the extra room
-    // sampled around it is what the next pan uses before another re-sample is needed.
-    let sampled = (
-        padded_range_asym(view.0, pad_x, logs.0),
-        padded_range_asym(view.1, pad_y, logs.1),
+    let mut rendered = strip_svg(rendered);
+    super::refine::refine_graphic(
+        &mut rendered,
+        call.as_ref(),
+        woxi_view,
+        Some(woxi_sampled.0),
     );
-    let rendered = strip_svg(rendered);
     with_view(id, |entry| {
         entry.graphic = rendered;
         entry.samples = entry.samples.with_coverage(sampled.0, sampled.1);
@@ -711,22 +690,33 @@ pub(crate) fn plot_request(json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::drawable_view;
+    use super::DrawSpace;
+    use crate::plot::frame::MAX_LOG_EXPONENT;
 
     #[test]
-    fn a_log_axis_is_never_asked_for_a_range_through_zero() {
-        // Woxi answers such a range with an axis-less picture (measured: 762 B, one
-        // polyline, no ticks, labels or frame), so the low bound is moved below the high
-        // one instead of being passed on.
-        let clamped = drawable_view(((-2.0, 5.0), (0.0, 258.0)), (true, true));
-        assert!(clamped.0 .0 > 0.0 && clamped.0 .0 < 5.0, "{clamped:?}");
-        assert!(clamped.1 .0 > 0.0 && clamped.1 .0 < 258.0, "{clamped:?}");
-        assert_eq!(clamped.0 .1, 5.0);
-        assert_eq!(clamped.1 .1, 258.0);
-        // A valid range and a linear axis are left exactly as they came.
-        let valid = ((0.001, 5.0), (0.001, 258.0));
-        assert_eq!(drawable_view(valid, (true, true)), valid);
-        let linear = ((-2.0, 5.0), (0.0, 258.0));
-        assert_eq!(drawable_view(linear, (false, false)), linear);
+    fn draw_space_clamps_extreme_log_exponents_without_underflow_or_overflow() {
+        let log_both = DrawSpace::new(true, true);
+        // Panning past `-MAX_LOG_EXPONENT` shifts the window cleanly instead of collapsing.
+        let low = log_both
+            .clamp_view(((-350.0, -340.0), (340.0, 350.0)))
+            .expect("clamped");
+        assert_eq!(low.0, (-MAX_LOG_EXPONENT, -MAX_LOG_EXPONENT + 10.0));
+        assert_eq!(low.1, (MAX_LOG_EXPONENT - 10.0, MAX_LOG_EXPONENT));
+        let woxi = log_both.to_woxi_view(low);
+        assert!(woxi.0 .0 > 0.0 && woxi.0 .1 > woxi.0 .0 && woxi.0 .1.is_finite());
+        assert!(woxi.1 .0 > 0.0 && woxi.1 .1 > woxi.1 .0 && woxi.1 .1.is_finite());
+
+        // Wide zoom across 800 decades clamps to ±MAX_LOG_EXPONENT without `high/low` overflow.
+        let wide = log_both
+            .clamp_view(((-400.0, 400.0), (-400.0, 400.0)))
+            .expect("wide");
+        assert_eq!(wide.0, (-MAX_LOG_EXPONENT, MAX_LOG_EXPONENT));
+
+        // Repairing a non-positive Woxi low bound on a log axis stays strictly ordered.
+        let repaired = log_both
+            .to_drawing_view(((0.0, 100.0), (-2.0, 1000.0)))
+            .expect("repaired");
+        assert!((repaired.0 .1 - 2.0).abs() < 1e-12 && repaired.0 .0 < repaired.0 .1);
+        assert!((repaired.1 .1 - 3.0).abs() < 1e-12 && repaired.1 .0 < repaired.1 .1);
     }
 }
