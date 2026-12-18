@@ -217,6 +217,8 @@
  *   icon?: string,
  *   shiftLabel?: string,
  *   shiftInsert?: string,
+ *   alt?: string,
+ *   shiftAlt?: string,
  *   action?: string,
  *   classes?: string,
  *   html?: string,

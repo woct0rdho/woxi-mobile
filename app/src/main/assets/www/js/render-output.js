@@ -337,8 +337,9 @@ function audioDataUri(audio, mime) {
   return "data:" + kind + ";base64," + data;
 }
 
-// A playable sound item: the browser's audio controls over the data URI. A sound whose
-// bytes could not be captured (a file-backed Audio) still gets the player chrome.
+// A playable sound item: the browser's audio controls over the data URI. Hides Chromium's
+// overflow menu (download/speed/cast) since file saving is handled at the app level. A sound
+// whose bytes could not be captured (a file-backed Audio) still gets the player chrome.
 function soundHtml(item) {
   const src = audioDataUri(item.audio, item.mime);
   const label = item.label
@@ -347,7 +348,7 @@ function soundHtml(item) {
   return (
     '<div class="woxi-out woxi-sound">' +
     label +
-    '<audio class="woxi-sound-player" controls preload="metadata"' +
+    '<audio class="woxi-sound-player" controls controlsList="nodownload noplaybackrate" disableRemotePlayback preload="metadata"' +
     (src ? ' src="' + escapeHtml(src) + '"' : "") +
     "></audio></div>"
   );

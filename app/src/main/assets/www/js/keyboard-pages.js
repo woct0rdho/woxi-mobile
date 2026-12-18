@@ -8,6 +8,13 @@ function fn(label, extra) {
   return extra ? Object.assign(key, extra) : key;
 }
 
+// A Greek or Hebrew letter key with an explicit shifted glyph and optional long-press variant.
+function gk(label, shiftLabel, alt) {
+  const key = { label: label, shiftLabel: shiftLabel };
+  if (alt !== undefined) key.alt = alt;
+  return key;
+}
+
 /**
  * @type {Object<string, { id: string, cols: number, keys: import('./types.js').KeySpec[] }>}
  */
@@ -90,20 +97,20 @@ const PAGES = {
       fn("Integrate"),
       fn("Product"),
       fn("Expand"),
-      fn("Fit"),
-      fn("Minimize"),
+      fn("ComplexExp", { head: "ComplexExpand" }),
+      fn("FindRoot"),
       fn("DSolve"),
-      fn("Limit"),
+      fn("NIntegrate"),
       fn("Series"),
       fn("Factor"),
-      fn("FindFit"),
-      fn("Maximize"),
+      fn("TrigReduce"),
+      fn("Minimize"),
       fn("NDSolve"),
-      fn("NIntegrate"),
+      fn("Limit"),
       fn("Residue"),
       fn("Together"),
-      fn("FindRoot"),
-      fn("Assuming"),
+      fn("Apart"),
+      fn("Maximize"),
     ],
   },
   symbols: {
@@ -140,34 +147,35 @@ const PAGES = {
       { label: "`" },
     ],
   },
-  code: {
-    id: "code",
+  data: {
+    id: "data",
     cols: 6,
+    // Lists, summary stats, data & fitting, random sampling, probability, session & formatting.
     keys: [
-      fn("If"),
-      fn("Do"),
-      fn("Module"),
       fn("Table"),
-      fn("Length"),
-      fn("Clear"),
-      fn("Which"),
-      fn("While"),
-      fn("Block"),
-      fn("Range"),
       fn("Total"),
-      fn("ClearAll"),
-      fn("Switch"),
-      fn("For"),
-      fn("With"),
-      fn("Array"),
+      fn("Tally"),
+      fn("RandInt", { head: "RandomInteger" }),
+      fn("PDF"),
+      fn("Clear"),
+      fn("Range"),
       fn("Mean"),
-      fn("Evaluate"),
-      fn("Piecewise"),
-      fn("Return"),
-      fn("Function"),
-      fn("Select"),
+      fn("Quartiles"),
+      fn("RandReal", { head: "RandomReal" }),
+      fn("CDF"),
+      fn("TeXForm"),
+      fn("Length"),
+      fn("Median"),
+      fn("Correl", { head: "Correlation" }),
+      fn("RandSample", { head: "RandomSample" }),
+      fn("Expect", { head: "Expectation" }),
+      fn("Rationalize"),
       fn("Sort"),
-      fn("Print"),
+      fn("StdDev", { head: "StandardDeviation" }),
+      fn("Fit"),
+      fn("RandVar", { head: "RandomVariate" }),
+      fn("Prob", { head: "Probability" }),
+      fn("Timing"),
     ],
   },
   letters: {
@@ -177,22 +185,22 @@ const PAGES = {
       { label: "q" },
       { label: "w" },
       { label: "e" },
-      { label: "r" },
+      { label: "r", shiftAlt: "\u211C" },
       { label: "t" },
       { label: "y" },
       { label: "u" },
-      { label: "i" },
-      { label: "o" },
-      { label: "p" },
+      { label: "i", shiftAlt: "\u2111" },
+      { label: "o", alt: "\u2205" },
+      { label: "p", alt: "\u2118" },
       { label: "a" },
       { label: "s" },
-      { label: "d" },
+      { label: "d", alt: "\u00F0", shiftAlt: "\u00D0" },
       { label: "f" },
       { label: "g" },
-      { label: "h" },
+      { label: "h", alt: "\u210F" },
       { label: "j" },
       { label: "k" },
-      { label: "l" },
+      { label: "l", alt: "\u2113" },
       { label: "\u23CE", insert: "\n", icon: "enter" },
       { label: "\u21E7", action: "shift", classes: "fn" },
       { label: "z" },
@@ -202,65 +210,111 @@ const PAGES = {
       { label: "b" },
       { label: "n" },
       { label: "m" },
-      { label: "\u03BB", shiftLabel: "\u039B" },
+      { label: ",", shiftLabel: "_" },
       { label: "\u21E7", action: "shift", classes: "fn" },
-      { label: "\u03B1", shiftLabel: "\u0391" },
-      { label: "\u03B2", shiftLabel: "\u0392" },
+      { label: "[", shiftLabel: "{" },
+      { label: "]", shiftLabel: "}" },
       { label: "\u2423", insert: " ", icon: "space", span: 6 },
-      { label: "\u03B8", shiftLabel: "\u0398" },
-      { label: "\u03C6", shiftLabel: "\u03A6" },
+      { label: "\u2190", action: "left" },
+      { label: "\u2192", action: "right" },
+    ],
+  },
+  greek: {
+    id: "greek",
+    cols: 8,
+    // Rows 1-3: the 24 Greek letters in alphabetical order, with curly/variant forms on hold.
+    // Row 4: symmetric Shift keys flanking archaic Greek (digamma, stigma, koppa, sampi)
+    // and Hebrew (aleph/gimel, bet/dalet).
+    keys: [
+      gk("\u03B1", "\u0391"),
+      gk("\u03B2", "\u0392"),
+      gk("\u03B3", "\u0393"),
+      gk("\u03B4", "\u0394"),
+      gk("\u03B5", "\u0395", "\u03F5"),
+      gk("\u03B6", "\u0396"),
+      gk("\u03B7", "\u0397"),
+      gk("\u03B8", "\u0398", "\u03D1"),
+      gk("\u03B9", "\u0399"),
+      gk("\u03BA", "\u039A", "\u03F0"),
+      gk("\u03BB", "\u039B"),
+      gk("\u03BC", "\u039C"),
+      gk("\u03BD", "\u039D"),
+      gk("\u03BE", "\u039E"),
+      gk("\u03BF", "\u039F"),
+      gk("\u03C0", "\u03A0", "\u03D6"),
+      gk("\u03C1", "\u03A1", "\u03F1"),
+      gk("\u03C3", "\u03A3", "\u03C2"),
+      gk("\u03C4", "\u03A4"),
+      gk("\u03C5", "\u03A5", "\u03D2"),
+      gk("\u03C6", "\u03A6", "\u03D5"),
+      gk("\u03C7", "\u03A7"),
+      gk("\u03C8", "\u03A8"),
+      gk("\u03C9", "\u03A9", "\u2127"),
+      { label: "\u21E7", action: "shift", classes: "fn" },
+      gk("\u03DD", "\u03DC"),
+      gk("\u03DB", "\u03DA"),
+      gk("\u03DF", "\u03DE"),
+      gk("\u03E1", "\u03E0"),
+      gk("\u2135", "\u2137"),
+      gk("\u2136", "\u2138"),
+      { label: "\u21E7", action: "shift", classes: "fn" },
     ],
   },
   plot: {
     id: "plot",
-    cols: 4,
+    cols: 5,
+    // Curves/3D, polar/data/charts, contours/fields, show/graphics/graph, audio/interactive.
     keys: [
       fn("Plot"),
-      fn("ListPlot"),
+      fn("PolarPlot"),
       fn("ContourPlot"),
-      fn("DensityPlot"),
+      fn("Show"),
+      fn("Play"),
       fn("Plot3D"),
-      fn("ListPlot3D"),
+      fn("ListPlot"),
       fn("ContourPlot3D"),
-      fn("SphericalPlot3D"),
+      fn("Graphics"),
+      fn("ListPlay"),
       fn("ParamPlot", { head: "ParametricPlot" }),
-      fn("ListLinePlot"),
-      fn("RegionPlot"),
-      fn("RevolPlot3D", { head: "RevolutionPlot3D" }),
+      fn("MatrixPlot"),
+      fn("DensityPlot"),
+      fn("Graphics3D"),
+      fn("Spectrogram"),
       fn("ParamPlot3D", { head: "ParametricPlot3D" }),
       fn("Histogram"),
-      fn("RegionPlot3D"),
+      fn("VectorPlot"),
+      fn("Graph"),
       fn("Manipulate"),
     ],
   },
   linalg: {
     id: "linalg",
     cols: 6,
-    // Left 3 columns: linear algebra (core, systems/vec, spectral/decompositions).
+    // Left 3 columns: linear algebra & vectors (core, systems/vec, spectral/pow/vec).
     // Right 3 columns: number theory & combinatorics (primes/rep, modular, base/counting).
     keys: [
       fn("Det"),
       fn("RowReduce"),
       fn("Eigensystem"),
-      fn("FactorInteger"),
+      fn("FactorInt", { head: "FactorInteger" }),
       fn("GCD"),
       fn("BaseForm"),
       fn("Inverse"),
       fn("LinearSolve"),
-      fn("QRDecomp", { head: "QRDecomposition" }),
+      fn("MatrixPower"),
       fn("Prime"),
-      fn("ExtendedGCD"),
+      fn("LCM"),
       fn("EulerPhi"),
       fn("Transpose"),
       fn("NullSpace"),
-      fn("MatrixExp"),
+      fn("SVD", { head: "SingularValueDecomposition" }),
       fn("NextPrime"),
       fn("PowerMod"),
       fn("PartitionsP"),
       fn("MatrixForm"),
       fn("Norm"),
-      fn("SVD", { head: "SingularValueDecomposition" }),
-      fn("ContinuedFrac", { head: "ContinuedFraction" }),
+      fn("Cross"),
+      fn("ContFrac", { head: "ContinuedFraction" }),
       fn("ChineseRem", { head: "ChineseRemainder" }),
       fn("Multinomial"),
     ],
@@ -270,17 +324,19 @@ const PAGES = {
 // Navigation is a graph of pages plus one remembered step. A swipe moves from the
 // current page in that direction:
 //
+//                         greek
+//                           |
 //                        letters
 //                           |
-//  algebra -- functions -- math -- symbols -- code
+//  algebra -- functions -- math -- symbols -- data
 //                           |
 //                          plot
 //                           |
 //                         linalg
 //
-// Every middle page swipes up to letters and down to plot. The letters and plot pages
-// swipe left to functions and right to symbols, and down/up to math. Down from plot
-// reaches the linalg page. Its other directions end the axis.
+// Every middle page swipes up to letters and down to plot. Every vertical page swipes
+// left to functions and right to symbols, stepping along greek - letters - math - plot -
+// linalg vertically.
 //
 // The page a swipe came from is remembered together with the direction that led to
 // it, and only the exact opposite swipe uses that memory (so every swipe is undone by
@@ -290,11 +346,12 @@ const NEXT = {
   math: { left: "functions", right: "symbols", up: "letters", down: "plot" },
   functions: { left: "algebra", right: "math", up: "letters", down: "plot" },
   algebra: { left: null, right: "functions", up: "letters", down: "plot" },
-  symbols: { left: "math", right: "code", up: "letters", down: "plot" },
-  code: { left: "symbols", right: null, up: "letters", down: "plot" },
-  letters: { left: "functions", right: "symbols", up: null, down: "math" },
+  symbols: { left: "math", right: "data", up: "letters", down: "plot" },
+  data: { left: "symbols", right: null, up: "letters", down: "plot" },
+  letters: { left: "functions", right: "symbols", up: "greek", down: "math" },
+  greek: { left: "functions", right: "symbols", up: null, down: "letters" },
   plot: { left: "functions", right: "symbols", up: "math", down: "linalg" },
-  linalg: { left: null, right: null, up: "plot", down: null },
+  linalg: { left: "functions", right: "symbols", up: "plot", down: null },
 };
 const OPPOSITE = { left: "right", right: "left", up: "down", down: "up" };
 
@@ -309,7 +366,7 @@ const EVAL_KEY = {
   classes: "ok",
 };
 const BACK_KEY = {
-  label: "\u2190",
+  label: "\u232B",
   action: "back",
   classes: "danger",
 };

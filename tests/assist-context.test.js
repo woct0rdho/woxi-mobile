@@ -296,7 +296,7 @@ test("a rule value position shows values instead of idle", () => {
   // The declared default comes first, then the counterpart curated value.
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "False", "True", "\u2190"]
+    ["Eval", "False", "True", "\u232B"]
   );
   assert.equal(keys[1].detail.kind, "value");
   assert.equal(keys[1].detail.value, true);
@@ -362,19 +362,19 @@ test("the context bar never exceeds six equal-width buttons", () => {
   const withWarning = assist.chipKeys(names, details, 10);
   assert.deepEqual(
     withWarning.map((key) => key.label),
-    ["Eval", "Alpha", "Beta", "+8", "⚠ 1", "←"]
+    ["Eval", "Alpha", "Beta", "+8", "⚠ 1", "⌫"]
   );
   assist.issues = { code: "", items: [] };
   const withoutWarning = assist.chipKeys(names, details, 10);
   assert.deepEqual(
     withoutWarning.map((key) => key.label),
-    ["Eval", "Alpha", "Beta", "Gamma", "+7", "←"]
+    ["Eval", "Alpha", "Beta", "Gamma", "+7", "⌫"]
   );
   // One match still has four buttons: Eval, the chip, the sheet button and Back.
   const single = assist.chipKeys(["Alpha"], [{}], 1);
   assert.deepEqual(
     single.map((key) => key.label),
-    ["Eval", "Alpha", "⋯", "←"]
+    ["Eval", "Alpha", "⋯", "⌫"]
   );
   // Every count stays between four and six buttons.
   for (let count = 1; count <= 3; count += 1) {
@@ -388,7 +388,7 @@ test("the context bar never exceeds six equal-width buttons", () => {
   const idle = assist.idleKeys([]);
   assert.deepEqual(
     idle.map((key) => key.label),
-    ["Eval", "myFunc", "Plot", "←"]
+    ["Eval", "myFunc", "Plot", "⌫"]
   );
 });
 
@@ -418,7 +418,7 @@ test("an options row with a warning drops to two chips", () => {
   );
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "Frame", "Axes", "+2", "⚠ 1", "←"]
+    ["Eval", "Frame", "Axes", "+2", "⚠ 1", "⌫"]
   );
 });
 
@@ -433,7 +433,7 @@ test("the signature spans the columns the fixed keys leave", () => {
   assist.renderSignature([{ text: "f" }, { text: "{x, xmin, xmax}" }], 0, []);
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "signature", "←"]
+    ["Eval", "signature", "⌫"]
   );
   assert.deepEqual(
     keys.map((key) => key.span || 1),
@@ -448,7 +448,7 @@ test("the signature spans the columns the fixed keys leave", () => {
   ]);
   assert.deepEqual(
     keys.map((key) => key.label),
-    ["Eval", "signature", "⚠ 1", "←"]
+    ["Eval", "signature", "⚠ 1", "⌫"]
   );
   assert.deepEqual(
     keys.map((key) => key.span || 1),

@@ -29,6 +29,31 @@ import {
 
 const STATS_LIMIT = 240;
 const controllers = new Map();
+const THEME_LIGHT = {
+  background: "#ffffff",
+  axis: [102, 102, 102],
+  label: [102, 102, 102],
+};
+const THEME_DARK = {
+  background: "#1a1a1a",
+  axis: [153, 153, 153],
+  label: [153, 153, 153],
+};
+
+function isDefaultTheme(theme) {
+  const bg = typeof theme?.background === "string" ? theme.background.toLowerCase() : "";
+  return bg === THEME_LIGHT.background || bg === THEME_DARK.background;
+}
+
+export function rethemeTheme(theme, isDark) {
+  if (!isDefaultTheme(theme)) return theme;
+  const next = isDark ? THEME_DARK : THEME_LIGHT;
+  return {
+    background: next.background,
+    axis: next.axis.slice(),
+    label: next.label.slice(),
+  };
+}
 // One finger's rotation sensitivity, in radians per CSS pixel. This is a
 // gesture constant, not a projection constant. It is deliberately independent
 // of the card size.
@@ -369,6 +394,11 @@ class Plot3D {
   constructor(root, scene) {
     this.root = root;
     this.scene = sceneMetadata(scene);
+    const docTheme = root.ownerDocument?.documentElement?.getAttribute("data-theme");
+    if (docTheme === "dark" || docTheme === "light") {
+      this.scene.theme = rethemeTheme(this.scene.theme, docTheme === "dark");
+      this.root.style?.setProperty("--woxi-plot3d-bg", this.scene.theme.background);
+    }
     // Keep the original payload so a lost context can rebuild its GPU state.
     // The strings are shared with the notebook item, not copied.
     this.source = scene;
@@ -949,6 +979,29 @@ class Plot3D {
     }
   }
 
+  retheme(isDark) {
+    if (this.disposed || !isDefaultTheme(this.scene.theme)) return;
+    const next = rethemeTheme(this.scene.theme, Boolean(isDark));
+    if (next.background === this.scene.theme.background) return;
+    this.scene.theme = next;
+    this.root.style?.setProperty("--woxi-plot3d-bg", next.background);
+    if (this.gl && this.uploaded) {
+      const gl = this.gl;
+      const builtAxes = buildAxes(this.scene, this.view, this.cameraState(this.basis()), next);
+      this.axes = axesMetadata(builtAxes);
+      const recolor = (mesh, positions, usage) => {
+        if (!mesh || !mesh.buffers?.aColor) return;
+        const colored = lineMesh(positions, next.axis);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffers.aColor.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, colored.colors, usage);
+      };
+      recolor(this.uploaded.box, builtAxes.positions, gl.STATIC_DRAW);
+      recolor(this.uploaded.axes, builtAxes.axisPositions, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+    this.requestDraw();
+  }
+
   releaseWebGL() {
     if (this.gl) {
       const gl = this.gl;
@@ -990,6 +1043,14 @@ export function detach(root) {
   if (!root) return;
   for (const plot of root.querySelectorAll(".woxi-plot3d")) {
     controllers.get(plot)?.dispose();
+  }
+}
+
+export function retheme(root, isDark) {
+  pruneDetached();
+  if (!root || !root.querySelectorAll) return;
+  for (const plot of root.querySelectorAll(".woxi-plot3d")) {
+    controllers.get(plot)?.retheme(isDark);
   }
 }
 

@@ -128,7 +128,7 @@ fn should_skip_top_level(expr: &Expr) -> bool {
         ),
         Expr::FunctionCall { name, args } if args.len() == 1 => matches!(
             name.as_str(),
-            "FullForm" | "InputForm" | "CForm" | "TeXForm" | "FortranForm"
+            "FullForm" | "InputForm" | "CForm" | "TeXForm" | "FortranForm" | "MathMLForm"
         ),
         Expr::FunctionCall { name, .. } => is_non_math_head(name),
         _ => false,

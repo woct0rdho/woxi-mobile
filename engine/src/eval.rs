@@ -31,6 +31,33 @@ pub(crate) fn literal_statement(statement: &str) -> String {
     }
 }
 
+/// Formats single-argument plain-text display wrappers (`TeXForm`, `FullForm`,
+/// `CForm`, `FortranForm`, `MathMLForm`) into their converted text, matching a
+/// Wolfram notebook.
+///
+/// Upstream `woxi` 0.5.0 skips SVG generation for these forms in visual mode so
+/// they display as plain text, but `format_top_level_result` only unwraps
+/// `StandardForm`, `InputForm`, and `Quantity`, leaving the rest in CLI
+/// `OutputForm` (e.g. `TeXForm[x^3/3]`). Remove once upstream unwraps them in
+/// visual mode (see `docs/output_typesetting.md`).
+pub(crate) fn format_text_form(expr: &woxi::syntax::Expr) -> Option<String> {
+    let woxi::syntax::Expr::FunctionCall { name, args } = expr else {
+        return None;
+    };
+    if args.len() != 1
+        || !matches!(
+            name.as_str(),
+            "TeXForm" | "FullForm" | "CForm" | "FortranForm" | "MathMLForm"
+        )
+    {
+        return None;
+    }
+    match woxi::functions::string_ast::to_string_ast(std::slice::from_ref(expr)) {
+        Ok(woxi::syntax::Expr::String(ref text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<String> {
     let mut items = Vec::new();
     // Bare literals are answered by an interpreter fast path that does not record
@@ -70,6 +97,13 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
                 return items;
             }
             let embedded_audio = sound.as_ref().filter(|audio| audio.embedded);
+
+            if result.result != "\0" {
+                if let Some(formatted) = output.as_ref().and_then(format_text_form) {
+                    items.push(item("text", &formatted));
+                    return items;
+                }
+            }
 
             if let Some(scene3d) = output
                 .as_ref()
@@ -277,5 +311,54 @@ mod tests {
             assert!(items.contains("\"mathml\":\""), "{stmt}: {items}");
             assert!(!items.contains("\"svg\":"), "{stmt}: {items}");
         }
+    }
+
+    #[test]
+    fn text_display_forms_render_converted_text() {
+        reset();
+
+        let tex = evaluate_all("TeXForm[Integrate[x^2, x]]");
+        assert!(tex.contains(r#""text":"\\frac{x^3}{3}""#), "{tex}");
+        assert!(!tex.contains("TeXForm["), "{tex}");
+        assert!(!tex.contains("\"mathml\":"), "{tex}");
+
+        let tex_mat = evaluate_all("TeXForm[{{1, 2}, {3, 4}}]");
+        assert!(tex_mat.contains("begin{array}{cc}"), "{tex_mat}");
+        assert!(!tex_mat.contains("TeXForm["), "{tex_mat}");
+
+        let tex_table = evaluate_all("TeXForm[TableForm[{{1}, {2, 3}}]]");
+        assert!(tex_table.contains("begin{array}{cc}"), "{tex_table}");
+        assert!(!tex_table.contains("TeXForm["), "{tex_table}");
+
+        let full = evaluate_all("FullForm[1/2 + x^2]");
+        assert!(full.contains("Plus[Rational[1, 2], Power[x, 2]]"), "{full}");
+        assert!(!full.contains("FullForm["), "{full}");
+
+        let cform = evaluate_all("CForm[x^2 + 1]");
+        assert!(cform.contains("Power(x,2)"), "{cform}");
+        assert!(!cform.contains("CForm["), "{cform}");
+
+        let fform = evaluate_all("FortranForm[x^2 + 1]");
+        assert!(fform.contains("x**2"), "{fform}");
+        assert!(!fform.contains("FortranForm["), "{fform}");
+
+        let mml = evaluate_all("MathMLForm[1/2]");
+        assert!(mml.contains("<mfrac>"), "{mml}");
+        assert!(!mml.contains("MathMLForm["), "{mml}");
+        assert!(!mml.contains("\"mathml\":"), "{mml}");
+
+        // Trailing semicolon still suppresses output.
+        assert_eq!(evaluate_all("TeXForm[x^2];"), "[]");
+    }
+
+    #[test]
+    fn manipulate_tex_form_renders_converted_text() {
+        reset();
+        let items = evaluate_all("Manipulate[TeXForm[x^a/a], {a, 2, 4, 1}]");
+        assert!(items.contains("\"type\":\"manipulate\""), "{items}");
+        assert!(
+            items.contains(r#""initial":{"text":"\\frac{x^2}{2}"}"#),
+            "{items}"
+        );
     }
 }

@@ -213,6 +213,11 @@ pub(crate) fn render_body(body: &str, bindings: &[(String, String)]) -> Option<R
     };
     let result = woxi::interpret_with_stdout(&expression).ok()?;
     let expr = result.expr.as_ref();
+    if result.result != "\0" {
+        if let Some(formatted) = expr.and_then(crate::eval::format_text_form) {
+            return Some(Rendered::Text(formatted));
+        }
+    }
     if let Some(svg) = result.graphics.filter(|svg| !svg.trim().is_empty()) {
         if let Some(mathml) = expr.and_then(crate::mathml::math_container_to_mathml) {
             return Some(Rendered::Math {

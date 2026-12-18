@@ -10,9 +10,10 @@
 // Keys that are letters, digits, operators or constants insert their label (or the
 // text their `insert` names, such as a pair or `*Degree`), and action keys (Eval,
 // Backspace, the bar commands) act on the entry. Vertical swipes change the level:
-// up shows the letters page, down the plot page and then the linalg page. Sideways
-// swipes move inside the middle row - algebra, functions, math, symbols, code - and
-// every page keeps four key rows, so the keyboard height never changes.
+// Up shows the letters page and then the greek page. Down shows the plot page and then
+// the linalg page. Sideways swipes move inside the middle row - algebra, functions,
+// math, symbols, data - and every page keeps four key rows, so the keyboard height
+// never changes.
 //
 // Key shape: a `KeySpec` (see `types.js`). `insert` uses `|` to mark the caret.
 
@@ -59,7 +60,8 @@ function parseInsert(spec) {
 // share one 24x24 grid, stroke width and cap/join style, so the symbol keys match each
 // other instead of depending on the device's fallback font for arrows and boxes.
 const KEY_ICONS = {
-  back: { path: "M19 12H5M11 6l-6 6 6 6" },
+  back: { path: "M22 5H8l-6 7 6 7h14zM11.5 9.5l5 5M16.5 9.5l-5 5" },
+  left: { path: "M19 12H5M11 6l-6 6 6 6" },
   right: { path: "M5 12H19M13 6l6 6-6 6" },
   shift: { path: "M12 4 4 13h4v7h8v-7h4z", fillWhenLocked: true },
   enter: { path: "M18 5v9H6M10 10l-4 4 4 4" },
@@ -68,7 +70,12 @@ const KEY_ICONS = {
 
 function iconOf(key) {
   if (key.icon) return key.icon;
-  if (key.action === "back" || key.action === "right" || key.action === "shift") {
+  if (
+    key.action === "back" ||
+    key.action === "left" ||
+    key.action === "right" ||
+    key.action === "shift"
+  ) {
     return key.action;
   }
   return "";
@@ -89,13 +96,24 @@ function iconMarkup(name, locked) {
   );
 }
 
-// Shift changes what a key shows and inserts: on the letters page Latin letters become
-// capitals and Greek keys become their capital forms (`\u03B8` -> `\u0398`). Keys on the
-// other pages carry no shifted form, so shift leaves them alone.
+// Shift changes what a key shows and inserts on the letters and greek pages: Latin
+// letters become capitals, punctuation shifts (`[` -> `{`, `,` -> `_`), and Greek/Hebrew
+// keys switch to their shifted glyphs (`θ` -> `Θ`, `ℵ` -> `ℷ`). Keys on the other pages
+// carry no shifted form, so shift leaves them alone.
+function pageUsesShift(pageId) {
+  return pageId === "letters" || pageId === "greek";
+}
+
 function labelFor(key, shifted) {
   if (!shifted) return key.label;
   if (key.shiftLabel) return key.shiftLabel;
   return /^[a-z]$/.test(key.label) ? key.label.toUpperCase() : key.label;
+}
+
+// Long-press variant of a letter key for the current shift state, or empty when none.
+function altFor(key, shifted) {
+  if (shifted && key.shiftAlt !== undefined) return key.shiftAlt;
+  return key.alt || "";
 }
 
 // The insert spec of a key for the current shift state (see parseInsert).
@@ -184,13 +202,13 @@ Keyboard.prototype.installGestures = function (view, surface) {
     } catch (error) {
       // Synthetic pointer events from the test hooks have no active pointer to capture.
     }
-    if (key && self.handlers.onLongPress) {
+    if (key && (self.handlers.onLongPress || altFor(key, self.shiftApplies()))) {
       const pressed = key;
       holdTimer = setTimeout(function () {
         holdTimer = null;
         // The finger may have lifted or become a swipe in the meantime.
         if (pointerId === null || key !== pressed) return;
-        held = self.handlers.onLongPress(pressed) === true;
+        held = self.longPress(pressed);
       }, LONG_PRESS_MS);
     }
   });
@@ -512,14 +530,15 @@ Keyboard.prototype.refreshKeyStates = function () {
   }
 };
 
-Keyboard.prototype.makeKey = function (key, autoFit) {
+Keyboard.prototype.makeKey = function (key, autoFit, shifted) {
+  const isShifted = shifted !== undefined ? shifted : this.shiftApplies();
   const classes = this.keyClasses(key, autoFit);
   const btn = el("button", classes);
   // The context bar renders rich labels (the signature highlights the argument the
-  // caret is in). Every other key is plain text, except the symbol keys (Back, right
-  // arrow, Shift, Enter, Space): drawing them as SVGs from one 24x24 grid keeps stroke,
+  // caret is in). Every other key is plain text, except the symbol keys (Back, left/right
+  // arrows, Shift, Enter, Space): drawing them as SVGs from one 24x24 grid keeps stroke,
   // size and centering identical across fonts and devices. A shift key shows its hollow
-  // or filled arrow by the current mode. Chips, the signature, and 4/6-col pad keys
+  // or filled arrow by the current mode. Chips, the signature, and 4/5/6-col pad keys
   // wrap their content in `.woxi-key-fit`, which `fitKeys` measures and shrinks.
   const icon = iconOf(key);
   const keyClasses = (key.classes || "").split(" ");
@@ -529,17 +548,25 @@ Keyboard.prototype.makeKey = function (key, autoFit) {
   } else if (icon) {
     btn.innerHTML = iconMarkup(icon, this.shift === SHIFT_LOCKED);
   } else {
-    const label = labelFor(key, this.shiftApplies());
+    const label = labelFor(key, isShifted);
     if (fit) {
       const span = document.createElement("span");
       span.className = "woxi-key-fit";
       span.textContent = label;
       btn.appendChild(span);
     } else btn.textContent = label;
+    const alt = altFor(key, isShifted);
+    if (alt) {
+      const hint = document.createElement("span");
+      hint.className = "woxi-key-alt";
+      hint.setAttribute("aria-hidden", "true");
+      hint.textContent = alt;
+      btn.appendChild(hint);
+    }
   }
   btn.type = "button";
   btn.setAttribute("data-key", key.label);
-  if (key.action === "shift") {
+  if (key.action === "shift" && isShifted) {
     if (this.shift === SHIFT_ONESHOT) btn.className += " woxi-key-on";
     if (this.shift === SHIFT_LOCKED) btn.className += " woxi-key-locked";
   }
@@ -586,7 +613,7 @@ Keyboard.prototype.fit = function () {
   this.fitKeys(this.keysEl);
 };
 
-// Shrinks any `.woxi-key-autofit` label (context chips, signature, or 4/6-column pad keys)
+// Shrinks any `.woxi-key-autofit` label (context chips, signature, or 4/5/6-column pad keys)
 // from its CSS tier ceiling until it fits its cell width. Clears prior inline overrides in
 // one pass before measuring so rotation/font-load refills from the CSS tier without
 // thrashing layout. Measurement is of the content wrapper's real box, because a button with
@@ -675,16 +702,21 @@ Keyboard.prototype.buildPage = function (pageId, into) {
   into.setAttribute("data-cols", String(page.cols));
   into.style.gridTemplateColumns = "repeat(" + page.cols + ", 1fr)";
   const autoFit = page.cols <= 6;
+  const shifted = this.shiftApplies(pageId);
   for (let i = 0; i < page.keys.length; i++) {
-    const node = this.makeKey(page.keys[i], autoFit);
+    const node = this.makeKey(page.keys[i], autoFit, shifted);
     into.appendChild(node);
   }
   this.fitKeys(into);
 };
 
-// Shift applies to the letters page only. Other pages always insert what they show.
-Keyboard.prototype.shiftApplies = function () {
-  return this.pageId === "letters" && this.shift !== SHIFT_OFF;
+// Shift applies to the letters and greek pages only. Other pages always insert what they show.
+// An incoming slide preview for another page reflects only locked shift (one-shot clears on swipe).
+Keyboard.prototype.shiftApplies = function (pageId) {
+  const id = pageId || this.pageId;
+  if (!pageUsesShift(id)) return false;
+  if (id !== this.pageId) return this.shift === SHIFT_LOCKED;
+  return this.shift !== SHIFT_OFF;
 };
 
 // gestures
@@ -727,6 +759,21 @@ Keyboard.prototype.toggleShift = function () {
   else if (this.shift === SHIFT_OFF) this.shift = SHIFT_ONESHOT;
   else this.shift = SHIFT_OFF; // a single tap cancels a one-shot shift
   this.renderPad(); // the letters change with the mode
+};
+
+Keyboard.prototype.longPress = function (key) {
+  const alt = altFor(key, this.shiftApplies());
+  if (alt) {
+    this.lastShiftTap = 0;
+    const insert = parseInsert(alt);
+    if (this.handlers.onInsert) this.handlers.onInsert(insert.text, insert.caret, key);
+    if (this.shift === SHIFT_ONESHOT) {
+      this.shift = SHIFT_OFF;
+      this.renderPad();
+    }
+    return true;
+  }
+  return !!(this.handlers.onLongPress && this.handlers.onLongPress(key) === true);
 };
 
 Keyboard.prototype.press = function (key) {
@@ -789,4 +836,4 @@ Keyboard.prototype.describe = function () {
   );
 };
 
-export { Keyboard, SHIFT_NAMES };
+export { altFor, insertFor, Keyboard, labelFor, SHIFT_NAMES };

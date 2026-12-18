@@ -7,6 +7,7 @@ import {
   firstController,
   isScene,
   lastController,
+  rethemeTheme,
 } from "../app/src/main/assets/www/js/plot3d.js";
 
 function scene(overrides = {}) {
@@ -104,4 +105,18 @@ test("a scene with reversed or zero-width ranges is invalid", () => {
     ),
     false
   );
+});
+
+test("rethemeTheme swaps default 3D light/dark palettes and preserves custom backgrounds", () => {
+  const light = { background: "#ffffff", axis: [102, 102, 102], label: [102, 102, 102] };
+  const dark = rethemeTheme(light, true);
+  assert.deepEqual(dark, {
+    background: "#1a1a1a",
+    axis: [153, 153, 153],
+    label: [153, 153, 153],
+  });
+  assert.deepEqual(rethemeTheme(dark, false), light);
+
+  const custom = { background: "#ffeedd", axis: [10, 20, 30], label: [40, 50, 60] };
+  assert.equal(rethemeTheme(custom, true), custom);
 });

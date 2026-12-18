@@ -97,8 +97,23 @@ function backspace() {
   replaceInEntry(entry, start, end, "", 0, end - start > 1 ? "edit" : "delete");
 }
 
-// The `→` key on the math page: one character to the right (a selection collapses to
-// its end), clamped at the end of the text. No skip-over, no bracket awareness.
+// The `←`/`→` caret keys: one character left or right (a selection collapses to its start
+// or end), clamped to the text bounds. No skip-over, no bracket awareness.
+function moveCaretLeft() {
+  const entry = activeEntry();
+  if (!entry || !entry.dom) return;
+  const value = entry.dom.input.value;
+  const selection = selectionOf(entry);
+  let at = selection.selStart;
+  if (selection.selStart === selection.selEnd && at > 0) {
+    const low = value.charCodeAt(at - 1);
+    const high = at > 1 ? value.charCodeAt(at - 2) : 0;
+    const surrogate = high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+    at -= surrogate ? 2 : 1;
+  }
+  setCaret(at);
+}
+
 function moveCaretRight() {
   const entry = activeEntry();
   if (!entry || !entry.dom) return;
@@ -364,6 +379,7 @@ function handleKeyAction(action, data) {
   else if (action === "redo") redoEntry();
   else if (action === "enter") void submitActive();
   else if (action === "back") backspace();
+  else if (action === "left") moveCaretLeft();
   else if (action === "right") moveCaretRight();
   else if (action === "new") newEntryBelow();
   else if (action === "delete") deleteActive();

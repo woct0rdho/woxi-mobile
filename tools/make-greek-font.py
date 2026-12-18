@@ -11,6 +11,10 @@ color, underlines or dots:
 - Omicron override: `Ο` (U+039F) and `ο` (U+03BF) spliced from Iosevka LGC
   (v1.1, SIL OFL 1.1), whose slanted calligraphic `Ο` and faceted `ο` separate
   omicron from Latin `O`/`o` and Atkinson's slashed `0`.
+- Capital Digamma synthesis: Alegreya omits `Ϝ` (U+03DC), which otherwise falls
+  through to Woxi Mono Fallback's sans glyph and looks like Latin `F`. We build
+  `Ϝ` from Alegreya's `Γ` (U+0393) plus a calligraphic downward-curving lower arm
+  so it matches the Greek serif family and stays distinct from `F`.
 - Math-variant exclusion: Alegreya maps `ϑ` (U+03D1), `ϕ` (U+03D5), `ϖ`
   (U+03D6) and `ϰ` (U+03F0) to the exact same outlines as `θ`, `φ`, `π` and
   `κ`. Omitting them lets those distinct Wolfram Language symbols fall through to
@@ -123,6 +127,35 @@ def transform_glyph(glyph_set, name: str, sx: float, sy: float):
     return glyph, glyph.xMin
 
 
+def add_capital_digamma(font: TTFont) -> None:
+    """Synthesize `Ϝ` (U+03DC) from Alegreya's `Γ` plus a curved calligraphic lower arm."""
+    cmap = font.getBestCmap()
+    if 0x0393 not in cmap:
+        raise SystemExit("missing U+0393 (Gamma) in Woxi Greek")
+    gamma_name = cmap[0x0393]
+    pen = TTGlyphPen(None)
+    font.getGlyphSet()[gamma_name].draw(pen)
+    # Clockwise contour overlapping the vertical stem interior (x=165..272) at y=324..386,
+    # sweeping rightward and curving downward into an Alegreya-angled terminal.
+    pen.moveTo((220, 386))
+    pen.qCurveTo((348, 390), (434, 372), (470, 326))
+    pen.qCurveTo((490, 300), (488, 258), (480, 226))
+    pen.lineTo((424, 222))
+    pen.qCurveTo((430, 260), (414, 290), (382, 310))
+    pen.qCurveTo((340, 328), (220, 324))
+    pen.closePath()
+    glyph = pen.glyph()
+    glyph.recalcBounds(None)
+    dst_name = "uni03DC"
+    if dst_name not in font["glyf"]:
+        font.setGlyphOrder(font.getGlyphOrder() + [dst_name])
+    font["glyf"][dst_name] = glyph
+    font["hmtx"][dst_name] = (CELL_ADVANCE, glyph.xMin)
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            table.cmap[0x03DC] = dst_name
+
+
 def rewrite_names(font: TTFont, alegreya_version: str) -> None:
     name_table = font["name"]
     replacements = {
@@ -223,6 +256,8 @@ def build_font(alegreya_path: str, iolgc_path: str, output_path: str) -> None:
         glyph, lsb = transform_glyph(io_glyph_set, src_name, sx * io_scale, sy * io_scale)
         glyf[dst_name] = glyph
         hmtx[dst_name] = (CELL_ADVANCE, lsb)
+
+    add_capital_digamma(font)
 
     # Check vertical bounds across all glyphs so none clip against winAscent/winDescent.
     max_y = max((glyf[g].yMax for g in font.getGlyphOrder() if glyf[g].numberOfContours), default=0)

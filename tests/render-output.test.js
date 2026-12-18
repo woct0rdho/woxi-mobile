@@ -225,7 +225,7 @@ test("a sound item renders an audio player from its data URI", () => {
   assert.match(html, /class="woxi-sound-label">tone\.wav</);
   assert.match(
     html,
-    /<audio class="woxi-sound-player" controls preload="metadata" src="data:audio\/wav;base64,UklGRg=="><\/audio>/
+    /<audio class="woxi-sound-player" controls controlsList="nodownload noplaybackrate" disableRemotePlayback preload="metadata" src="data:audio\/wav;base64,UklGRg=="><\/audio>/
   );
 });
 

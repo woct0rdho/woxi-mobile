@@ -4,6 +4,7 @@
 // or random results). Newly evaluated cells and plots pick up the updated native flag.
 
 import { retheme as rethemePlots } from "./plot-interact.js";
+import { retheme as rethemePlots3D } from "./plot3d.js";
 import { log, nativeSend, state } from "./runtime.js";
 
 const DARK_QUERY = window.matchMedia("(prefers-color-scheme: dark)");
@@ -46,6 +47,7 @@ export function setTheme(mode) {
   const resolved = resolveTheme(mode);
   window.document.documentElement.setAttribute("data-theme", resolved);
   rethemePlots(window.document, resolved === "dark");
+  rethemePlots3D(window.document, resolved === "dark");
   nativeSend("setTheme", { theme: resolved });
   persistSettings();
 }
