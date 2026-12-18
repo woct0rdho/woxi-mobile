@@ -62,9 +62,7 @@ SANS_SPLICES = [
 ]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_OUTPUT = os.path.join(
-    ROOT, "app", "src", "main", "assets", "www", "fonts", "WoxiMonoFallback.ttf"
-)
+DEFAULT_OUTPUT = os.path.join(ROOT, "app", "src", "main", "assets", "www", "fonts", "WoxiMonoFallback.ttf")
 
 
 def default_matplotlib_font(filename: str) -> str:
@@ -109,9 +107,7 @@ def add_delayed_rule(font: TTFont) -> None:
 def splice_from_sans(font: TTFont, sans_path: str) -> None:
     sans = TTFont(sans_path)
     if sans["head"].unitsPerEm != font["head"].unitsPerEm:
-        raise SystemExit(
-            f"UPM mismatch: {sans['head'].unitsPerEm} vs {font['head'].unitsPerEm}"
-        )
+        raise SystemExit(f"UPM mismatch: {sans['head'].unitsPerEm} vs {font['head'].unitsPerEm}")
     sans_cmap = sans.getBestCmap()
     sans_glyph_set = sans.getGlyphSet()
     glyf = font["glyf"]
@@ -171,9 +167,7 @@ def build_font(mono_path: str, sans_path: str, output_path: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--mono",
         help="Path to DejaVuSansMono.ttf (default: Matplotlib's bundled copy)",
