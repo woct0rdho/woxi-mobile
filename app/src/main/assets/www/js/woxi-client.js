@@ -39,6 +39,11 @@ export class WoxiClient {
     return this.request("text", input);
   }
 
+  // Rebuilds session definitions silently without formatting SVGs or returning outputs.
+  replay(input) {
+    return this.request("replay", input);
+  }
+
   reset() {
     return this.request("reset", "");
   }

@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildGeometry, lineGeometry } from "../app/src/main/assets/www/js/plot3d-geometry.js";
+import {
+  decodeSceneGeometry,
+  geometryCounts,
+} from "../app/src/main/assets/www/js/plot3d-geometry.js";
 
 function f32(values) {
   const bytes = Buffer.alloc(values.length * 4);
   values.forEach((value, index) => bytes.writeFloatLE(value, index * 4));
+  return bytes.toString("base64");
+}
+
+function u16(values) {
+  const bytes = Buffer.alloc(values.length * 2);
+  values.forEach((value, index) => bytes.writeUInt16LE(value, index * 2));
   return bytes.toString("base64");
 }
 
@@ -15,106 +24,143 @@ function u32(values) {
   return bytes.toString("base64");
 }
 
+function i8(values) {
+  const bytes = Buffer.alloc(values.length);
+  values.forEach((value, index) => bytes.writeInt8(value, index));
+  return bytes.toString("base64");
+}
+
 function u8(values) {
   return Buffer.from(values).toString("base64");
 }
 
-function scene(overrides = {}) {
+function packInstances(items) {
+  const chunks = [];
+  for (const { floats, rgba } of items) {
+    const buf = Buffer.alloc(floats.length * 4 + 4);
+    floats.forEach((v, idx) => buf.writeFloatLE(v, idx * 4));
+    for (let k = 0; k < 4; k += 1) buf[floats.length * 4 + k] = rgba[k];
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("base64");
+}
+
+function scenePayload(overrides = {}) {
   return {
-    ranges: [
-      [-2, 2],
-      [-2, 2],
-      [-2, 2],
-    ],
-    box: [1, 1, 1],
-    vertices: f32([-2, 0, 0, 0, 2, 0, 2, 0, 0]),
-    indices: u32([0, 1, 2]),
-    colors: u8([255, 0, 0, 255]),
-    lines: f32([-2, 0, 0, 2, 0, 0]),
-    lineColors: u8([10, 20, 30, 128, 10, 20, 30, 128]),
+    origin: [0, 0, 0],
+    scale: [1, 1, 1],
+    mesh: {
+      opaque: {
+        v: f32([-1, 0, 0, 0, 1, 0, 1, 0, 0]),
+        n: i8([0, 0, 127, 0, 0, 127, 0, 0, 127]),
+        i: u16([0, 1, 2]),
+        it: "u16",
+        u: [225, 156, 36, 255],
+      },
+    },
+    lines: {
+      v: f32([-1, 0, 0, 1, 0, 0]),
+      i: u16([0, 1]),
+      it: "u16",
+      u: [10, 20, 30, 255],
+    },
     ...overrides,
   };
 }
 
-test("a triangle is decoded into opaque geometry with unit normals", () => {
-  const geometry = buildGeometry(scene());
-  assert.equal(geometry.opaque.count, 3);
-  assert.equal(geometry.transparent.count, 0);
-  for (let i = 0; i < geometry.opaque.normals.length; i += 3) {
-    const length = Math.hypot(
-      geometry.opaque.normals[i],
-      geometry.opaque.normals[i + 1],
-      geometry.opaque.normals[i + 2]
-    );
-    assert.ok(Math.abs(length - 1) < 1e-6);
-  }
+test("decodes indexed u16 opaque mesh and lines with uniform colors", () => {
+  const decoded = decodeSceneGeometry(scenePayload());
+  assert.equal(decoded.opaque.count, 3);
+  assert.equal(decoded.opaque.indexType, "u16");
+  assert.equal(decoded.opaque.colors, null);
+  assert.deepEqual(decoded.opaque.uniformColor, [225, 156, 36, 255]);
+  assert.equal(decoded.alpha, null);
+  assert.equal(decoded.hasAlpha, false);
+  assert.equal(decoded.lines.count, 2);
+  assert.deepEqual(decoded.lines.uniformColor, [10, 20, 30, 255]);
+  assert.deepEqual(geometryCounts(decoded), { faces: 1, segments: 1, instances: 0 });
 });
 
-test("transparent triangles get an index order and keep their alpha", () => {
-  const geometry = buildGeometry(scene({ colors: u8([255, 0, 0, 128]) }));
-  assert.equal(geometry.transparent.count, 3);
-  assert.equal(geometry.transparent.positions.length, 9);
-  assert.deepEqual(Array.from(geometry.transparent.order), [0, 1, 2]);
-  assert.equal(geometry.transparent.colors[3], 128);
-});
-
-test("line geometry keeps the scene color and opacity", () => {
-  const lines = lineGeometry(scene());
-  assert.equal(lines.count, 2);
-  assert.deepEqual(Array.from(lines.colors.slice(0, 4)), [10, 20, 30, 128]);
-});
-
-test("line geometry uses per-vertex colors when the engine sends them", () => {
-  const lines = lineGeometry(
-    scene({
-      lineColors: u8([1, 2, 3, 128, 4, 5, 6, 255]),
+test("decodes u32 transparent mesh with per-vertex colors and flags hasAlpha", () => {
+  const decoded = decodeSceneGeometry(
+    scenePayload({
+      mesh: {
+        alpha: {
+          v: f32([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+          n: i8([0, 0, 127, 0, 0, 127, 0, 0, 127]),
+          i: u32([0, 1, 2]),
+          it: "u32",
+          c: u8([255, 0, 0, 128, 0, 255, 0, 128, 0, 0, 255, 128]),
+        },
+      },
+      lines: null,
     })
   );
-  assert.deepEqual(Array.from(lines.colors.slice(0, 8)), [1, 2, 3, 128, 4, 5, 6, 255]);
+  assert.equal(decoded.opaque, null);
+  assert.equal(decoded.alpha.count, 3);
+  assert.equal(decoded.alpha.indexType, "u32");
+  assert.equal(decoded.alpha.colors.length, 12);
+  assert.equal(decoded.hasAlpha, true);
 });
 
-test("a zero-area triangle still gets a usable normal", () => {
-  const geometry = buildGeometry(
-    scene({
-      vertices: f32([0, 0, 0, 0, 0, 0, 0, 0, 0]),
-    })
-  );
-  assert.deepEqual(Array.from(geometry.opaque.normals.slice(0, 3)), [0, 0, 1]);
+test("splits instanced primitives into opaque and alpha typed arrays", () => {
+  const decoded = decodeSceneGeometry({
+    mesh: {},
+    lines: null,
+    inst: {
+      spheres: packInstances([
+        { floats: [0, 0, 0, 0.5], rgba: [200, 50, 50, 255] },
+        { floats: [1, 0, 0, 0.25], rgba: [50, 50, 200, 128] },
+      ]),
+      cylinders: packInstances([{ floats: [0, 0, 0, 1, 0, 0, 0.1], rgba: [100, 100, 100, 255] }]),
+      points: packInstances([{ floats: [0, 1, 0, 6], rgba: [0, 0, 0, 255] }]),
+    },
+  });
+  assert.equal(decoded.inst.spheres.opaque.count, 1);
+  assert.equal(decoded.inst.spheres.alpha.count, 1);
+  assert.equal(decoded.inst.cylinders.opaque.count, 1);
+  assert.equal(decoded.inst.points.opaque.count, 1);
+  assert.equal(decoded.hasAlpha, true);
+  assert.deepEqual(geometryCounts(decoded), { faces: 0, segments: 0, instances: 4 });
 });
 
-test("buildGeometry rejects a color buffer that does not match the triangles", () => {
+test("rejects malformed buffers, out-of-range indices, non-finite values, and empty scenes", () => {
   assert.throws(
-    () => buildGeometry(scene({ colors: u8([255, 0, 0, 255, 0, 255, 0, 255]) })),
-    /color count/
-  );
-  assert.throws(() => buildGeometry(scene({ colors: u8([255, 0, 0]) })), /rgba-aligned/);
-});
-
-test("buildGeometry rejects an index outside the vertex buffer", () => {
-  assert.throws(
-    () => buildGeometry(scene({ indices: u32([0, 1, 3]) })),
+    () =>
+      decodeSceneGeometry(
+        scenePayload({
+          mesh: {
+            opaque: {
+              v: f32([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+              n: i8([0, 0, 127, 0, 0, 127, 0, 0, 127]),
+              i: u16([0, 1, 9]),
+              it: "u16",
+              u: [255, 0, 0, 255],
+            },
+          },
+        })
+      ),
     /outside the vertex buffer/
   );
-});
-
-test("buildGeometry rejects an empty triangle list", () => {
-  assert.throws(() => buildGeometry(scene({ indices: u32([]), colors: u8([]) })), /no triangles/);
-});
-
-test("buildGeometry rejects a non-finite vertex", () => {
   assert.throws(
-    () => buildGeometry(scene({ vertices: f32([0, 0, 0, 0, Number.NaN, 0, 1, 0, 0]) })),
+    () =>
+      decodeSceneGeometry(
+        scenePayload({
+          mesh: {
+            opaque: {
+              v: f32([0, 0, Number.NaN, 1, 0, 0, 0, 1, 0]),
+              n: i8([0, 0, 127, 0, 0, 127, 0, 0, 127]),
+              i: u16([0, 1, 2]),
+              it: "u16",
+              u: [255, 0, 0, 255],
+            },
+          },
+        })
+      ),
     /non-finite/
   );
-});
-
-test("lineGeometry rejects a non-finite line vertex", () => {
   assert.throws(
-    () => lineGeometry(scene({ lines: f32([0, 0, 0, Number.POSITIVE_INFINITY, 0, 0]) })),
-    /non-finite/
+    () => decodeSceneGeometry({ mesh: {}, lines: null, inst: {} }),
+    /no drawable geometry/
   );
-});
-
-test("lineGeometry rejects a mismatched line color buffer", () => {
-  assert.throws(() => lineGeometry(scene({ lineColors: u8([1, 2, 3, 4]) })), /line color count/);
 });

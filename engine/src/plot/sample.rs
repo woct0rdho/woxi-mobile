@@ -678,20 +678,6 @@ pub(crate) struct Capture {
     pub(crate) sampling: Sampling,
 }
 
-/// Unwraps a top-level `p = plot` or `p := plot` (only when `p` is a plain symbol) so panning
-/// never re-executes the assignment and overwrites `p`.
-fn unwrap_assignment(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::FunctionCall { name, args }
-            if (name == "Set" || name == "SetDelayed")
-                && matches!(args.first(), Some(Expr::Identifier(_))) =>
-        {
-            args.get(1).unwrap_or(expr)
-        }
-        _ => expr,
-    }
-}
-
 /// Captures the last statement of a cell (see [`Capture`]). The parse is pure: nothing is
 /// evaluated, so the interpreter's `%`/`Out[]` history is untouched.
 pub(crate) fn capture_statement(statement: &str) -> Capture {
@@ -699,14 +685,7 @@ pub(crate) fn capture_statement(statement: &str) -> Capture {
         held: None,
         sampling: Sampling::Unknown,
     };
-    let Some(last) = woxi::split_into_statements(statement)
-        .into_iter()
-        .rev()
-        .find(|part| !part.trim().is_empty())
-    else {
-        return unknown;
-    };
-    let Ok(expr) = woxi::syntax::string_to_expr(last.trim()) else {
+    let Some(expr) = crate::expr_opts::last_statement_expr(statement) else {
         return unknown;
     };
     let sampling = Sampling::of(&expr);
@@ -716,7 +695,7 @@ pub(crate) fn capture_statement(statement: &str) -> Capture {
             sampling,
         };
     }
-    let body = unwrap_assignment(&expr).clone();
+    let body = crate::expr_opts::unwrap_assignment(&expr).clone();
     let mut sites = Vec::new();
     let mut path = Vec::new();
     collect_plot_sites(&body, &mut path, &mut sites);

@@ -60,6 +60,49 @@ pub(crate) fn format_text_form(expr: &woxi::syntax::Expr) -> Option<String> {
 
 pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<String> {
     let mut items = Vec::new();
+    // Deferred symbolic 3D heads (e.g. `MoleculePlot3D`, `Graphics3D`, `ListSurfacePlot3D`,
+    // `DiscretePlot3D`, `Slice*Plot3D`, `GraphPlot3D`, 1-iter `ParametricPlot3D`): running
+    // with a trailing `;` evaluates the expression, captures stdout/warnings, and sets
+    // `get_last_output()` while skipping Woxi's multi-MB CPU painter's algorithm SVG pass.
+    if crate::scene3d::is_deferred_3d_statement(stmt) {
+        let silent = format!("{};", stmt.trim());
+        match woxi::interpret_with_stdout(&silent) {
+            Ok(result) => {
+                let stdout = dedupe_stdout(&result.stdout, &result.warnings);
+                if !stdout.is_empty() {
+                    items.push(item("print", &stdout));
+                }
+                for warning in &result.warnings {
+                    items.push(warning_item(&format_warning(warning)));
+                }
+                if let Some(output) = woxi::get_last_output() {
+                    if let Some(scene3d) = crate::scene3d::scene3d(&output, stmt) {
+                        items.push(graphics_item_with_plot3d(&scene3d));
+                        return items;
+                    }
+                    // Fallback: run Woxi's display pipeline on the already-evaluated Expr
+                    // (never re-executing user side effects).
+                    if let Ok(rendered) = woxi::interpret_expr_with_stdout(&output) {
+                        let extra_out = dedupe_stdout(&rendered.stdout, &rendered.warnings);
+                        if !extra_out.is_empty() {
+                            items.push(item("print", &extra_out));
+                        }
+                        for warning in &rendered.warnings {
+                            items.push(warning_item(&format_warning(warning)));
+                        }
+                        append_rendered_output(stmt, capture, rendered, Some(output), &mut items);
+                        return items;
+                    }
+                }
+                return items;
+            }
+            Err(error) => {
+                items.push(item("error", &format!("{error}")));
+                return items;
+            }
+        }
+    }
+
     // Bare literals are answered by an interpreter fast path that does not record
     // `%` history. See `literal_statement`.
     let evaluated = literal_statement(stmt);
@@ -74,110 +117,132 @@ pub(crate) fn evaluate_statement_items(stmt: &str, capture: Capture) -> Vec<Stri
             }
 
             let output = result.expr.take().or_else(woxi::get_last_output);
-            let sound = result.sound.take();
-            let graphics = result
-                .graphics
-                .as_deref()
-                .filter(|svg| !svg.trim().is_empty());
-
-            // Interactive controls are emitted with the view they start on.
-            if let Some((body, controls)) = parse_manipulate(stmt) {
-                let initial = manipulate_initial(&body, &controls);
-                items.push(manipulate_json(&body, &controls, initial.as_ref()));
-                return items;
-            }
-
-            // Playable audio from `Play`, `Sound` or `Audio`. A trailing semicolon (or
-            // `EmitSound`, which returns Null) leaves no output item, as in Woxi's own host.
-            if let Some(audio) = sound
-                .as_ref()
-                .filter(|audio| !audio.embedded && result.result != "\0")
-            {
-                items.push(sound_item(audio));
-                return items;
-            }
-            let embedded_audio = sound.as_ref().filter(|audio| audio.embedded);
-
-            if result.result != "\0" {
-                if let Some(formatted) = output.as_ref().and_then(format_text_form) {
-                    items.push(item("text", &formatted));
-                    return items;
-                }
-            }
-
-            if let Some(scene3d) = output
-                .as_ref()
-                .and_then(|expr| crate::scene3d::scene3d(expr, stmt))
-            {
-                items.push(graphics_item_with_plot3d(&scene3d));
-                let residual = residual_text(&result.result);
-                if !residual.is_empty() {
-                    items.push(item("text", &residual));
-                }
-            } else if let Some(svg) = graphics {
-                // Math formatting containers (`MatrixForm`, `Grid`, `TableForm`, `Row`,
-                // `Column`, `Framed`, `Highlighted`, or lists holding them) come through
-                // `graphics` in Woxi 0.5.0 without italics or accurate column widths. Emit
-                // MathML directly when the expression holds no picture, audio, or unknown
-                // option (no redundant SVG fallback).
-                let math_container_ml = if embedded_audio.is_none() {
-                    output
-                        .as_ref()
-                        .and_then(crate::mathml::math_container_to_mathml)
-                } else {
-                    None
-                };
-                if let Some(mathml) = math_container_ml {
-                    items.push(text_item("text", &result.result, Some(&mathml)));
-                    return items;
-                }
-                // The payload and the samples of an interactive plot. The samples are the
-                // picture's own points: there is no pre-sample, so the first gesture starts from
-                // exactly the range the picture shows.
-                let (plot, layer) = match output
-                    .as_ref()
-                    .and_then(|expr| register_plot(expr, &capture))
-                {
-                    Some((payload, samples)) => (Some(payload), Some(samples)),
-                    None => (None, None),
-                };
-                let normalized;
-                let final_svg = if plot.is_none() {
-                    normalized = crate::svg::normalize_graphic_ink(svg);
-                    normalized.as_str()
-                } else {
-                    svg
-                };
-                items.push(graphics_item_with_plot(
-                    Some(final_svg),
-                    plot.as_deref(),
-                    layer.as_deref(),
-                    embedded_audio,
-                ));
-                let residual = residual_text(&result.result);
-                if !residual.is_empty() {
-                    items.push(item("text", &residual));
-                }
-            } else if result.result == "\0" {
-                // `Null` (e.g. `Print[...]`, trailing semicolon) is suppressed even when
-                // Woxi 0.5.0 still emits a `<text>Null</text>` SVG.
-            } else {
-                let raw_svg = result
-                    .output_svg
-                    .as_deref()
-                    .filter(|svg| !svg.trim().is_empty());
-                if let Some(drawing) = raw_svg.filter(|svg| crate::svg::is_drawing_svg(svg)) {
-                    let normalized = crate::svg::normalize_graphic_ink(drawing);
-                    items.push(graphics_item_with_plot(Some(&normalized), None, None, None));
-                } else {
-                    let mathml = output.as_ref().and_then(crate::mathml::expr_to_mathml);
-                    items.push(text_item("text", &result.result, mathml.as_deref()));
-                }
-            }
+            append_rendered_output(stmt, capture, result, output, &mut items);
         }
         Err(error) => items.push(item("error", &format!("{error}"))),
     }
     items
+}
+
+fn append_rendered_output(
+    stmt: &str,
+    capture: Capture,
+    mut result: woxi::InterpretResult,
+    output: Option<woxi::syntax::Expr>,
+    items: &mut Vec<String>,
+) {
+    let sound = result.sound.take();
+    let graphics = result
+        .graphics
+        .as_deref()
+        .filter(|svg| !svg.trim().is_empty());
+
+    // Interactive controls are emitted with the view they start on.
+    if let Some((body, controls)) = parse_manipulate(stmt) {
+        let initial = manipulate_initial(&body, &controls);
+        items.push(manipulate_json(&body, &controls, initial.as_ref()));
+        return;
+    }
+
+    // Playable audio from `Play`, `Sound` or `Audio`. A trailing semicolon (or
+    // `EmitSound`, which returns Null) leaves no output item, as in Woxi's own host.
+    if let Some(audio) = sound
+        .as_ref()
+        .filter(|audio| !audio.embedded && result.result != "\0")
+    {
+        items.push(sound_item(audio));
+        return;
+    }
+    let embedded_audio = sound.as_ref().filter(|audio| audio.embedded);
+
+    if result.result != "\0" {
+        if let Some(formatted) = output.as_ref().and_then(format_text_form) {
+            items.push(item("text", &formatted));
+            return;
+        }
+    }
+
+    if let Some(scene3d) = output
+        .as_ref()
+        .and_then(|expr| crate::scene3d::scene3d(expr, stmt))
+    {
+        items.push(graphics_item_with_plot3d(&scene3d));
+        let residual = residual_text(&result.result);
+        if !residual.is_empty() {
+            items.push(item("text", &residual));
+        }
+    } else if let Some(svg) = graphics {
+        let math_container_ml = if embedded_audio.is_none() {
+            output
+                .as_ref()
+                .and_then(crate::mathml::math_container_to_mathml)
+        } else {
+            None
+        };
+        if let Some(mathml) = math_container_ml {
+            items.push(text_item("text", &result.result, Some(&mathml)));
+            return;
+        }
+        let (plot, layer) = match output
+            .as_ref()
+            .and_then(|expr| register_plot(expr, &capture))
+        {
+            Some((payload, samples)) => (Some(payload), Some(samples)),
+            None => (None, None),
+        };
+        let normalized;
+        let final_svg = if plot.is_none() {
+            normalized = crate::svg::normalize_graphic_ink(svg);
+            normalized.as_str()
+        } else {
+            svg
+        };
+        items.push(graphics_item_with_plot(
+            Some(final_svg),
+            plot.as_deref(),
+            layer.as_deref(),
+            embedded_audio,
+        ));
+        let residual = residual_text(&result.result);
+        if !residual.is_empty() {
+            items.push(item("text", &residual));
+        }
+    } else if result.result == "\0" {
+        // `Null` (e.g. `Print[...]`, trailing semicolon) is suppressed.
+    } else {
+        let raw_svg = result
+            .output_svg
+            .as_deref()
+            .filter(|svg| !svg.trim().is_empty());
+        if let Some(drawing) = raw_svg.filter(|svg| crate::svg::is_drawing_svg(svg)) {
+            let normalized = crate::svg::normalize_graphic_ink(drawing);
+            items.push(graphics_item_with_plot(Some(&normalized), None, None, None));
+        } else {
+            let mathml = output.as_ref().and_then(crate::mathml::expr_to_mathml);
+            items.push(text_item("text", &result.result, mathml.as_deref()));
+        }
+    }
+}
+
+/// Replays a notebook cell purely to restore interpreter definitions and `%` state without
+/// building/serializing multi-MB SVGs or 3D scene payloads to discard across the JNI bridge.
+pub(crate) fn replay_statements(input: &str) -> String {
+    for statement in woxi::split_into_statements(input) {
+        let trimmed = statement.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let base = literal_statement(trimmed);
+        // Trailing semicolon skips `format_top_level_result` (deferred Graphics3D, Image,
+        // Grid/TableForm SVG rendering) while still running definitions and setting `get_last_output`.
+        let silent = if base.trim_end().ends_with(';') {
+            base
+        } else {
+            format!("{base};")
+        };
+        let _ = woxi::interpret_with_stdout(&silent);
+    }
+    "[]".to_string()
 }
 
 pub(crate) fn evaluate_all(input: &str) -> String {
@@ -360,5 +425,52 @@ mod tests {
             items.contains(r#""initial":{"text":"\\frac{x^2}{2}"}"#),
             "{items}"
         );
+    }
+
+    #[test]
+    fn manipulate_3d_emits_interactive_plot3d_initial_and_updates() {
+        use super::evaluate_manipulate;
+        reset();
+        let items = evaluate_all(
+            "Manipulate[Plot3D[Sin[a x] Cos[y], {x, -2, 2}, {y, -2, 2}], {a, 1, 3, 1}]",
+        );
+        assert!(items.contains("\"type\":\"manipulate\""), "{items}");
+        assert!(items.contains("\"plot3d\":{\"camera\":"), "{items}");
+        assert!(!items.contains("\"svg\":"), "{items}");
+
+        let updated = evaluate_manipulate(
+            "Plot3D[Sin[a x] Cos[y], {x, -2, 2}, {y, -2, 2}]",
+            r#"{"a":"2"}"#,
+        );
+        assert!(updated.contains("\"plot3d\":{\"camera\":"), "{updated}");
+        assert!(!updated.contains("\"svg\":"), "{updated}");
+    }
+
+    #[test]
+    fn deferred_3d_heads_emit_plot3d_without_svg_fallback() {
+        reset();
+        for stmt in [
+            "MoleculePlot3D[\"caffeine\"]",
+            "Graphics3D[{Red, Sphere[{0, 0, 0}, 1], Blue, Cylinder[{{0, 0, 0}, {2, 0, 0}}, 0.2]}]",
+            "ParametricPlot3D[{Cos[t], Sin[t], t/5}, {t, 0, 4 Pi}]",
+        ] {
+            let items = evaluate_all(stmt);
+            assert!(items.contains("\"plot3d\":{\"camera\":"), "{stmt}: {items}");
+            assert!(!items.contains("\"svg\":"), "{stmt}: {items}");
+        }
+    }
+
+    #[test]
+    fn replay_statements_restores_definitions_and_percent_silently() {
+        use super::replay_statements;
+        reset();
+        assert_eq!(replay_statements("f[x_] := x^2 + 1"), "[]");
+        assert_eq!(replay_statements("42"), "[]");
+        let after = evaluate_all("{f[3], %}");
+        assert!(after.contains("10") && after.contains("42"), "{after}");
+
+        // Replay also handles heavy graphics statements silently without returning SVG JSON.
+        let graphics_replay = replay_statements("p = MoleculePlot3D[\"caffeine\"]");
+        assert_eq!(graphics_replay, "[]");
     }
 }

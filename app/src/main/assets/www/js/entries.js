@@ -78,6 +78,7 @@ export function removeEntryDom(entry) {
   let stale = [];
   if (output) {
     WoxiRender.stopAudio(output);
+    WoxiRender.revokeImages(output);
     WoxiPlot3d.detach(output);
     stale = WoxiPlot.detach(output);
   }
@@ -189,6 +190,7 @@ export function renderNotebook() {
   // rebuilt plots have attached: a handle is dropped when its last controller goes
   // away, and the rebuilt markup addresses the same handle.
   WoxiRender.stopAudio(els.notebook);
+  WoxiRender.revokeImages(els.notebook);
   WoxiPlot3d.detach(els.notebook);
   const stale = WoxiPlot.detach(els.notebook);
   els.notebook.innerHTML = "";
@@ -433,9 +435,29 @@ function wireManipulateBlock(block, entry) {
       } catch (err) {
         parsed = null;
       }
-      if (!parsed || (!parsed.svg && !parsed.mathml && parsed.text === undefined)) return;
-      WoxiRender.mountManipulateView(view, parsed);
-      WoxiRender.fitGraphics(view);
+      if (
+        !parsed ||
+        (!parsed.svg && !parsed.mathml && !parsed.plot3d && parsed.text === undefined)
+      ) {
+        return;
+      }
+      const existingPlot3d = parsed.plot3d ? view.querySelector(".woxi-plot3d") : null;
+      if (
+        parsed.plot3d &&
+        existingPlot3d &&
+        WoxiPlot3d.attachScene(existingPlot3d, parsed.plot3d)
+      ) {
+        // Updated in place: preserves user camera orbit without DOM teardown.
+      } else {
+        WoxiPlot3d.detach(view);
+        WoxiRender.revokeImages(view);
+        WoxiRender.mountManipulateView(view, parsed, itemIndex);
+        if (parsed.plot3d) {
+          const plotEl = view.querySelector(".woxi-plot3d");
+          if (plotEl) WoxiPlot3d.attachScene(plotEl, parsed.plot3d);
+        }
+        WoxiRender.fitGraphics(view);
+      }
       if (entry && Number.isInteger(itemIndex)) {
         syncControlState();
         const nextWidgets = Array.isArray(entry.widgets) ? entry.widgets.slice() : [];

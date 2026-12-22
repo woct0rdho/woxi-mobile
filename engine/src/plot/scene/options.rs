@@ -1,74 +1,7 @@
-use woxi::syntax::{AxesLayout, BinaryOperator, Expr, PlotSource, UnaryOperator};
+use woxi::syntax::{AxesLayout, Expr, PlotSource};
 
-pub(super) fn option_pair(expr: &Expr) -> Option<(&str, &Expr)> {
-    let (pattern, replacement) = match expr {
-        Expr::Rule {
-            pattern,
-            replacement,
-        }
-        | Expr::RuleDelayed {
-            pattern,
-            replacement,
-        } => (pattern.as_ref(), replacement.as_ref()),
-        _ => return None,
-    };
-    let name = match pattern {
-        Expr::Identifier(name) | Expr::String(name) => name.as_str(),
-        _ => return None,
-    };
-    Some((name, replacement))
-}
-
-fn eval_real(expr: &Expr) -> Option<f64> {
-    let value = match expr {
-        Expr::Integer(n) => *n as f64,
-        Expr::Real(n) => *n,
-        Expr::BigFloat(digits, _) => digits.parse::<f64>().ok()?,
-        Expr::Identifier(name) => match name.as_str() {
-            "Pi" => std::f64::consts::PI,
-            "E" => std::f64::consts::E,
-            "GoldenRatio" => (1.0 + 5.0_f64.sqrt()) / 2.0,
-            _ => return None,
-        },
-        Expr::UnaryOp {
-            op: UnaryOperator::Minus,
-            operand,
-        } => -eval_real(operand)?,
-        Expr::BinaryOp { op, left, right } => {
-            let l = eval_real(left)?;
-            let r = eval_real(right)?;
-            match op {
-                BinaryOperator::Plus => l + r,
-                BinaryOperator::Minus => l - r,
-                BinaryOperator::Times => l * r,
-                BinaryOperator::Divide => l / r,
-                BinaryOperator::Power => l.powf(r),
-                _ => return None,
-            }
-        }
-        Expr::FunctionCall { name, args } => match name.as_str() {
-            "Rational" if args.len() == 2 => eval_real(&args[0])? / eval_real(&args[1])?,
-            "Plus" => {
-                let mut sum = 0.0;
-                for arg in args.iter() {
-                    sum += eval_real(arg)?;
-                }
-                sum
-            }
-            "Times" => {
-                let mut prod = 1.0;
-                for arg in args.iter() {
-                    prod *= eval_real(arg)?;
-                }
-                prod
-            }
-            "Power" if args.len() == 2 => eval_real(&args[0])?.powf(eval_real(&args[1])?),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    value.is_finite().then_some(value)
-}
+pub(super) use crate::expr_opts::option_pair;
+use crate::expr_opts::{eval_real, is_automatic, is_empty_opt, is_true};
 
 /// The `AxesOrigin` of a plot: `{x, y}` from the call's options, `{0, 0}` by default (or
 /// `{source.x_range.0, 0}` for `AxesLayout::Chart` such as `Histogram`).
@@ -103,22 +36,6 @@ pub(super) fn has_explicit_axes_origin_x(source: &PlotSource) -> bool {
                 if items.first().and_then(eval_real).is_some()
         )
     })
-}
-
-fn is_empty_opt(expr: &Expr) -> bool {
-    match expr {
-        Expr::Identifier(name) => name == "None" || name == "False",
-        Expr::List(items) => items.is_empty(),
-        _ => false,
-    }
-}
-
-fn is_automatic(expr: &Expr) -> bool {
-    matches!(expr, Expr::Identifier(name) if name == "Automatic")
-}
-
-fn is_true(expr: &Expr) -> bool {
-    matches!(expr, Expr::Identifier(name) if name == "True")
 }
 
 fn is_allowed_scaling_atom(expr: &Expr) -> bool {

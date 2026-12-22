@@ -183,12 +183,13 @@ function padScientificMantissa(label, decimals) {
 /**
  * @param {number} min
  * @param {number} max
+ * @param {number} [maxIntervals]
  * @returns {{ majors: { v: number, t: string }[], minors: number[], step: number }}
  */
-function linearAutoTicks(min, max) {
+function linearAutoTicks(min, max, maxIntervals) {
   const empty = { majors: [], minors: [], step: 0 };
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return empty;
-  const major = tickStepBelow(max - min, MAX_INTERVALS);
+  const major = tickStepBelow(max - min, maxIntervals === undefined ? MAX_INTERVALS : maxIntervals);
   if (!Number.isFinite(major) || !(major > 0)) return empty;
   const divisions = minorTickDivisions(major);
   const minor = major / divisions;

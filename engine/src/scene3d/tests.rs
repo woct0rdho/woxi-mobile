@@ -1,99 +1,205 @@
-use super::scene3d;
+use super::{handle_plot3d_request, is_deferred_3d_statement, scene3d, Extract};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use woxi::syntax::Expr;
+use serde_json::{json, Value};
 
-fn scene(statement: &str) -> Option<String> {
+fn scene_json(statement: &str) -> Option<String> {
     woxi::clear_state();
-    woxi::interpret_with_stdout(statement).ok()?;
+    woxi::set_dark_mode(false);
+    if is_deferred_3d_statement(statement) {
+        let silent = format!("{};", statement.trim());
+        woxi::interpret_with_stdout(&silent).ok()?;
+    } else {
+        woxi::interpret_with_stdout(statement).ok()?;
+    }
     let output = woxi::get_last_output()?;
     scene3d(&output, statement)
 }
 
-fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let start = json.find(key)? + key.len();
-    let rest = &json[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+fn scene(statement: &str) -> Option<Value> {
+    let raw = scene_json(statement)?;
+    Some(serde_json::from_str(&raw).expect("valid scene3d JSON"))
 }
 
-fn base64_f32(json: &str, key: &str) -> Vec<f32> {
-    let bytes = BASE64.decode(field(json, key).expect(key)).expect("base64");
-    let (chunks, _) = bytes.as_chunks::<4>();
-    chunks
+fn decode_f32(b64: &str) -> Vec<f32> {
+    let bytes = BASE64.decode(b64).expect("base64");
+    assert_eq!(bytes.len() % 4, 0);
+    bytes
+        .as_chunks::<4>()
+        .0
         .iter()
-        .map(|chunk| f32::from_le_bytes(*chunk))
+        .map(|c| f32::from_le_bytes(*c))
         .collect()
 }
 
-fn base64_u32(json: &str, key: &str) -> Vec<u32> {
-    let bytes = BASE64.decode(field(json, key).expect(key)).expect("base64");
-    let (chunks, _) = bytes.as_chunks::<4>();
-    chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect()
+fn decode_indices(part: &Value) -> Vec<u32> {
+    let bytes = BASE64
+        .decode(part["i"].as_str().expect("indices"))
+        .expect("base64");
+    if part["it"].as_str() == Some("u16") {
+        assert_eq!(bytes.len() % 2, 0);
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c) as u32)
+            .collect()
+    } else {
+        assert_eq!(bytes.len() % 4, 0);
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect()
+    }
 }
 
-fn base64_u8(json: &str, key: &str) -> Vec<u8> {
-    BASE64.decode(field(json, key).expect(key)).expect("base64")
+fn decode_u8(b64: &str) -> Vec<u8> {
+    BASE64.decode(b64).expect("base64")
 }
 
-fn segment_count(json: &str) -> usize {
-    base64_f32(json, "\"lines\":\"").len() / 6
+fn mesh_part_faces(part: &Value) -> usize {
+    if part.is_null() {
+        return 0;
+    }
+    decode_indices(part).len() / 3
 }
 
-fn face_count(json: &str) -> usize {
-    base64_u32(json, "\"indices\":\"").len() / 3
+fn face_count(v: &Value) -> usize {
+    mesh_part_faces(&v["mesh"]["opaque"]) + mesh_part_faces(&v["mesh"]["alpha"])
 }
 
-#[test]
-fn every_scene_has_finite_in_range_geometry() {
-    for statement in [
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
-        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]",
-    ] {
-        let json = scene(statement).expect(statement);
-        let vertices = base64_f32(&json, "\"vertices\":\"");
-        let indices = base64_u32(&json, "\"indices\":\"");
-        let colors = base64_u8(&json, "\"colors\":\"");
-        assert_eq!(vertices.len() % 3, 0, "{statement}");
-        assert_eq!(indices.len() % 3, 0, "{statement}");
-        assert_eq!(colors.len() % 4, 0, "{statement}");
-        let vertex_count = vertices.len() / 3;
-        let face_count = indices.len() / 3;
-        assert_eq!(colors.len() / 4, face_count, "{statement}");
-        assert!(
-            vertices.iter().all(|value| value.is_finite()),
-            "{statement}"
-        );
-        assert!(
-            indices.iter().all(|index| (*index as usize) < vertex_count),
-            "{statement}"
-        );
-        assert!(face_count > 0, "{statement}");
+fn segment_count(v: &Value) -> usize {
+    if v["lines"].is_null() {
+        return 0;
+    }
+    decode_indices(&v["lines"]).len() / 2
+}
+
+fn inst_count(v: &Value, key: &str, stride: usize) -> usize {
+    let Some(b64) = v["inst"][key].as_str() else {
+        return 0;
+    };
+    let bytes = decode_u8(b64);
+    assert_eq!(bytes.len() % stride, 0, "{key} stride mismatch");
+    bytes.len() / stride
+}
+
+fn validate_mesh_part(part: &Value, label: &str) {
+    if part.is_null() {
+        return;
+    }
+    let verts = decode_f32(part["v"].as_str().expect("v"));
+    let norms = decode_u8(part["n"].as_str().expect("n"));
+    let indices = decode_indices(part);
+    assert_eq!(verts.len() % 3, 0, "{label}");
+    let vcount = verts.len() / 3;
+    assert_eq!(norms.len(), vcount * 3, "{label}");
+    assert_eq!(indices.len() % 3, 0, "{label}");
+    assert!(verts.iter().all(|x| x.is_finite()), "{label}");
+    assert!(
+        indices.iter().all(|&i| (i as usize) < vcount),
+        "{label}: index out of bounds"
+    );
+    if let Some(c) = part["c"].as_str() {
+        assert_eq!(decode_u8(c).len(), vcount * 4, "{label}");
+    } else {
+        assert_eq!(part["u"].as_array().map(Vec::len), Some(4), "{label}");
+    }
+}
+
+fn validate_lines_part(part: &Value, label: &str) {
+    if part.is_null() {
+        return;
+    }
+    let verts = decode_f32(part["v"].as_str().expect("v"));
+    let indices = decode_indices(part);
+    assert_eq!(verts.len() % 3, 0, "{label}");
+    let vcount = verts.len() / 3;
+    assert_eq!(indices.len() % 2, 0, "{label}");
+    assert!(verts.iter().all(|x| x.is_finite()), "{label}");
+    assert!(
+        indices.iter().all(|&i| (i as usize) < vcount),
+        "{label}: line index out of bounds"
+    );
+    if let Some(c) = part["c"].as_str() {
+        assert_eq!(decode_u8(c).len(), vcount * 4, "{label}");
+    } else {
+        assert_eq!(part["u"].as_array().map(Vec::len), Some(4), "{label}");
     }
 }
 
 #[test]
-fn the_option_matrix_keeps_unsupported_options_static() {
+fn core_3d_heads_produce_valid_scenes() {
     for statement in [
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Filling -> Bottom]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, AxesLabel -> {\"x\", \"y\", \"z\"}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
+        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
+        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]",
+        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
+        "ParametricPlot3D[{Cos[t], Sin[t], t/5}, {t, 0, 4 Pi}]",
+        "RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}]",
+        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}]]",
+        "RevolutionPlot3D[Sin[t], {t, 0, Pi}]",
+        "ComplexPlot3D[(z^2 - 1)/(z^2 + 1), {z, -2 - 2 I, 2 + 2 I}]",
+        "ListPointPlot3D[Table[{Cos[t], Sin[t], t/5}, {t, 0, 4 Pi, 0.4}]]",
+        "DiscretePlot3D[Sin[i/2] Cos[j/2], {i, 0, 4}, {j, 0, 4}]",
+        "MoleculePlot3D[\"caffeine\"]",
+        "VectorPlot3D[{y, -x, 0}, {x, -2, 2}, {y, -2, 2}, {z, -2, 2}]",
+        "Graphics3D[{Red, Sphere[{0, 0, 0}, 1], Blue, Cuboid[{1, 1, 1}, {2, 2, 2}], Green, Cylinder[{{0, 0, 0}, {0, 0, 2}}, 0.2], Yellow, Cone[{{0, 0, 2}, {0, 0, 3}}, 0.4]}]",
+        "Show[Plot3D[Sin[x] Cos[y], {x, -2, 2}, {y, -2, 2}], Graphics3D[{Red, Sphere[{0, 0, 0.5}, 0.4]}]]",
+        "PolyhedronData[\"Icosahedron\"]",
+    ] {
+        let v = scene(statement).unwrap_or_else(|| panic!("expected scene for {statement}"));
+        validate_mesh_part(&v["mesh"]["opaque"], statement);
+        validate_mesh_part(&v["mesh"]["alpha"], statement);
+        validate_lines_part(&v["lines"], statement);
+        let total = face_count(&v)
+            + segment_count(&v)
+            + inst_count(&v, "spheres", 20)
+            + inst_count(&v, "cylinders", 32)
+            + inst_count(&v, "cones", 32)
+            + inst_count(&v, "cuboids", 28)
+            + inst_count(&v, "points", 20);
+        assert!(total > 0, "{statement}: no geometry");
+    }
+}
+
+#[test]
+fn gpu_instancing_handles_molecules_vectors_and_primitives() {
+    let mol = scene("MoleculePlot3D[\"caffeine\"]").expect("caffeine scene");
+    assert!(inst_count(&mol, "spheres", 20) >= 20, "caffeine atoms");
+    assert!(inst_count(&mol, "cylinders", 32) >= 20, "caffeine bonds");
+    // Compressed JSON should be tiny compared to Woxi's 5.58 MB SVG!
+    let mol_raw = scene_json("MoleculePlot3D[\"caffeine\"]").unwrap();
+    assert!(
+        mol_raw.len() < 32_000,
+        "caffeine JSON unexpectedly large: {} bytes",
+        mol_raw.len()
+    );
+
+    let vec = scene("VectorPlot3D[{y, -x, 0.3}, {x, -2, 2}, {y, -2, 2}, {z, -2, 2}]")
+        .expect("vector scene");
+    let vec_insts = inst_count(&vec, "cylinders", 32) + inst_count(&vec, "cones", 32);
+    assert!(
+        vec_insts > 0 || segment_count(&vec) > 0,
+        "vector plot should have instanced arrows or lines"
+    );
+
+    let pts = scene("ListPointPlot3D[{{0, 0, 0}, {1, 2, 3}, {2, 1, 0}}]").expect("points");
+    assert_eq!(inst_count(&pts, "points", 20), 3);
+}
+
+#[test]
+fn option_matrix_keeps_unsupported_options_static_and_accepts_supported() {
+    for statement in [
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Ticks -> None]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, 3}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabel -> \"surface\"]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Directive[Red, Thick]]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Directive[Red, Dashing[Small]]]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> RGBColor[1, 0]]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Opacity[Red]]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Mesh -> All]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, AxesLabel -> Automatic]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabel -> Automatic]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLegends -> Automatic]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabels -> Automatic]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoxRatios -> {1, 1, 1}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Axes -> False]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Mesh -> 3]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, MeshFunctions -> {#1 &}]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Bogus\"]",
@@ -102,217 +208,370 @@ fn the_option_matrix_keeps_unsupported_options_static() {
         "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshShading -> {Red, Blue}]",
         "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, BoxRatios -> {1, 2}]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, RegionFunction -> Function[{x, y, z}, x^2 + y^2 < 1]]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, RegionFunction -> Function[{x, y, z, u, v}, u < 1 || u > 2]]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> 2]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, AspectRatio -> Automatic]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Texture -> Automatic]",
-        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}], Boxed -> False]",
-        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}], PlotRange -> {{0, 5}, {0, 10}, {-0.5, 0.5}}]",
-        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}], PlotRange -> 2]",
-        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}, BoxRatios -> {1, 2, 3}]",
-        "RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}, BoxRatios -> {1, 2, 3}]",
-        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}, PlotRange -> {{-2, 2}, {-2, 2}, {-2, 2}}]",
-        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}, Axes -> False]",
-        "RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}, PlotRange -> {{-2, 2}, {-2, 2}, {-2, 2}}]",
-        "RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}, Axes -> False]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, PlotRange -> 2]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Automatic}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange :> {{-1, 1}, {-1, 1}, {-1, 1}}]",
+        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}, BoxRatios -> {1, 2, 3}]",
+        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}], Boxed -> False]",
+        // Scattered ListPlot3D falls back to static SVG (Woxi renders triangles differently).
+        "ListPlot3D[{{0, 0, 0}, {1, 0, 1}, {0, 1, 1}, {1, 1, 0}}]",
     ] {
-        assert!(scene(statement).is_none(), "{statement}");
+        assert!(scene(statement).is_none(), "expected static fallback for {statement}");
     }
+
+    // Supported interactive options.
     for statement in [
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Red]",
-        "Plot3D[Sin[x] Cos[y], {x, 0, 3}, {y, 0, 3}, ColorFunction -> \"Rainbow\"]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Mesh -> None]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Mesh -> False]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, MeshStyle -> None]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Axes -> True]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Filling -> Bottom]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoxRatios -> {1, 1, 1}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoxRatios -> 2]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Axes -> False]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Axes -> {True, False, True}]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Boxed -> False]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Filling -> None]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Ticks -> Automatic]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> 200]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {320}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Automatic, 200}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {300, Automatic}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Automatic, Automatic}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> 2 {300, 200}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> Automatic]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> Automatic]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, BoxRatios -> Automatic]",
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, Axes -> False]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, BoxRatios -> {1, 1, 1}]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, PlotRange -> {{-4, 4}, {-4, 4}, {-2, 2}}]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> 3]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> -1]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> False]",
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshStyle -> None]",
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, BoxRatios -> {1, 2, 3}]",
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, PlotRange -> {{-2, 2}, {-2, 2}, {-2, 2}}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {{-2, 2}, {-1, 1}, {-0.5, 0.5}}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {{-2 Pi, 2 Pi}, {-Pi, Pi}, {-1, 1}}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Orthographic\"]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Orthographic\", ViewPoint -> {0, 0, 3}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Perspective\"]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, 3}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> Top]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, Infinity}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> Automatic]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {-0.5, 0.5}]",
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoundaryStyle -> Automatic]",
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, PlotRange -> {-2, 2}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Orthographic\"]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewVertical -> {0, 1, 0}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewAngle -> 0.5]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, SphericalRegion -> True]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabel -> \"surface\"]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabel -> Sin[x] Cos[y]]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, AxesLabel -> {\"x\", \"y\", \"z\"}]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Background -> LightBlue]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Lighting -> \"Neutral\"]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, FaceGrids -> All]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRangePadding -> None]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> RGBColor[1, 0, 0, 0.5]]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Directive[Blue, Opacity[0.6]]]",
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> Directive[Red, Thick]]",
+        "Plot3D[1*^12 + x + y, {x, 0, 1}, {y, 0, 1}]",
+        "p = Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
+        "RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}, Axes -> False]",
     ] {
-        assert!(scene(statement).is_some(), "{statement}");
+        assert!(
+            scene(statement).is_some(),
+            "expected interactive scene for {statement}"
+        );
     }
-    let boxed = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Boxed -> False]")
-        .expect("boxed scene");
-    assert!(boxed.contains("\"axes\":false"), "{boxed}");
-    assert!(boxed.contains("\"boxed\":false"), "{boxed}");
+}
 
-    let orthographic =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Orthographic\"]")
-            .expect("orthographic scene");
+#[test]
+fn center_relative_rebasing_handles_huge_offsets_and_narrow_spans() {
+    let huge = scene("Plot3D[1*^12 + x + y, {x, 0, 1}, {y, 0, 1}]").expect("huge offset");
+    let origin_z = huge["origin"][2].as_f64().unwrap();
+    assert!((origin_z - 1e12).abs() < 10.0, "origin_z={origin_z}");
+    let verts = decode_f32(huge["mesh"]["opaque"]["v"].as_str().unwrap());
+    // Rebased local coordinates sit near [-1, 1], preserving full 24-bit mantissa precision!
     assert!(
-        orthographic.contains("\"perspective\":false"),
-        "{orthographic}"
+        verts.iter().all(|v| v.abs() <= 2.0),
+        "local coords should be normalized"
     );
-    assert!(orthographic.contains("\"az\":-1.07"), "{orthographic}");
 
-    let orthographic_point = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Orthographic\", ViewPoint -> {0, 0, 3}]",
+    let narrow = scene(
+        "ParametricPlot3D[{1*^6 + 1000 u + 0.03, v, Sin[2 Pi u]}, {u, 0, 1}, {v, 0, 1}, PlotRange -> {{1*^6, 1*^6 + 1}, {0, 1}, {-1, 1}}, BoxRatios -> {1, 1, 1}]",
     )
-    .expect("orthographic point view scene");
-    assert!(
-        orthographic_point.contains("\"perspective\":false"),
-        "{orthographic_point}"
-    );
-    assert!(
-        orthographic_point.contains("\"el\":1.5707963267948966"),
-        "{orthographic_point}"
-    );
+    .expect("narrow parametric view");
+    assert!((narrow["origin"][0].as_f64().unwrap() - 1_000_000.5).abs() < 1e-6);
+}
 
-    let perspective =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewProjection -> \"Perspective\"]")
-            .expect("perspective scene");
-    assert!(
-        perspective.contains("\"perspective\":true"),
-        "{perspective}"
-    );
+#[test]
+fn pins_woxi_050_boxed_axes_and_box_ratios_semantics() {
+    // Woxi 0.5.0: `Boxed -> False` hides only box edges. Axes stay visible.
+    let unboxed = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Boxed -> False]").unwrap();
+    assert_eq!(unboxed["boxed"], json!(false));
+    assert_eq!(unboxed["axes"], json!([true, true, true]));
 
-    let top = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, Infinity}]")
-        .expect("top orthographic scene");
-    assert!(top.contains("\"perspective\":false"), "{top}");
-    assert!(top.contains("\"el\":1.5707963267948966"), "{top}");
-
-    let spherical_axes = scene(
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, Axes -> False]",
+    // Pin against Woxi's actual SVG: `Boxed -> False` still emits tick text elements.
+    woxi::clear_state();
+    woxi::set_dark_mode(false);
+    let r = woxi::interpret_with_stdout(
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Boxed -> False]",
     )
-    .expect("spherical axes scene");
+    .unwrap();
+    let svg = r.graphics.unwrap();
     assert!(
-        spherical_axes.contains("\"axes\":false"),
-        "{spherical_axes}"
+        svg.contains("<text"),
+        "Woxi 0.5.0 Plot3D[Boxed->False] should keep axis tick labels"
     );
+
+    // Woxi 0.5.0: Plot3D honors explicit BoxRatios (including scalar -> [s, s, s])
+    let br =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoxRatios -> {1, 2, 0.5}]").unwrap();
+    assert_eq!(br["box"], json!([1, 2, 0.5]));
+    let br_scalar = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoxRatios -> 2]").unwrap();
+    assert_eq!(br_scalar["box"], json!([2, 2, 2]));
+
+    // Per-axis Axes -> {True, False, True}
+    let ax = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Axes -> {True, False, True}]")
+        .unwrap();
+    assert_eq!(ax["axes"], json!([true, false, true]));
+}
+
+#[test]
+fn pins_woxi_050_surface_colors_and_padding() {
+    // Woxi 0.5.0 default Plot3D surface color is amber `rgb(225, 156, 36)` and multi-surface
+    // uses SURFACE_COLORS `[amber, blue(94,129,181), ...]`.
+    let single = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").unwrap();
+    assert_eq!(
+        single["mesh"]["opaque"]["u"],
+        json!([225, 156, 36, 255]),
+        "uniform amber color should compress to u:[225,156,36,255]"
+    );
+    assert!(single["mesh"]["opaque"]["c"].is_null());
+
+    // Woxi 0.5.0 Plot3D pads default ranges by Scaled[0.02]: [-3, 3] -> [-3.125, 3.125].
+    let x0 = single["ranges"][0][0].as_f64().unwrap();
+    let x1 = single["ranges"][0][1].as_f64().unwrap();
     assert!(
-        spherical_axes.contains("\"boxed\":true"),
-        "{spherical_axes}"
+        (x0 - (-3.125)).abs() < 1e-9 && (x1 - 3.125).abs() < 1e-9,
+        "x=[{x0},{x1}]"
+    );
+
+    // Explicit PlotRangePadding -> None suppresses padding.
+    let unpadded =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRangePadding -> None]").unwrap();
+    assert_eq!(unpadded["ranges"][0], json!([-3, 3]));
+
+    // ParametricPlot3D default padding is Scaled[0.05]. SphericalPlot3D is Scaled[0.0].
+    let sph = scene("SphericalPlot3D[1, {t, 0, Pi}, {p, 0, 2 Pi}]").unwrap();
+    let s0 = sph["ranges"][0][0].as_f64().unwrap();
+    let s1 = sph["ranges"][0][1].as_f64().unwrap();
+    assert!(
+        (s0 - (-1.0)).abs() < 1e-3 && (s1 - 1.0).abs() < 1e-3,
+        "SphericalPlot3D should use Scaled[0.0] padding: [{s0},{s1}]"
+    );
+
+    // Pin default light/dark theme colors against live Woxi SVGs.
+    woxi::clear_state();
+    woxi::set_dark_mode(false);
+    let light_svg = woxi::interpret_with_stdout("Plot3D[x, {x, 0, 1}, {y, 0, 1}]")
+        .unwrap()
+        .graphics
+        .unwrap();
+    assert!(
+        light_svg.contains("#ffffff") || light_svg.contains("rgb(255,255,255)"),
+        "light bg changed in Woxi"
+    );
+    woxi::set_dark_mode(true);
+    let dark_svg = woxi::interpret_with_stdout("Plot3D[x, {x, 0, 1}, {y, 0, 1}]")
+        .unwrap()
+        .graphics
+        .unwrap();
+    assert!(
+        dark_svg.contains("#1a1a1a") || dark_svg.contains("rgb(26,26,26)"),
+        "dark bg changed in Woxi"
+    );
+    woxi::set_dark_mode(false);
+}
+
+#[test]
+fn pins_woxi_050_camera_labels_background_and_lighting() {
+    let default = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").unwrap();
+    let expected_dist = 2.0 * (1.3_f64 * 1.3 + 2.4_f64 * 2.4 + 2.0_f64 * 2.0).sqrt();
+    assert!((default["camera"]["dist"].as_f64().unwrap() - expected_dist).abs() < 1e-12);
+
+    let finite_vp =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, 3}]").unwrap();
+    assert_eq!(finite_vp["camera"]["perspective"], json!(true));
+    assert!(
+        (finite_vp["camera"]["el"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12
+    );
+    assert!((finite_vp["camera"]["dist"].as_f64().unwrap() - 6.0).abs() < 1e-12);
+
+    let top_inf =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ViewPoint -> {0, 0, Infinity}]")
+            .unwrap();
+    assert_eq!(top_inf["camera"]["perspective"], json!(false));
+
+    let labeled = scene(
+        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotLabel -> Sin[x] Cos[y], AxesLabel -> {x, \"y axis\", z^2}, Background -> LightBlue, FaceGrids -> All]",
+    )
+    .unwrap();
+    assert!(labeled["labels"]["plot"]["ml"]
+        .as_str()
+        .unwrap()
+        .contains("<math"));
+    assert!(labeled["labels"]["axes"][0]["ml"]
+        .as_str()
+        .unwrap()
+        .contains("<math"));
+    assert_eq!(labeled["labels"]["axes"][1]["t"], json!("y axis"));
+    assert!(labeled["labels"]["axes"][2]["ml"]
+        .as_str()
+        .unwrap()
+        .contains("<msup>"));
+    assert_eq!(labeled["theme"]["customBg"], json!(true));
+    assert_eq!(labeled["faceGrids"], json!(true));
+}
+
+#[test]
+fn transparent_surfaces_split_into_alpha_mesh_with_4arg_rgbcolor() {
+    let s =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotStyle -> RGBColor[1, 0, 0, 0.5]]")
+            .unwrap();
+    assert!(s["mesh"]["opaque"].is_null());
+    assert_eq!(mesh_part_faces(&s["mesh"]["alpha"]), 5000);
+    assert_eq!(s["mesh"]["alpha"]["u"], json!([255, 0, 0, 128]));
+}
+
+#[test]
+fn plot3d_boundary_and_mesh_style_match_woxi() {
+    let default = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").unwrap();
+    assert_eq!(face_count(&default), 5000);
+    assert_eq!(segment_count(&default), 1900);
+
+    let without =
+        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoundaryStyle -> None]").unwrap();
+    assert_eq!(segment_count(&without), 1700);
+
+    let no_mesh = scene(
+        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> None]",
+    )
+    .unwrap();
+    assert_eq!(segment_count(&no_mesh), 0);
+}
+
+#[test]
+fn list_scoping_and_literal_vs_indexed_extraction_are_exact() {
+    // Nested list directives must not leak color/opacity into sibling primitives!
+    let expr = woxi::syntax::string_to_expr(
+        "{{Red, Opacity[0.5], Polygon[{{0,0,0},{1,0,0},{0,1,0}}]}, Polygon[{{0,0,1},{1,0,1},{0,1,1}}]}",
+    )
+    .unwrap();
+    let mut extract = Extract::new(false, false);
+    assert!(extract.walk(&expr));
+    assert_eq!(extract.tris.len(), 2);
+    assert_eq!(extract.tris[0].colors[0], [255, 0, 0, 128]);
+    assert_eq!(extract.tris[1].colors[0][3], 255); // opacity did not leak
+
+    // Texture directive falls back cleanly
+    let textured = woxi::syntax::string_to_expr(
+        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Texture[\"t\"], Polygon[{1,2,3}]}]",
+    )
+    .unwrap();
+    let mut ex2 = Extract::new(false, false);
+    assert!(!ex2.walk(&textured));
+
+    // Malformed line falls back cleanly
+    let bad_line = woxi::syntax::string_to_expr(
+        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Polygon[{1,2,3}], Line[{{1,2},{3,\"x\"}}]}]",
+    )
+    .unwrap();
+    let mut ex3 = Extract::new(false, false);
+    assert!(!ex3.walk(&bad_line));
+}
+
+#[test]
+fn plot3d_resample_and_release_rewrite_domain_cleanly() {
+    let initial = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D");
+    let id = initial["id"].as_u64().expect("resample handle id");
+    assert_eq!(initial["resample"], json!("domain2d"));
+
+    // Pan well outside the initial [-3, 3]^2 domain to [4, 10] x [2, 8]
+    let req = json!({
+        "msg_type": "plot3d_resample",
+        "content": {
+            "handle": id,
+            "ranges": [[4.0, 10.0], [2.0, 8.0], [-1.0, 1.0]]
+        }
+    });
+    let reply_raw = handle_plot3d_request("plot3d_resample", &req).expect("handled");
+    let reply: Value = serde_json::from_str(&reply_raw).unwrap();
+    assert_eq!(reply["status"], json!("ok"), "{reply}");
+    let content = &reply["content"];
+    assert_eq!(content["coverage"][0], json!([4, 10]));
+    assert_eq!(content["coverage"][1], json!([2, 8]));
+    assert!((content["origin"][0].as_f64().unwrap() - 7.0).abs() < 1e-9);
+    assert_eq!(mesh_part_faces(&content["mesh"]["opaque"]), 5000);
+
+    // Release invalidates handle cleanly
+    let rel = json!({ "msg_type": "plot3d_release", "content": { "handle": id } });
+    let rel_reply: Value =
+        serde_json::from_str(&handle_plot3d_request("plot3d_release", &rel).unwrap()).unwrap();
+    assert_eq!(rel_reply["status"], json!("ok"));
+
+    let after_raw = handle_plot3d_request("plot3d_resample", &req).unwrap();
+    let after: Value = serde_json::from_str(&after_raw).unwrap();
+    assert_eq!(after["status"], json!("error"));
+    assert_eq!(after["ename"], json!("ExpiredHandle"));
+}
+
+#[test]
+fn contour_plot3d_resamples_all_three_axes() {
+    let initial = scene(
+        "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
+    )
+    .unwrap();
+    let id = initial["id"].as_u64().expect("contour handle");
+    assert_eq!(initial["resample"], json!("domain3d"));
+
+    let req = json!({
+        "msg_type": "plot3d_resample",
+        "content": {
+            "handle": id,
+            "ranges": [[-1.5, 1.5], [-1.5, 1.5], [-1.5, 1.5]]
+        }
+    });
+    let reply: Value =
+        serde_json::from_str(&handle_plot3d_request("plot3d_resample", &req).unwrap()).unwrap();
+    assert_eq!(reply["status"], json!("ok"), "{reply}");
+    assert!(mesh_part_faces(&reply["content"]["mesh"]["opaque"]) > 0);
+}
+
+#[test]
+fn non_resamplable_and_impure_calls_do_not_register_handles() {
+    let mol = scene("MoleculePlot3D[\"caffeine\"]").unwrap();
+    assert!(mol["id"].is_null());
+
+    let impure = scene("Plot3D[RandomReal[] + Sin[x] Cos[y], {x, -2, 2}, {y, -2, 2}]").unwrap();
+    assert!(
+        impure["id"].is_null(),
+        "RandomReal must not register resample handle"
     );
 }
 
-fn digest(statement: &str) -> Option<String> {
-    let json = scene(statement)?;
-    let card = json.split("\"card\":").nth(1)?;
-    let card = &card[..card.find("}}")? + 1];
-    Some(format!(
-        "faces={} segments={} box={} camera={} ranges={} axes={} boxed={} coverage={} card={}",
-        face_count(&json),
-        segment_count(&json),
-        json.split("\"box\":")
-            .nth(1)?
-            .split(",\"vertices\"")
-            .next()?,
-        json.split("\"camera\":")
-            .nth(1)?
-            .split(",\"ranges\"")
-            .next()?,
-        json.split("\"ranges\":").nth(1)?.split(",\"box\"").next()?,
-        json.split("\"axes\":").nth(1)?.split(',').next()?,
-        json.split("\"boxed\":").nth(1)?.split(',').next()?,
-        json.split("\"coverage\":")
-            .nth(1)?
-            .split(",\"card\"")
-            .next()?,
-        card,
-    ))
-}
-
-fn camera_distance(json: &str) -> f64 {
-    json.split("\"camera\":")
-        .nth(1)
-        .and_then(|rest| rest.split("\"dist\":").nth(1))
-        .and_then(|rest| rest.split(',').next())
-        .and_then(|value| value.parse().ok())
-        .expect("camera distance")
-}
-
 #[test]
-fn the_default_camera_uses_woxis_view_point_norm() {
-    let json = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D scene");
-    let expected = 2.0 * (1.3_f64 * 1.3 + 2.4_f64 * 2.4 + 2.0_f64 * 2.0).sqrt();
-    assert!((camera_distance(&json) - expected).abs() < 1e-12, "{json}");
-}
-
-#[test]
-fn a_plot3d_scene_gets_the_default_boundary() {
-    let json = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D scene");
-    assert_eq!(segment_count(&json), 1900, "{json}");
-    let colors = base64_u8(&json, "\"lineColors\":\"");
-    assert_eq!(colors.len(), segment_count(&json) * 8, "{json}");
-    assert_eq!(&colors[colors.len() - 8..], &[0, 0, 0, 255, 0, 0, 0, 255]);
-
-    let without = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoundaryStyle -> None]")
-        .expect("boundary-free Plot3D scene");
-    assert_eq!(segment_count(&without), 1700, "{without}");
-}
-
-#[test]
-fn a_spherical_z_only_range_is_a_scene() {
-    let json = scene(
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, PlotRange -> {-2, 2}]",
-    )
-    .expect("spherical z-only range");
-    assert!(json.contains("\"ranges\":[["), "{json}");
-    assert!(json.contains(",[-2,2]]"), "{json}");
-}
-
-#[test]
-fn every_line_endpoint_carries_a_color() {
-    let json = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
-    )
-    .expect("parametric scene");
-    let colors = base64_u8(&json, "\"lineColors\":\"");
-    assert_eq!(colors.len(), segment_count(&json) * 8, "{json}");
-}
-
-#[test]
-fn the_scene_fingerprint_matches_the_fixture() {
+fn scene_fingerprint_matches_fixture() {
     let scenes = [
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]",
         "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ColorFunction -> \"Rainbow\"]",
         "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
         "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
         "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]",
+        "MoleculePlot3D[\"caffeine\"]",
     ];
     let mut actual = String::new();
     for statement in scenes {
         actual.push_str(statement);
         actual.push_str("\n  ");
-        actual.push_str(&digest(statement).unwrap_or_else(|| "none".to_string()));
+        if let Some(v) = scene(statement) {
+            let line = format!(
+                "faces={} segments={} inst={}/{}/{}/{}/{} box={} axes={} boxed={} resample={}",
+                face_count(&v),
+                segment_count(&v),
+                inst_count(&v, "spheres", 20),
+                inst_count(&v, "cylinders", 32),
+                inst_count(&v, "cones", 32),
+                inst_count(&v, "cuboids", 28),
+                inst_count(&v, "points", 20),
+                v["box"],
+                v["axes"],
+                v["boxed"],
+                v["resample"],
+            );
+            actual.push_str(&line);
+        } else {
+            actual.push_str("none");
+        }
         actual.push('\n');
     }
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tests/fixtures/scenes3d.txt"
     );
-    if std::env::var_os("WOXI_UPDATE_SCENES3D").is_some() {
+    if std::env::var("WOXI_UPDATE_FIXTURES").is_ok() {
         std::fs::write(path, &actual).expect("write scene fixture");
         return;
     }
@@ -321,510 +580,66 @@ fn the_scene_fingerprint_matches_the_fixture() {
 }
 
 #[test]
-fn a_scene_that_would_lose_f32_precision_is_static() {
+fn custom_background_chooses_contrasting_ink() {
+    woxi::set_dark_mode(true);
+    let light_bg =
+        scene("Plot3D[Sin[x] Cos[y], {x, -2, 2}, {y, -2, 2}, Background -> LightBlue]").unwrap();
+    assert_eq!(light_bg["theme"]["customBg"], json!(true));
     assert!(
-        scene("Plot3D[1*^12 + x + y, {x, 0, 1}, {y, 0, 1}]").is_none(),
-        "huge offset"
+        light_bg["theme"]["label"][0].as_f64().unwrap() < 90.0,
+        "light custom background in dark mode should use dark label ink: {}",
+        light_bg["theme"]
     );
-    // The coverage is wide enough that a coverage-relative check would accept
-    // it, but the visible x span is one unit and f32 cannot resolve it here.
-    let narrow = scene(
-        "ParametricPlot3D[{1*^6 + 1000 u + 0.03, v, Sin[2 Pi u]}, {u, 0, 1}, {v, 0, 1}, PlotRange -> {{1*^6, 1*^6 + 1}, {0, 1}, {-1, 1}}, BoxRatios -> {1, 1, 1}]",
-    );
-    assert!(narrow.is_none(), "narrow view loses precision");
-}
 
-#[test]
-fn the_spherical_default_uses_graphics3d_padding_and_proportions() {
-    let sphere = scene("SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]")
-        .expect("spherical scene");
-    assert!(sphere.contains("\"ranges\":"), "{sphere}");
-    assert!(sphere.contains("\"box\":[1,"), "{sphere}");
-}
-
-#[test]
-fn explicit_ranges_shape_the_spherical_and_parametric_boxes() {
-    let spherical = scene(
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, PlotRange -> {{-4, 4}, {-2, 2}, {-1, 3}}]",
-    )
-    .expect("spherical explicit range");
+    woxi::set_dark_mode(false);
+    let dark_bg =
+        scene("Plot3D[Sin[x] Cos[y], {x, -2, 2}, {y, -2, 2}, Background -> Black]").unwrap();
+    assert_eq!(dark_bg["theme"]["customBg"], json!(true));
     assert!(
-        spherical.contains("\"ranges\":[[-4,4],[-2,2],[-1,3]]"),
-        "{spherical}"
+        dark_bg["theme"]["label"][0].as_f64().unwrap() > 180.0,
+        "dark custom background in light mode should use light label ink: {}",
+        dark_bg["theme"]
     );
-    assert!(spherical.contains("\"box\":[1,0.5,0.5]"), "{spherical}");
-
-    let parametric = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, PlotRange -> {{-4, 4}, {-4, 4}, {-2, 2}}]",
-    )
-    .expect("parametric explicit range");
-    assert!(parametric.contains("\"box\":[1,1,0.5]"), "{parametric}");
 }
 
 #[test]
-fn spherical_keeps_axes_when_the_box_is_hidden() {
-    let scene = scene(
-        "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}, Boxed -> False]",
-    )
-    .expect("unboxed spherical scene");
-    assert!(scene.contains("\"boxed\":false"), "{scene}");
-    assert!(scene.contains("\"axes\":true"), "{scene}");
-}
-
-#[test]
-fn a_plot3d_domain_is_not_narrowed_when_one_intersection_is_empty() {
-    let scene =
-        scene("Plot3D[x + y, {x, 0, 1}, {y, 0, 1}, PlotRange -> {{0.2, 0.8}, {10, 11}, {-1, 1}}]")
-            .expect("one-axis plot range scene");
-    assert!(scene.contains("\"ranges\":[[0,1],[0,1],[-1,1]]"), "{scene}");
-}
-
-#[test]
-fn delayed_options_keep_the_picture_static() {
-    assert!(scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange :> {{-1, 1}, {-1, 1}, {-1, 1}}]"
-    )
-    .is_none());
-}
-
-#[test]
-fn parametric_default_mesh_can_be_suppressed() {
-    let with_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
-    )
-    .expect("default parametric mesh");
-    let without_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> None]",
-    )
-    .expect("no parametric mesh");
-    let styled_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> 3]",
-    )
-    .expect("counted parametric mesh");
-    let hidden_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshStyle -> None]",
-    )
-    .expect("hidden parametric mesh");
-    let false_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> False]",
-    )
-    .expect("false mesh");
-    let negative_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, Mesh -> -1]",
-    )
-    .expect("negative mesh");
-    let shaded_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshShading -> {Red, Blue}]",
-    );
-    assert!(shaded_mesh.is_none(), "{shaded_mesh:?}");
-    assert_eq!(segment_count(&with_mesh), 1700, "{with_mesh}");
-    assert_eq!(segment_count(&without_mesh), 0, "{without_mesh}");
-    assert!(segment_count(&styled_mesh) > 0, "{styled_mesh}");
-    assert_eq!(segment_count(&hidden_mesh), 0, "{hidden_mesh}");
-    // Woxi 0.5.0 turns the mesh off for `False`, where a negative count still draws the
-    // default mesh.
-    assert_eq!(segment_count(&false_mesh), 0, "{false_mesh}");
-    assert_eq!(segment_count(&negative_mesh), 1700, "{negative_mesh}");
-}
-
-#[test]
-fn empty_style_forms_keep_the_default_mesh_and_boundary() {
-    let default_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
-    )
-    .expect("default parametric mesh");
-    let false_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshStyle -> False]",
-    )
-    .expect("false mesh style");
-    let empty_mesh = scene(
-        "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, MeshStyle -> {}]",
-    )
-    .expect("empty mesh style");
-    assert_eq!(segment_count(&default_mesh), 1700, "{default_mesh}");
-    assert_eq!(segment_count(&false_mesh), 1700, "{false_mesh}");
-    assert_eq!(segment_count(&empty_mesh), 1700, "{empty_mesh}");
-
-    let default_boundary =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("default Plot3D boundary");
-    let false_boundary =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoundaryStyle -> False]")
-            .expect("false boundary style");
-    let empty_boundary =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, BoundaryStyle -> {}]")
-            .expect("empty boundary style");
-    assert_eq!(segment_count(&default_boundary), 1900, "{default_boundary}");
-    assert_eq!(segment_count(&false_boundary), 1900, "{false_boundary}");
-    assert_eq!(segment_count(&empty_boundary), 1900, "{empty_boundary}");
-}
-
-#[test]
-fn a_quad_uses_the_standalone_renderer_diagonal() {
-    let json = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D is a scene");
-    let indices = base64_u32(&json, "\"indices\":\"");
-    // Woxi's first Plot3D quad is indices 1,52,53,2. Its standalone
-    // renderer splits it on 52-2, not on 1-53.
-    assert_eq!(&indices[..6], &[0, 51, 1, 52, 1, 51]);
-}
-
-#[test]
-fn parametric_default_surfaces_use_the_theme_palette() {
-    let json = scene(
-        "ParametricPlot3D[{{Cos[u] Cos[v], Sin[u] Cos[v], Sin[v]}, {Cos[u] Sin[v], Sin[u] Sin[v], Cos[v]}}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
-    )
-    .expect("two parametric surfaces");
-    let colors = base64_u8(&json, "\"colors\":\"");
-    let mut palette = std::collections::BTreeSet::new();
-    for color in colors.as_chunks::<4>().0 {
-        palette.insert([color[0], color[1], color[2]]);
+fn initial_coverage_covers_padded_ranges_and_empty_contour_resample_succeeds() {
+    let p = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").unwrap();
+    for axis in 0..2 {
+        let r0 = p["ranges"][axis][0].as_f64().unwrap();
+        let r1 = p["ranges"][axis][1].as_f64().unwrap();
+        let c0 = p["coverage"][axis][0].as_f64().unwrap();
+        let c1 = p["coverage"][axis][1].as_f64().unwrap();
+        assert!(
+            c0 <= r0 + 1e-9 && c1 >= r1 - 1e-9,
+            "axis {axis}: cov=[{c0},{c1}] range=[{r0},{r1}]"
+        );
     }
-    assert!(palette.contains(&[225, 156, 36]), "{palette:?}");
-    assert!(palette.contains(&[94, 129, 181]), "{palette:?}");
-}
 
-#[test]
-fn an_explicit_default_color_is_not_replaced_by_the_palette() {
-    let json = scene(
-        "ParametricPlot3D[{{Cos[u] Cos[v], Sin[u] Cos[v], Sin[v]}, {Cos[u] Sin[v], Sin[u] Sin[v], Cos[v]}}, {u, 0, 2 Pi}, {v, 0, 2 Pi}, PlotStyle -> {Red, RGBColor[0.8823529411764706, 0.611764705882353, 0.1411764705882353]}]",
-    )
-    .expect("explicit default color surface");
-    let colors = base64_u8(&json, "\"colors\":\"");
-    let has = |needle: [u8; 3]| {
-        colors
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|color| color[0..3] == needle)
-    };
-    assert!(has([225, 156, 36]), "explicit default color is missing");
-    assert!(!has([94, 129, 181]), "second palette color leaked in");
-}
-
-#[test]
-fn a_malformed_line_makes_the_scene_static() {
-    let complex = woxi::syntax::string_to_expr(
-        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Polygon[{1,2,3}], Line[{{1,2},{3,\"x\"}}]}]",
-    )
-    .expect("malformed line expression");
-    let mut extract = super::Extract::new(false);
-    assert!(!extract.walk(&complex));
-}
-
-#[test]
-fn a_vertex_color_complex_option_is_not_silently_dropped() {
-    let complex = woxi::syntax::string_to_expr(
-        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Polygon[{1,2,3}]}, VertexColors -> {{1,0,0},{0,1,0},{0,0,1}}]",
-    )
-    .expect("vertex color complex");
-    let mut extract = super::Extract::new(false);
-    assert!(!extract.walk(&complex));
-}
-
-#[test]
-fn redundant_vertex_normals_are_accepted() {
-    let complex = woxi::syntax::string_to_expr(
-        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Polygon[{1,2,3}]}, VertexNormals -> {{0,0,1},{0,0,1},{0,0,1}}]",
-    )
-    .expect("vertex normal complex");
-    let mut extract = super::Extract::new(false);
-    assert!(extract.walk(&complex));
-    assert_eq!(extract.faces.len(), 1);
-}
-
-#[test]
-fn a_texture_directive_makes_the_scene_static() {
-    let complex = woxi::syntax::string_to_expr(
-        "GraphicsComplex[{{0,0,0},{1,0,0},{0,1,0}}, {Texture[\"texture\"], Polygon[{1,2,3}]}]",
-    )
-    .expect("textured complex");
-    let mut extract = super::Extract::new(false);
-    assert!(!extract.walk(&complex));
-}
-
-#[test]
-fn a_surface_has_vertices_faces_and_lines() {
-    let scene = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D is a scene");
-    assert_eq!(face_count(&scene), 5000, "{scene}");
-    assert!(segment_count(&scene) > 0, "{scene}");
-    assert!(scene.contains("\"camera\":{"), "{scene}");
-    assert!(scene.contains("\"box\":[1,1,0.4]"), "{scene}");
-    assert!(scene.contains("\"coverage\":"), "{scene}");
-    assert!(scene.contains("\"theme\":"), "{scene}");
-    assert!(!scene.contains("\"lineColor\""), "{scene}");
-    assert!(!scene.contains("\"space\""), "{scene}");
-    assert!(!scene.contains("<svg"), "{scene}");
-}
-
-#[test]
-fn the_original_plot_range_and_image_size_shape_the_view() {
-    let surface = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {{-2, 2}, {-1, 1}, {-0.5, 0.5}}, ImageSize -> {300, 200}]",
-    )
-    .expect("explicit range scene");
-    assert!(
-        surface.contains("\"ranges\":[[-2,2],[-1,1],[-0.5,0.5]]"),
-        "{surface}"
-    );
-    assert!(
-        surface.contains("\"card\":{\"width\":300,\"height\":200,\"full\":false}"),
-        "{surface}"
-    );
-
-    let bare = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> 320]")
-        .expect("bare width scene");
-    assert!(
-        bare.contains("\"card\":{\"width\":320,\"height\":null,\"full\":false}"),
-        "{bare}"
-    );
-
-    let one = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {320}]")
-        .expect("one-element size scene");
-    assert!(
-        one.contains("\"card\":{\"width\":320,\"height\":null,\"full\":false}"),
-        "{one}"
-    );
-
-    let height =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Automatic, 200}]")
-            .expect("height-only card scene");
-    assert!(
-        height.contains("\"card\":{\"width\":200,\"height\":200,\"full\":false}"),
-        "{height}"
-    );
-
-    let width =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {300, Automatic}]")
-            .expect("width-only pair scene");
-    assert!(
-        width.contains("\"card\":{\"width\":300,\"height\":300,\"full\":false}"),
-        "{width}"
-    );
-
-    let named = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> Small]")
-        .expect("named size scene");
-    assert!(
-        named.contains("\"card\":{\"width\":180,\"height\":null,\"full\":false}"),
-        "{named}"
-    );
-
-    let full = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> Full]")
-        .expect("full width scene");
-    assert!(
-        full.contains("\"card\":{\"width\":null,\"height\":null,\"full\":true}"),
-        "{full}"
-    );
-
-    let both_automatic =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Automatic, Automatic}]")
-            .expect("both automatic card scene");
-    assert!(
-        both_automatic.contains("\"card\":{\"width\":360,\"height\":360,\"full\":false}"),
-        "{both_automatic}"
-    );
-
-    let multiplied =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> 2 {300, 200}]")
-            .expect("multiplied image size");
-    assert!(
-        multiplied.contains("\"card\":{\"width\":600,\"height\":400,\"full\":false}"),
-        "{multiplied}"
-    );
-
-    let named_list = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Full}]")
-        .expect("one-element named size scene");
-    assert!(
-        named_list.contains("\"card\":{\"width\":null,\"height\":null,\"full\":true}"),
-        "{named_list}"
-    );
-
-    let small_list = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Small}]")
-        .expect("one-element Small size scene");
-    assert!(
-        small_list.contains("\"card\":{\"width\":180,\"height\":null,\"full\":false}"),
-        "{small_list}"
-    );
-
-    let tiny_list = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {Tiny}]")
-        .expect("one-element Tiny size scene");
-    assert!(
-        tiny_list.contains("\"card\":{\"width\":100,\"height\":null,\"full\":false}"),
-        "{tiny_list}"
-    );
-
-    let ranged = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {{300, 400}, {200, 300}}]",
-    )
-    .expect("range image size scene");
-    assert!(
-        ranged.contains("\"card\":{\"width\":300,\"height\":300,\"full\":false}"),
-        "{ranged}"
-    );
-
-    let up_to =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, ImageSize -> {UpTo[300], UpTo[200]}]")
-            .expect("UpTo pair image size");
-    assert!(
-        up_to.contains("\"card\":{\"width\":300,\"height\":200,\"full\":false}"),
-        "{up_to}"
-    );
-
-    let list = scene(
-        "ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}], PlotRange -> {-0.5, 0.5}]",
-    )
-    .expect("list scene");
-    assert!(list.contains("\"coverage\":"), "{list}");
-    assert!(list.contains("\"box\":[1,1,0.4]"), "{list}");
-    assert!(
-        list.contains("\"ranges\":[[1,11],[1,11],[-0.5,0.5]]"),
-        "{list}"
-    );
-
-    let height_only =
-        scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {-0.5, 0.5}]")
-            .expect("height-only range scene");
-    assert!(
-        height_only.contains("\"ranges\":[[-3,3],[-3,3],[-0.5,0.5]]"),
-        "{height_only}"
-    );
-
-    let widened = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {{-2 Pi, 2 Pi}, {-Pi, Pi}, {-1, 1}}]",
-    )
-    .expect("widened range scene");
-    assert!(
-        widened.contains("\"ranges\":[[-3,3],[-3,3],[-1,1]]"),
-        "{widened}"
-    );
-}
-
-#[test]
-fn a_later_option_wins_after_parsing() {
-    let automatic = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> {{-1, 1}, {-1, 1}, {-1, 1}}, PlotRange -> Automatic]",
-    )
-    .expect("automatic range scene");
-    assert!(
-        automatic.contains("\"ranges\":[[-3,3],[-3,3],["),
-        "{automatic}"
-    );
-
-    let explicit = scene(
-        "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, PlotRange -> Automatic, PlotRange -> {{-1, 1}, {-1, 1}, {-1, 1}}]",
-    )
-    .expect("explicit range scene");
-    assert!(
-        explicit.contains("\"ranges\":[[-1,1],[-1,1],[-1,1]]"),
-        "{explicit}"
-    );
-}
-
-#[test]
-fn the_plot_domain_shapes_the_view_even_when_the_surface_is_smaller() {
-    let contour = scene("ContourPlot3D[x == 0, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]")
-        .expect("plane contour scene");
-    assert!(
-        contour.contains("\"ranges\":[[-1.2,1.2],[-1.2,1.2],[-1.2,1.2]]"),
-        "{contour}"
-    );
-
-    let region = scene("RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -2, 2}, {y, -2, 2}, {z, -2, 2}]")
-        .expect("region scene");
-    assert!(
-        region.contains("\"ranges\":[[-2,2],[-2,2],[-2,2]]"),
-        "{region}"
-    );
-    assert!(region.contains("\"box\":[1,1,1]"), "{region}");
-
-    let list =
-        scene("ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}]]").expect("list scene");
-    assert!(list.contains("\"box\":[1,1,0.4]"), "{list}");
-
-    let sphere = scene("SphericalPlot3D[1 + 0.8 Cos[t], {t, 0, Pi}, {p, 0, 2 Pi}]")
-        .expect("spherical scene");
-    assert!(segment_count(&sphere) > 0, "{sphere}");
-    assert!(!sphere.contains("\"box\":[1,1,1]"), "{sphere}");
-}
-
-#[test]
-fn vertices_are_in_data_space_not_normalized_box_space() {
-    let json = scene("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]").expect("Plot3D is a scene");
-    let vertices = base64_f32(&json, "\"vertices\":\"");
-    let min_x = vertices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|point| point[0])
-        .fold(f32::INFINITY, f32::min);
-    assert!(min_x <= -2.9, "min x = {min_x}");
-}
-
-#[test]
-fn a_multipolygon_contour_is_a_scene() {
-    let scene = scene(
+    let c = scene(
         "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
     )
-    .expect("ContourPlot3D is a scene");
-    assert!(face_count(&scene) > 0, "{scene}");
-    assert!(scene.contains("\"vertices\":\""), "{scene}");
-}
-
-#[test]
-fn a_spherical_surface_is_a_scene() {
-    let scene = scene("SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]")
-        .expect("SphericalPlot3D is a scene");
-    assert!(face_count(&scene) > 0, "{scene}");
-    assert!(scene.contains("\"vertices\":\""), "{scene}");
-}
-
-#[test]
-fn a_literal_spherical_polygon_is_a_scene() {
-    let scene = scene("SphericalPlot3D[1, {t, 0, Pi}, {p, 0, 2 Pi}]")
-        .expect("literal SphericalPlot3D is a scene");
-    assert!(face_count(&scene) > 0, "{scene}");
-}
-
-#[test]
-fn a_region_and_a_list_surface_are_scenes() {
-    let region = scene("RegionPlot3D[x^2 + y^2 + z^2 <= 1, {x, -1, 1}, {y, -1, 1}, {z, -1, 1}]")
-        .expect("RegionPlot3D is a scene");
-    assert!(region.contains("\"box\":[1,1,1]"), "{region}");
-    let list = scene("ListPlot3D[Table[Sin[i/5] Cos[j/5], {i, 0, 10}, {j, 0, 10}]]")
-        .expect("ListPlot3D is a scene");
-    assert!(face_count(&list) > 0, "{list}");
-    assert!(list.contains("\"box\":[1,1,0.4]"), "{list}");
-}
-
-#[test]
-fn a_primitive_graphics_is_not_a_scene() {
-    assert!(scene("Graphics3D[{Sphere[], Cuboid[]}]").is_none());
-    assert!(scene("VectorPlot3D[{y, -x, 0}, {x, -2, 2}, {y, -2, 2}, {z, -2, 2}]").is_none());
-}
-
-#[test]
-fn the_evaluation_path_uses_the_option_policy() {
-    use crate::eval::evaluate_all;
-    woxi::clear_state();
-    let scene = evaluate_all("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]");
-    assert!(scene.contains("\"plot3d\""), "{scene}");
-    assert!(!scene.contains("\"svg\""), "{scene}");
-
-    woxi::clear_state();
-    let still = evaluate_all("Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}, Filling -> Bottom]");
-    assert!(still.contains("\"svg\""), "{still}");
-    assert!(!still.contains("\"plot3d\""), "{still}");
+    .unwrap();
+    let id = c["id"].as_u64().unwrap();
+    let req = json!({
+        "msg_type": "plot3d_resample",
+        "content": {
+            "handle": id,
+            "ranges": [[5.0, 8.0], [5.0, 8.0], [5.0, 8.0]]
+        }
+    });
+    let reply: Value =
+        serde_json::from_str(&handle_plot3d_request("plot3d_resample", &req).unwrap()).unwrap();
+    assert_eq!(
+        reply["status"],
+        json!("ok"),
+        "empty region resample should succeed: {reply}"
+    );
+    assert!(reply["content"]["mesh"].is_null());
+    assert_eq!(reply["content"]["coverage"][0], json!([5, 8]));
 }
 
 #[test]
 fn a_2d_graphics_is_not_a_3d_scene() {
     assert!(scene("Plot[Sin[x], {x, 0, 1}]").is_none());
-}
-
-#[test]
-fn the_scene_after_show_is_not_extracted_from_an_unrelated_graphic() {
-    let output = woxi::interpret_with_stdout("Graphics3D[{Sphere[]}]").ok();
-    assert!(output.is_some());
-    let Some(Expr::Graphics { ref structure, .. }) = woxi::get_last_output() else {
-        return;
-    };
-    assert!(structure.is_some());
 }

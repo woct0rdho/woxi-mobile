@@ -266,17 +266,24 @@ const PLOT3D_THEME = {
 function scene3d(overrides = {}) {
   return {
     camera: { az: -1.07, el: 0.63, dist: 6.68, perspective: true },
+    origin: [0, 0, 0],
+    scale: [1, 1, 1],
     ranges: [
       [-1, 1],
       [-1, 1],
       [-1, 1],
     ],
     box: [1, 1, 1],
-    vertices: "",
-    indices: "",
-    colors: "",
-    lines: "",
-    lineColors: "",
+    mesh: {
+      opaque: {
+        v: "AAAAAAAAAAAAAAAA",
+        n: "AAAA",
+        i: "AAAA",
+        it: "u16",
+        u: [225, 156, 36, 255],
+      },
+    },
+    lines: null,
     coverage: [
       [-1, 1],
       [-1, 1],
@@ -284,18 +291,32 @@ function scene3d(overrides = {}) {
     ],
     card: { width: null, height: null, full: false },
     theme: PLOT3D_THEME,
-    axes: true,
+    axes: [true, true, true],
     boxed: true,
     ...overrides,
   };
 }
 
-test("a 3D scene renders a canvas card, not an SVG", () => {
+test("a 3D scene renders a single display canvas card, not an SVG", () => {
   const html = renderItems([{ type: "graphics", plot3d: scene3d() }]).html;
   assert.match(html, /class="woxi-out woxi-out-graphic woxi-plot3d"/);
   assert.match(html, /data-woxi-plot3d="0"/);
-  assert.match(html, /woxi-plot3d-gl/);
+  assert.match(html, /woxi-plot3d-canvas/);
   assert.doesNotMatch(html, /<svg/);
+});
+
+test("a Manipulate with a 3D plot renders an interactive 3D card", () => {
+  const html = renderItems([
+    {
+      type: "manipulate",
+      body: "Plot3D[Sin[a x] Cos[y], {x, -2, 2}, {y, -2, 2}]",
+      controls: [{ kind: "continuous", name: "a", min: 1, max: 3, initial: "1" }],
+      initial: { plot3d: scene3d() },
+    },
+  ]).html;
+  assert.match(html, /woxi-manipulate/);
+  assert.match(html, /data-woxi-plot3d="m:0"/);
+  assert.match(html, /woxi-plot3d-canvas/);
 });
 
 test("a 3D ImageSize sets the fixed card aspect", () => {

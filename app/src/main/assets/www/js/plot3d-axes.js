@@ -1,35 +1,32 @@
-// The 3D box, its field-dependent axis edges, ticks and labels. Woxi chooses
-// the nearest bottom corner for the x/y axes and the leftmost or rightmost
-// vertical edge for z. Doing the same keeps the marks on the visible side when
-// the camera is rotated. The marks and labels are painted in the 2D overlay so
-// they stay horizontal and have a constant pixel size.
+// The 3D box, smooth view-dependent axis edges, face grids, ticks and axis labels.
+//
+// Design:
+// - Z-axis is always pinned to the leftmost silhouette vertical edge (`minIndex`), so
+//   adjacent vertical edge handoffs occur on the same silhouette side instead of
+//   teleporting left <-> right 8 times per revolution.
+// - X/Y edges and top/bottom face selection (`el < 0` viewing from underneath) use
+//   depth hysteresis (`EDGE_HYSTERESIS`), eliminating micro-wiggle flicker near 0/90 deg.
+// - Tick values/formatting come from Woxi-pinned `plot-ticks.js` (shared with 2D).
+// - `labelPads` measures worst-case label width once (including a zoomed specimen like
+//   `"-0.025"` and any `AxesLabel`), preventing zoomed labels from clipping off the card.
 
 import { PLOT_FONT } from "./plot-metrics.js";
-import {
-  boxCorners,
-  cameraGrid,
-  formatTick,
-  minorStep,
-  niceStep,
-  projectedExtent,
-  projectPoint,
-  tickValues,
-  valuesForStep,
-} from "./plot3d-maths.js";
+import { autoTicks, boxCorners, projectPoint } from "./plot3d-maths.js";
 
 const TICK_MARK = 4;
 const MINOR_TICK_MARK = 2.5;
 const TICK_LABEL_OFFSET = 10;
 const TICK_LABEL_SIDE_OFFSET = TICK_LABEL_OFFSET * 0.6;
 const TICK_FONT_SIZE = 10;
-// Room left between two labels that would otherwise touch.
+const AXIS_LABEL_FONT_SIZE = 11;
+const AXIS_LABEL_GAP = 14;
 const LABEL_GAP = 1.5;
-// The least distance between two consecutive labels along their edge.
 const LABEL_MIN_ALONG = TICK_FONT_SIZE * 1.5;
-// Keep a label whose anchor is just outside the projected box. The card itself
-// clips the rest of the label at its edge.
 const LABEL_CLIP_MARGIN_X = 40;
 const LABEL_CLIP_MARGIN_Y = 20;
+// Normalized box-depth hysteresis deadband (~5 deg) preventing axis-edge flicker.
+const EDGE_HYSTERESIS = 0.08;
+const ZOOM_LABEL_SPECIMEN = "-0.025";
 
 const BOX_EDGES = [
   [0, 1],
@@ -54,17 +51,20 @@ function overlaps(a, b) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-// The labeled ticks of an axis that stay, so that consecutive ones are at least
-// LABEL_MIN_ALONG apart on screen. The first and last labels are kept: an axis
-// without its end labels reads as a different range.
+export function normalizeAxesFlags(axes) {
+  if (Array.isArray(axes) && axes.length === 3) {
+    return [Boolean(axes[0]), Boolean(axes[1]), Boolean(axes[2])];
+  }
+  const flag = Boolean(axes);
+  return [flag, flag, flag];
+}
+
 function thinLabels(axis, project) {
   const kept = axis.ticks.filter((tick) => tick.text);
   for (let i = 1; i < kept.length; i += 1) {
     const a = project(kept[i - 1].at);
     const b = project(kept[i].at);
     if (Math.hypot(b.x - a.x, b.y - a.y) < LABEL_MIN_ALONG) {
-      // Drop the neighbor that is not an end label (the earlier one of the two
-      // when both are interior, so the set stays evenly spread).
       kept.splice(i === kept.length - 1 ? i - 1 : i, 1);
       i = Math.max(0, i - 2);
     }
@@ -72,19 +72,13 @@ function thinLabels(axis, project) {
   return new Set(kept);
 }
 
-// How coarsely the camera orientations are sampled when measuring the room the
-// labels need. They are at most a few pixels apart from their neighbors.
-const PAD_AZIMUTHS = 8;
-const PAD_ELEVATIONS = 5;
-
 function pushSegment(out, a, b) {
   out.push(a[0], a[1], a[2], b[0], b[1], b[2]);
 }
 
-function axisPoint(origin, end, low, high, flipped, value) {
+function axisPoint(origin, end, low, high, value) {
   if (!(high > low)) return origin;
-  let t = (value - low) / (high - low);
-  if (flipped) t = 1 - t;
+  const t = (value - low) / (high - low);
   return [
     origin[0] + (end[0] - origin[0]) * t,
     origin[1] + (end[1] - origin[1]) * t,
@@ -92,117 +86,174 @@ function axisPoint(origin, end, low, high, flipped, value) {
   ];
 }
 
-function ticksOn(origin, end, low, high, flipped, step) {
+function ticksOn(origin, end, low, high, cached) {
   const ticks = [];
-  const major = tickValues(low, high);
-  const minor = Math.abs(minorStep(step));
-  if (!(minor > 0) || !Number.isFinite(minor)) return ticks;
-  const all = valuesForStep(low, high, minor);
-  for (const value of all) {
-    const isMajor = major.some((at) => Math.abs(at - value) < minor * 1e-6);
+  const generated = cached || autoTicks(low, high);
+  if (!generated || !(generated.step > 0)) return ticks;
+  for (let i = 0; i < generated.majors.length; i += 1) {
+    const m = generated.majors[i];
     ticks.push({
-      at: axisPoint(origin, end, low, high, flipped, value),
-      major: isMajor,
-      text: isMajor ? formatTick(value, step) : "",
+      at: axisPoint(origin, end, low, high, m.v),
+      major: true,
+      text: m.t,
+    });
+  }
+  for (let i = 0; i < generated.minors.length; i += 1) {
+    ticks.push({
+      at: axisPoint(origin, end, low, high, generated.minors[i]),
+      major: false,
+      text: "",
     });
   }
   return ticks;
 }
 
-// Box edges and the axis edges/ticks for the current view and camera.
-export function buildAxes(scene, view, camera, theme) {
-  const axisColor = theme.axis;
-  const labelColor = theme.label;
-  const corners = boxCorners(scene.box);
+// Fixed 12 box edges + optional FaceGrids lines on the 3 back faces (away from camera)
+// in normalized box coordinates.
+export function buildBoxPositions(scene, view, edgeState = null, tickCache = null) {
   const positions = [];
-  const axisPositions = [];
+  const corners = boxCorners(scene.box);
   if (scene.boxed) {
     for (const [a, b] of BOX_EDGES) pushSegment(positions, corners[a], corners[b]);
   }
-  const axes = [];
-  if (scene.axes) {
-    const project = (point) => projectPoint(point, camera, 1, 1);
-    // Each axis lies on the bottom edge of the face that is nearer the viewer (x on
-    // a y-face, y on an x-face). Deciding per axis, by the depth of the face's middle,
-    // means an axis changes edge only when its own face is the nearer one. The
-    // labels then hop from the back edge to the front one at the view where both
-    // edges project onto nearly the same line. Woxi's rule (the nearest corner) ties
-    // two corners near the diagonal of the view and flips the labels along their
-    // edge in one frame, which a static picture never shows and a rotation does.
-    const nearY =
-      project([0, scene.box[1], -scene.box[2]]).depth >
-      project([0, -scene.box[1], -scene.box[2]]).depth
-        ? 1
-        : -1;
-    const nearX =
-      project([scene.box[0], 0, -scene.box[2]]).depth >
-      project([-scene.box[0], 0, -scene.box[2]]).depth
-        ? 1
-        : -1;
-    const low = [-scene.box[0], -scene.box[1], -scene.box[2]];
-    // The x edge runs along x on the near y-face, from its low-x corner. The y edge
-    // along y on the near x-face, from its low-y corner.
-    const xOrigin = [low[0], nearY * scene.box[1], low[2]];
-    const xEnd = [scene.box[0], nearY * scene.box[1], low[2]];
-    const yOrigin = [nearX * scene.box[0], low[1], low[2]];
-    const yEnd = [nearX * scene.box[0], scene.box[1], low[2]];
-    // The z edge is the leftmost or rightmost vertical edge, so its labels sit beside
-    // the silhouette rather than over the surface (Woxi's rule). Of the two, the one
-    // farther from the box center's projection is taken.
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minIndex = 0;
-    let maxIndex = 0;
-    let sumX = 0;
-    for (let index = 0; index < 4; index += 1) {
-      const x = project(corners[index]).x;
-      sumX += x;
-      if (x < minX) {
-        minX = x;
-        minIndex = index;
-      }
-      if (x > maxX) {
-        maxX = x;
-        maxIndex = index;
-      }
+  if (scene.faceGrids && view) {
+    const [bx, by, bz] = scene.box;
+    const nearX = edgeState?.nearX ?? 1;
+    const nearY = edgeState?.nearY ?? -1;
+    const zFace = edgeState?.zFace ?? -1;
+    // Back faces: opposite to the camera-facing X/Y sides, and `zFace` (bottom from above, top from below).
+    const backX = -nearX * bx;
+    const backY = -nearY * by;
+    const backZ = zFace * bz;
+    const tX = (tickCache?.[0] || autoTicks(view[0][0], view[0][1])).majors;
+    const tY = (tickCache?.[1] || autoTicks(view[1][0], view[1][1])).majors;
+    const tZ = (tickCache?.[2] || autoTicks(view[2][0], view[2][1])).majors;
+    const mapAxis = (v, lo, hi, half) => ((v - lo) / (hi - lo)) * 2 * half - half;
+    for (const m of tX) {
+      const x = mapAxis(m.v, view[0][0], view[0][1], bx);
+      if (Math.abs(x) >= bx - 1e-6) continue;
+      pushSegment(positions, [x, -by, backZ], [x, by, backZ]);
+      pushSegment(positions, [x, backY, -bz], [x, backY, bz]);
     }
-    const zIndex = Math.abs(minX - sumX / 4) >= Math.abs(maxX - sumX / 4) ? minIndex : maxIndex;
-    const zOrigin = corners[zIndex];
-    const zEnd = [zOrigin[0], zOrigin[1], scene.box[2]];
+    for (const m of tY) {
+      const y = mapAxis(m.v, view[1][0], view[1][1], by);
+      if (Math.abs(y) >= by - 1e-6) continue;
+      pushSegment(positions, [-bx, y, backZ], [bx, y, backZ]);
+      pushSegment(positions, [backX, y, -bz], [backX, y, bz]);
+    }
+    for (const m of tZ) {
+      const z = mapAxis(m.v, view[2][0], view[2][1], bz);
+      if (Math.abs(z) >= bz - 1e-6) continue;
+      pushSegment(positions, [-bx, backY, z], [bx, backY, z]);
+      pushSegment(positions, [backX, -by, z], [backX, by, z]);
+    }
+  }
+  return new Float32Array(positions);
+}
+
+// Selects smooth view-dependent edge state with angular hysteresis.
+function selectAxisEdges(box, camera, prevState) {
+  const corners = boxCorners(box);
+  const project = (point) => projectPoint(point, camera, 1, 1);
+
+  // Horizontal axes sit on bottom face (`-1`) when viewing from above, or top face (`+1`)
+  // when viewing from underneath (`el < 0`), with hysteresis to prevent flickering across el = 0.
+  let zFace = prevState?.zFace ?? -1;
+  const topDepth = project([0, 0, box[2]]).depth;
+  const botDepth = project([0, 0, -box[2]]).depth;
+  const zScale = Math.max(box[2], 1e-6);
+  if (zFace === -1 && botDepth - topDepth > EDGE_HYSTERESIS * zScale) zFace = 1;
+  else if (zFace === 1 && topDepth - botDepth > EDGE_HYSTERESIS * zScale) zFace = -1;
+
+  // X sits on the nearer y-face, Y sits on the nearer x-face, with hysteresis deadband.
+  const zCoord = zFace * box[2];
+  const dPosY = project([0, box[1], zCoord]).depth;
+  const dNegY = project([0, -box[1], zCoord]).depth;
+  let nearY = prevState?.nearY ?? (dPosY > dNegY ? 1 : -1);
+  const yScale = Math.max(box[1], 1e-6);
+  if (nearY === 1 && dNegY - dPosY > EDGE_HYSTERESIS * yScale) nearY = -1;
+  else if (nearY === -1 && dPosY - dNegY > EDGE_HYSTERESIS * yScale) nearY = 1;
+
+  const dPosX = project([box[0], 0, zCoord]).depth;
+  const dNegX = project([-box[0], 0, zCoord]).depth;
+  let nearX = prevState?.nearX ?? (dPosX > dNegX ? 1 : -1);
+  const xScale = Math.max(box[0], 1e-6);
+  if (nearX === 1 && dNegX - dPosX > EDGE_HYSTERESIS * xScale) nearX = -1;
+  else if (nearX === -1 && dPosX - dNegX > EDGE_HYSTERESIS * xScale) nearX = 1;
+
+  // Z-axis is always pinned to the leftmost vertical silhouette edge (`minIndex`):
+  // when two adjacent vertical edges pass on the left silhouette, they project onto nearly
+  // the same screen X line, eliminating cross-screen left<->right teleports.
+  let minX = Infinity;
+  let zIndex = 0;
+  for (let idx = 0; idx < 4; idx += 1) {
+    const x = project(corners[idx]).x;
+    if (x < minX) {
+      minX = x;
+      zIndex = idx;
+    }
+  }
+
+  return {
+    nearX,
+    nearY,
+    zFace,
+    zIndex,
+    key: `${nearX},${nearY},${zFace},${zIndex}`,
+  };
+}
+
+// Box edges and camera-dependent axis edges/ticks for the current view and camera.
+export function buildAxes(scene, view, camera, theme, prevState, tickCache, skipBox = false) {
+  const axisColor = theme.axis;
+  const labelColor = theme.label;
+  const flags = normalizeAxesFlags(scene.axes);
+  const anyAxes = flags[0] || flags[1] || flags[2];
+  const axisPositions = [];
+  const axes = [];
+  const edgeState =
+    anyAxes || scene.faceGrids ? selectAxisEdges(scene.box, camera, prevState) : prevState || null;
+  const positions = skipBox ? null : buildBoxPositions(scene, view, edgeState, tickCache);
+
+  if (anyAxes) {
+    const { nearX, nearY, zFace, zIndex } = edgeState;
+    const corners = boxCorners(scene.box);
+    const [bx, by, bz] = scene.box;
+    const zPlane = zFace * bz;
+    const zCorner = corners[zIndex];
 
     const definitions = [
-      { axis: 0, origin: xOrigin, end: xEnd, flipped: false },
-      { axis: 1, origin: yOrigin, end: yEnd, flipped: false },
-      { axis: 2, origin: zOrigin, end: zEnd, flipped: false },
+      { axis: 0, origin: [-bx, nearY * by, zPlane], end: [bx, nearY * by, zPlane] },
+      { axis: 1, origin: [nearX * bx, -by, zPlane], end: [nearX * bx, by, zPlane] },
+      { axis: 2, origin: [zCorner[0], zCorner[1], -bz], end: [zCorner[0], zCorner[1], bz] },
     ];
-    // Woxi draws the three axis lines over the box edges. They follow the
-    // camera, so the client has to keep this buffer separate from the fixed
-    // 12 box edges.
-    for (const definition of definitions) {
-      pushSegment(axisPositions, definition.origin, definition.end);
-    }
-    for (const definition of definitions) {
-      const [low, high] = view[definition.axis];
-      const step = niceStep(high - low);
-      if (!(step > 0) || !Number.isFinite(step)) continue;
+    const axisLabels = scene.labels?.axes || [null, null, null];
+
+    for (const def of definitions) {
+      if (!flags[def.axis]) continue;
+      pushSegment(axisPositions, def.origin, def.end);
+      const [low, high] = view[def.axis];
+      const cached = tickCache?.[def.axis] || autoTicks(low, high);
+      if (!(cached.step > 0) || !Number.isFinite(cached.step)) continue;
       axes.push({
-        ...definition,
-        step,
-        ticks: ticksOn(definition.origin, definition.end, low, high, definition.flipped, step),
+        ...def,
+        step: cached.step,
+        label: axisLabels[def.axis] || null,
+        ticks: ticksOn(def.origin, def.end, low, high, cached),
       });
     }
   }
+
   return {
-    positions: new Float32Array(positions),
+    positions,
     axisPositions: new Float32Array(axisPositions),
     axes,
     axisColor,
     labelColor,
+    edgeState,
   };
 }
 
-// The screen frame of one axis: where its ends land, and the directions its marks
-// and labels go. An axis seen end-on has no frame (it is shorter than a pixel).
 function axisFrames(axes, camera, scaleX, scaleY, width, height) {
   const project = (point) => {
     const p = projectPoint(point, camera, scaleX, scaleY);
@@ -217,8 +268,6 @@ function axisFrames(axes, camera, scaleX, scaleY, width, height) {
     const dy = b.y - a.y;
     const length = Math.hypot(dx, dy);
     if (!(length > 1)) continue;
-    // Woxi fixes the mark side to the projected axis direction and sends
-    // only the labels away from the box center.
     const markX = -dy / length;
     const markY = dx / length;
     let perpX = markX;
@@ -230,21 +279,17 @@ function axisFrames(axes, camera, scaleX, scaleY, width, height) {
       perpY = -perpY;
     }
     const anchor = perpX < -0.5 ? "end" : perpX > 0.5 ? "start" : "center";
-    frames.push({ axis, project, markX, markY, perpX, perpY, anchor });
+    frames.push({ axis, project, a, b, midX, midY, markX, markY, perpX, perpY, anchor });
   }
   return frames;
 }
 
-// The labels these frames paint, with the box each one occupies, in card pixels.
 function layoutLabels(frames, ctx, width, height) {
-  // Labels already placed, on any axis. The end labels of two axes meet at their
-  // shared corner, and a foreshortened axis lands all of its labels on one spot.
-  // A label that would overlap one already drawn is left out (Woxi thins the
-  // labels the same way).
   const placed = [];
   const labels = [];
   for (const frame of frames) {
     const labeled = thinLabels(frame.axis, frame.project);
+    let maxTickW = 0;
     for (const tick of frame.axis.ticks) {
       if (!tick.text || !labeled.has(tick)) continue;
       const p = frame.project(tick.at);
@@ -259,6 +304,7 @@ function layoutLabels(frames, ctx, width, height) {
       )
         continue;
       const textWidth = ctx.measureText(tick.text).width;
+      if (textWidth > maxTickW) maxTickW = textWidth;
       const left =
         frame.anchor === "end" ? x - textWidth : frame.anchor === "start" ? x : x - textWidth / 2;
       const box = {
@@ -271,42 +317,55 @@ function layoutLabels(frames, ctx, width, height) {
       placed.push(box);
       labels.push({ text: tick.text, x, y, anchor: frame.anchor, box });
     }
+    frame.maxTickW = maxTickW;
   }
   return labels;
 }
 
-// How far the tick labels reach past the box's projected rectangle on each side,
-// in card pixels: the room the fit has to leave for them. Measured over the reachable
-// camera orientations, because the card's scale has to hold at all of them.
-export function labelPads(scene, view, camera, scaleX, scaleY, width, height, ctx) {
-  const pads = { left: 0, right: 0, top: 0, bottom: 0 };
+// Fast conservative label room estimation: measures worst-case tick width (including a zoomed
+// specimen like `"-0.025"` so zoomed-in labels never clip off the card) + optional AxesLabel
+// room in O(1) text measurements rather than 80 full `buildAxes` passes.
+export function labelPads(scene, view, _camera, _scaleX, _scaleY, _width, _height, ctx) {
+  const flags = normalizeAxesFlags(scene.axes);
+  if (!flags[0] && !flags[1] && !flags[2]) {
+    return { left: 0, right: 0, top: 0, bottom: 0 };
+  }
   const savedFont = ctx.font;
   ctx.font = TICK_FONT_SIZE + "px " + PLOT_FONT;
-  ctx.textBaseline = "middle";
-  for (const turned of cameraGrid(camera, PAD_AZIMUTHS, PAD_ELEVATIONS)) {
-    const extent = projectedExtent(scene.box, turned);
-    const halfX = (extent.x / scaleX) * 0.5 * width;
-    const halfY = (extent.y / scaleY) * 0.5 * height;
-    const frames = axisFrames(
-      buildAxes(scene, view, turned, scene.theme),
-      turned,
-      scaleX,
-      scaleY,
-      width,
-      height
-    );
-    for (const label of layoutLabels(frames, ctx, width, height)) {
-      pads.left = Math.max(pads.left, width / 2 - halfX - label.box.left);
-      pads.right = Math.max(pads.right, label.box.right - (width / 2 + halfX));
-      pads.top = Math.max(pads.top, height / 2 - halfY - label.box.top);
-      pads.bottom = Math.max(pads.bottom, label.box.bottom - (height / 2 + halfY));
+  let maxW = ctx.measureText(ZOOM_LABEL_SPECIMEN).width;
+  for (let axis = 0; axis < 3; axis += 1) {
+    if (!flags[axis]) continue;
+    const majors = autoTicks(view[axis][0], view[axis][1]).majors;
+    for (let i = 0; i < majors.length; i += 1) {
+      const w = ctx.measureText(majors[i].t).width;
+      if (w > maxW) maxW = w;
     }
   }
+  const axisLabels = scene.labels?.axes || [null, null, null];
+  let extraAxisW = 0;
+  let extraAxisH = 0;
+  ctx.font = AXIS_LABEL_FONT_SIZE + "px " + PLOT_FONT;
+  for (let axis = 0; axis < 3; axis += 1) {
+    const lbl = axisLabels[axis];
+    if (!lbl || !flags[axis]) continue;
+    const w = ctx.measureText(lbl.t || "").width;
+    if (axis === 2) extraAxisW = Math.max(extraAxisW, w + AXIS_LABEL_GAP);
+    else extraAxisH = Math.max(extraAxisH, AXIS_LABEL_FONT_SIZE + AXIS_LABEL_GAP);
+  }
   ctx.font = savedFont;
-  return pads;
+
+  const sidePad = Math.ceil(TICK_LABEL_SIDE_OFFSET + maxW + LABEL_GAP + extraAxisW);
+  const vertPad = Math.ceil(TICK_LABEL_OFFSET + TICK_FONT_SIZE * 0.6 + LABEL_GAP + extraAxisH);
+  return {
+    left: sidePad,
+    right: Math.ceil(TICK_LABEL_SIDE_OFFSET + maxW * 0.65 + LABEL_GAP),
+    top: vertPad,
+    bottom: vertPad,
+  };
 }
 
-// Paint the tick marks and labels on the 2D overlay.
+// Paint tick marks, tick labels, and optional axis labels onto the 2D canvas.
+// Returns positioned MathML axis labels (if any) for DOM overlay rendering.
 export function drawAxesOverlay(ctx, axes, camera, scaleX, scaleY, width, height) {
   const frames = axisFrames(axes, camera, scaleX, scaleY, width, height);
   ctx.font = TICK_FONT_SIZE + "px " + PLOT_FONT;
@@ -328,4 +387,25 @@ export function drawAxesOverlay(ctx, axes, camera, scaleX, scaleY, width, height
     ctx.textAlign = label.anchor;
     ctx.fillText(label.text, label.x, label.y);
   }
+
+  // Axis labels (`AxesLabel`): drawn outward past tick labels at each axis midpoint.
+  const mathLabels = [];
+  ctx.font = AXIS_LABEL_FONT_SIZE + "px " + PLOT_FONT;
+  for (const frame of frames) {
+    const lbl = frame.axis.label;
+    if (!lbl) continue;
+    const clearDist =
+      frame.anchor === "center"
+        ? TICK_LABEL_OFFSET + TICK_FONT_SIZE + AXIS_LABEL_GAP * 0.6
+        : TICK_LABEL_SIDE_OFFSET + (frame.maxTickW || 24) + AXIS_LABEL_GAP * 0.6;
+    const lx = frame.midX + frame.perpX * clearDist;
+    const ly = frame.midY + frame.perpY * clearDist;
+    if (lbl.ml) {
+      mathLabels.push({ ml: lbl.ml, x: lx, y: ly, anchor: frame.anchor });
+    } else if (lbl.t) {
+      ctx.textAlign = frame.anchor;
+      ctx.fillText(lbl.t, lx, ly);
+    }
+  }
+  return mathLabels;
 }

@@ -100,7 +100,12 @@ export function ensureSession() {
     const entries = replayEntries(state.entries);
     for (let i = 0; i < entries.length; i += 1) {
       if (taskGeneration !== generation) return;
-      await runtime.engine.evaluate(replayInput(entries[i]));
+      const input = replayInput(entries[i]);
+      if (typeof runtime.engine.replay === "function") {
+        await runtime.engine.replay(input);
+      } else {
+        await runtime.engine.evaluate(input);
+      }
     }
     if (taskGeneration === generation) state.sessionRestored = true;
   });

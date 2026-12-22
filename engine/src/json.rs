@@ -33,13 +33,28 @@ pub(crate) fn json_number(value: f64) -> String {
 /// A JSON array of already-encoded values.
 pub(crate) fn json_array(values: impl IntoIterator<Item = String>) -> String {
     let values: Vec<String> = values.into_iter().collect();
-    format!("[{}]", values.join(","))
+    let cap: usize = values.iter().map(String::len).sum::<usize>() + values.len() + 2;
+    let mut out = String::with_capacity(cap);
+    out.push('[');
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(v);
+    }
+    out.push(']');
+    out
 }
 
 /// A JSON object from its fields, in the order given. `None` leaves a field out, which is
 /// how an optional one stays optional without the caller tracking commas.
 pub(crate) fn json_object(fields: &[(&str, Option<String>)]) -> String {
-    let mut out = String::with_capacity(64);
+    let cap: usize = fields
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|s| k.len() + s.len() + 4))
+        .sum::<usize>()
+        + 2;
+    let mut out = String::with_capacity(cap);
     out.push('{');
     let mut first = true;
     for (key, value) in fields {

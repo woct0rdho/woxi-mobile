@@ -25,6 +25,8 @@ object NativeEngine {
 
     private external fun evaluateAll(input: String): String
 
+    private external fun replay(input: String): String
+
     private external fun evaluateManipulate(
         body: String,
         bindingsJson: String,
@@ -40,6 +42,7 @@ object NativeEngine {
 
     // Kinds of work the frontend can ask for.
     const val KIND_RESET = "reset"
+    const val KIND_REPLAY = "replay"
     const val KIND_MANIPULATE = "manipulate"
 
     // A queued unit of work, ordered by its priority and then by arrival. `PriorityBlockingQueue`
@@ -134,6 +137,10 @@ object NativeEngine {
                             "[]"
                         }
 
+                        KIND_REPLAY -> {
+                            replay(input)
+                        }
+
                         KIND_MANIPULATE -> {
                             evaluateManipulate(body, bindings)
                         }
@@ -146,6 +153,7 @@ object NativeEngine {
                     Log.w(TAG, "engine request failed", error)
                     errorJson(error.message ?: error.javaClass.simpleName)
                 }
+            if (!pageIsActive(pageToken)) return@submit
             callback(result)
         }
     }
@@ -221,8 +229,8 @@ object NativeEngine {
 
     private fun priorityOf(request: String): Int =
         when (messageType(request)) {
-            "plot_view", "plot_release" -> INTERACTIVE
-            "plot_refine", "plot_densify" -> BACKGROUND
+            "plot_view", "plot_release", "plot3d_release" -> INTERACTIVE
+            "plot_refine", "plot_densify", "plot3d_resample" -> BACKGROUND
             else -> NORMAL
         }
 

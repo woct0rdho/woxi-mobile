@@ -49,6 +49,9 @@ import { build } from "./plot-samples.js";
 import * as WoxiRender from "./render-output.js";
 
 const STATS_SAMPLES = 240; // frame timings kept per plot for `plotperf`
+const DOUBLE_TAP_MS = 300;
+const DRAG_THRESHOLD_PX = 4;
+const DOUBLE_TAP_MAX_DIST_PX = 48;
 // A round trip assumed before one has been measured, for the re-sample margin.
 const DEFAULT_ROUND_TRIP_MS = 150;
 // The percentile of the measured round trips the margin is sized for.
@@ -100,6 +103,23 @@ function setView(container, view) {
 
 function now() {
   return window.performance.now();
+}
+
+function cloneRangeView(view) {
+  if (!view || !view.x || !view.y) return null;
+  return {
+    id: view.id,
+    x: [view.x[0], view.x[1]],
+    y: [view.y[0], view.y[1]],
+  };
+}
+
+function cloneCoverage(cov) {
+  if (!cov || !cov.d) return null;
+  return {
+    d: [cov.d[0], cov.d[1]],
+    dy: cov.dy ? [cov.dy[0], cov.dy[1]] : null,
+  };
 }
 
 // `seeds` carries what came with the pictures already on screen (the samples and the scene), so
@@ -176,6 +196,10 @@ function wire(container, send, onFrame, seed) {
   // Pointer ids in the order the fingers landed.
   const pointers = new Map();
   let pinch = null; // { startDistance, view, fx, fy }
+  let gestureMoved = false;
+  let tapOrigin = null;
+  let lastTap = null;
+  let resetSeq = 0;
   // While a finger is down the gesture keeps its own range: every move is applied to that, not
   // to what the picture currently shows, so requests still in flight cannot make a drag lose
   // distance.
@@ -274,10 +298,26 @@ function wire(container, send, onFrame, seed) {
   let coverage =
     seed.coverage && seed.coverage.d ? { d: seed.coverage.d, dy: seed.coverage.dy || null } : null;
   if (initialView) basis = viewBasis(initialView);
+  // The initial picture's snapshot for double-tap reset (propagated across notebook rebuilds
+  // via `seed.initial` so a panned plot still remembers its original home view and samples).
+  const initial =
+    seed.initial ||
+    (initialView && scene
+      ? {
+          view: cloneRangeView(initialView),
+          scene: scene,
+          prepared: prepared,
+          coverage: cloneCoverage(coverage),
+          sampledY:
+            seed.sampledY ||
+            (initialView && initialView.y ? [initialView.y[0], initialView.y[1]] : null),
+          log: { x: !!logAxes.x, y: !!logAxes.y },
+        }
+      : null);
   // The initial picture's x range (before the first horizontal coverage refine), used to avoid
   // triggering a spurious 6-view X-pad on a pure vertical pan when Woxi's initial 2%
   // `PlotRangePadding` puts `view.x` slightly outside `samples.d`.
-  const initialX = initialView && initialView.x ? [initialView.x[0], initialView.x[1]] : null;
+  const initialX = initial && initial.view ? [initial.view.x[0], initial.view.x[1]] : null;
   // The drawing-space y range the current samples were targeted at (initial render or last
   // refine), used by `needsVerticalDetail` to detect deep 1D vertical pans.
   let sampledY =
@@ -408,6 +448,41 @@ function wire(container, send, onFrame, seed) {
     reconcile();
   }
 
+  // Double-tap reset: restore the initial view, scene, and cached initial samples instantaneously,
+  // invalidating any older in-flight pan/refine response, and let `reconcile` sync the hidden
+  // archival SVG quietly at rest if the plot had moved away from home.
+  function reset() {
+    if (!initial || !initial.view || status === "disposed") return false;
+    resetSeq += 1;
+    queued = null;
+    refused = null;
+    gestureView = null;
+    pinch = null;
+    density = 0;
+    covered = false;
+    refinementSinceView = false;
+    gestureSpeed = 0;
+    dirX = 0;
+    dirY = 0;
+    logAxes = { x: !!initial.log.x, y: !!initial.log.y };
+    scene = initial.scene;
+    if (scene && typeof scene.dark === "boolean") {
+      scene = WoxiPlotLayer.rethemeScene(scene, isDarkDocument());
+    }
+    prepared = initial.prepared;
+    coverage = cloneCoverage(initial.coverage);
+    sampledY = initial.sampledY ? [initial.sampledY[0], initial.sampledY[1]] : null;
+    basis = viewBasis(initial.view);
+    sceneView = cloneRangeView(initial.view);
+    wanted = cloneRangeView(initial.view);
+    if (layer) {
+      WoxiPlotLayer.update(layer, scene, prepared, logAxes);
+      drawLayer();
+    }
+    reconcile();
+    return true;
+  }
+
   function beginPinch() {
     if (pointers.size < 2) {
       pinch = null;
@@ -462,8 +537,11 @@ function wire(container, send, onFrame, seed) {
     event.preventDefault();
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 1) {
+      gestureMoved = false;
+      tapOrigin = { x: event.clientX, y: event.clientY };
       beginGesture();
     } else if (pointers.size === 2) {
+      gestureMoved = true;
       beginPinch();
     }
     capture(event, true);
@@ -481,6 +559,7 @@ function wire(container, send, onFrame, seed) {
     let next = null;
     const previousView = currentView();
     if (pinch && pointers.size >= 2) {
+      gestureMoved = true;
       const fingers = Array.from(pointers.values());
       const midX = (fingers[0].x + fingers[1].x) / 2;
       const midY = (fingers[0].y + fingers[1].y) / 2;
@@ -504,13 +583,27 @@ function wire(container, send, onFrame, seed) {
         );
       }
     } else {
-      next = panViewFrom(
-        previousView,
-        pointer.x - previousX,
-        pointer.y - previousY,
-        mappingOf(previousView),
-        logAxes
-      );
+      if (!gestureMoved && tapOrigin) {
+        if (Math.hypot(pointer.x - tapOrigin.x, pointer.y - tapOrigin.y) <= DRAG_THRESHOLD_PX) {
+          return;
+        }
+        gestureMoved = true;
+        next = panViewFrom(
+          previousView,
+          pointer.x - tapOrigin.x,
+          pointer.y - tapOrigin.y,
+          mappingOf(previousView),
+          logAxes
+        );
+      } else {
+        next = panViewFrom(
+          previousView,
+          pointer.x - previousX,
+          pointer.y - previousY,
+          mappingOf(previousView),
+          logAxes
+        );
+      }
     }
     if (!next) return;
     // The finger's speed through the view, in views per second: how much of a view the move
@@ -549,7 +642,23 @@ function wire(container, send, onFrame, seed) {
   function onUp(event) {
     if (!pointers.has(event.pointerId)) return;
     pointers.delete(event.pointerId);
-    if (!pointers.size) endGesture();
+    if (!pointers.size) {
+      const isTap = !gestureMoved && event.type === "pointerup" && tapOrigin;
+      const tapNow = now();
+      if (
+        isTap &&
+        lastTap &&
+        tapNow - lastTap.at < DOUBLE_TAP_MS &&
+        Math.hypot(tapOrigin.x - lastTap.x, tapOrigin.y - lastTap.y) <= DOUBLE_TAP_MAX_DIST_PX
+      ) {
+        lastTap = null;
+        reset();
+      } else {
+        lastTap = isTap ? { at: tapNow, x: tapOrigin.x, y: tapOrigin.y } : null;
+        endGesture();
+      }
+      tapOrigin = null;
+    }
     if (pointers.size >= 2) beginPinch();
     else pinch = null;
     capture(event, false);
@@ -596,6 +705,14 @@ function wire(container, send, onFrame, seed) {
     if (status === "disposed") return null;
     const view = currentView();
     if (!view) return null;
+    if (
+      initial &&
+      initial.view &&
+      !rangeDiffers(view, initial.view) &&
+      prepared === initial.prepared
+    ) {
+      return null;
+    }
     if (refused && refused.kind !== "view" && !rangeDiffers(refused.view, view)) return null;
     const samples = samplesOnHand();
     if (needsDensify(view, samples, density, basis)) {
@@ -804,6 +921,7 @@ function wire(container, send, onFrame, seed) {
   async function sendJob(job) {
     if (!isLive() || inFlight || !job) return;
     inFlight = true;
+    const seq = resetSeq;
     const sentAt = now();
     stats().sends += 1;
     // A re-sample is counted as such for the queue's alternation, and its margin/reason are
@@ -832,6 +950,11 @@ function wire(container, send, onFrame, seed) {
       const reply = await promise;
       inFlight = false;
       if (status === "disposed") return;
+      if (seq !== resetSeq) {
+        reconcile();
+        pump(true);
+        return;
+      }
       const item = reply?.status === "ok" ? reply.content : null;
       const carries = item && (item.svg || item.data || item.plot);
       if (!carries) {
@@ -860,6 +983,11 @@ function wire(container, send, onFrame, seed) {
       // rejected. The job is over: keep the queue moving and surface it in the counters
       // instead of an unhandled rejection.
       inFlight = false;
+      if (seq !== resetSeq) {
+        reconcile();
+        pump(true);
+        return;
+      }
       failJob(job, error && error.ename, String((error && error.message) || error));
     }
   }
@@ -944,6 +1072,7 @@ function wire(container, send, onFrame, seed) {
     active: function () {
       return !!gestureView;
     },
+    reset: reset,
     send: send,
     dispose: dispose,
     retheme: function (isDark) {
@@ -983,6 +1112,7 @@ function wire(container, send, onFrame, seed) {
         log: logAxes,
         coverage: coverage,
         sampledY: sampledY,
+        initial: initial,
       };
     },
     // The harness reads this to see a controller as it sees itself.

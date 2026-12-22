@@ -366,3 +366,59 @@ test("the label pads keep every label inside the card at every orientation", () 
     assert.ok(labels > 0, "some labels were drawn");
   }
 });
+
+test("leftmost silhouette Z-axis never teleports left-to-right during a full 360-degree orbit", () => {
+  const scene = { box: [1, 1, 0.4], boxed: true, axes: [true, true, true], theme };
+  let prevState = null;
+  let prevX = null;
+  const steps = 120;
+  for (let i = 0; i <= steps; i += 1) {
+    const cam = { ...camera, az: (2 * Math.PI * i) / steps };
+    const built = buildAxes(scene, view, cam, theme, prevState);
+    prevState = built.edgeState;
+    const zAxis = built.axes[2];
+    const p = projectPoint(zAxis.origin, cam, 1, 1);
+    if (prevX !== null) {
+      assert.ok(
+        Math.abs(p.x - prevX) < 0.25,
+        `Z-axis jumped from ${prevX.toFixed(3)} to ${p.x.toFixed(3)} at step ${i}`
+      );
+    }
+    prevX = p.x;
+  }
+});
+
+test("per-axis flags, FaceGrids (back faces only), and AxesLabel work cleanly", () => {
+  const scene = {
+    box: [1, 1, 0.4],
+    boxed: true,
+    axes: [true, false, true],
+    faceGrids: true,
+    labels: {
+      axes: [{ t: "x" }, null, { t: "z", ml: "<math><mi>z</mi></math>" }],
+    },
+  };
+  const partial = buildAxes(scene, view, camera, theme);
+  assert.equal(partial.axes.length, 2);
+  assert.equal(partial.axisPositions.length, 2 * 6);
+  // 12 box edges + 2 back-face grid lines per interior major tick across X/Y/Z.
+  // view=[-3,3],[-2,2],[-1,1] has interior ticks: X={-2,0,2} (3), Y={-1,0,1} (3), Z={-0.5,0,0.5} (3)
+  // => 9 interior ticks * 2 back faces = 18 grid lines (would be 36 if drawn on all 6 faces).
+  const totalSegs = partial.positions.length / 6;
+  assert.equal(
+    totalSegs,
+    12 + 18,
+    `expected 12 box + 18 back-face grid segments, got ${totalSegs}`
+  );
+
+  // Orbiting 180 deg flips the back X/Y faces, changing grid coordinates.
+  const flipped = buildAxes(scene, view, { ...camera, az: camera.az + Math.PI }, theme);
+  assert.notDeepEqual(partial.positions, flipped.positions);
+
+  const texts = [];
+  const ctx = recordingCtx((lbl) => texts.push(lbl.text));
+  const mathLabels = drawAxesOverlay(ctx, partial, camera, 1, 0.75, 400, 300);
+  assert.ok(texts.includes("x"));
+  assert.equal(mathLabels.length, 1);
+  assert.equal(mathLabels[0].ml, "<math><mi>z</mi></math>");
+});

@@ -96,16 +96,26 @@ def card_box(crop, background, tolerance=6):
     return (x0, y0, x1, y1)
 
 
-def gray_box(image, top=0):
-    """The box of the gray ink (box edges and tick labels) below row `top`, or None."""
+def gray_box(image, bounds=None):
+    """The box of the gray ink (box edges and tick labels) strictly inside `bounds`
+    (inset by 4px from the detected card border so neighboring input-box borders or
+    scrollbars cannot mask a single-frame axis jump)."""
     pixels = image.load()
     width, height = image.size
+    if bounds is not None:
+        bx0, by0, bx1, by1 = bounds
+        sx0 = max(0, bx0 + 4)
+        sy0 = max(0, by0 + 4)
+        sx1 = min(width, bx1 - 4)
+        sy1 = min(height, by1 - 4)
+    else:
+        sx0, sy0, sx1, sy1 = 0, 0, width, height
     x0, y0, x1, y1 = width, height, -1, -1
-    for y in range(top, height, 2):
-        for x in range(0, width, 2):
+    for y in range(sy0, sy1, 2):
+        for x in range(sx0, sx1, 2):
             r, g, b = pixels[x, y][:3]
-            # Gray: its channels agree and it is clearly brighter than the card.
-            if abs(r - g) < 14 and abs(g - b) < 14 and r > 70:
+            # Gray: its channels agree and it is clearly brighter than the dark card (or darker than light card).
+            if abs(r - g) < 14 and abs(g - b) < 14 and 70 < r < 235:
                 x0 = min(x0, x)
                 y0 = min(y0, y)
                 x1 = max(x1, x)
@@ -128,7 +138,9 @@ def modal_color(image):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("video")
-    parser.add_argument("--card", required=True, help="x0,y0,x1,y1 in video pixels")
+    parser.add_argument("--card", default=None, help="x0,y0,x1,y1 in video pixels")
+    parser.add_argument("--shotout", default=None, help="x,y,w,h in CSS px (from shotout log)")
+    parser.add_argument("--dpr", type=float, default=2.75, help="devicePixelRatio for --shotout")
     parser.add_argument("--from", dest="t0", type=float, default=None)
     parser.add_argument("--to", dest="t1", type=float, default=None)
     parser.add_argument("--stall", type=int, default=40)
@@ -136,7 +148,18 @@ def main():
     parser.add_argument("--montage", default=None)
     args = parser.parse_args()
 
-    card = tuple(int(v) for v in args.card.split(","))
+    if args.card:
+        card = tuple(int(v) for v in args.card.split(","))
+    elif args.shotout:
+        sx, sy, sw, sh = (float(v) for v in args.shotout.split(","))
+        card = (
+            round(sx * args.dpr),
+            round(sy * args.dpr),
+            round((sx + sw) * args.dpr),
+            round((sy + sh) * args.dpr),
+        )
+    else:
+        raise SystemExit("Either --card x0,y0,x1,y1 or --shotout x,y,w,h is required")
     frames_dir = os.path.join(os.environ.get("TEMP", "."), "p3d", "frames")
     names = extract_frames(args.video, frames_dir, args.t0, args.t1)
     if len(names) < 2:
@@ -152,9 +175,9 @@ def main():
     previous = None
     for index, crop in enumerate(crops):
         box = card_box(crop, background)
-        # The tick labels and the box edges are gray. The surface is yellow. Their box
-        # per frame shows an axis edge flipping from one side of the box to the other.
-        gray = gray_box(crop)
+        # Measure gray ink strictly inside the detected card bounds so top input borders
+        # or scrollbars cannot pin gray_box to (0,0) and hide an axis-edge jump.
+        gray = gray_box(crop, box)
         if previous is None:
             rows.append((index, 0.0, 0, box, gray))
         else:

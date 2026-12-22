@@ -2,8 +2,9 @@
 //
 // The writer stays inside the standard fields: code cells, stable cell ids, source,
 // execution_count, standard execute_result/stream outputs, and the standard ipywidgets
-// metadata for a Manipulate panel. It does not write a title, a Woxi-specific metadata
-// object or a custom MIME type. The filename is the notebook title.
+// metadata for a Manipulate panel. The only custom MIME type is `application/vnd.woxi.plot3d`
+// for interactive 3D scenes (paired with a `-Graphics3D-` `text/plain` fallback for standard
+// Jupyter viewers). The filename is the notebook title.
 //
 // The reader is deliberately tolerant: it accepts a foreign notebook's code cells and
 // standard text/SVG/stream outputs, and a saved ipywidgets model graph. Opening a file
@@ -11,14 +12,13 @@
 // interpreter session is rebuilt separately, on demand.
 //
 // A result is an `execute_result` carrying `text/plain` and, when the engine typeset it,
-// `image/mathml+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
-// A 3D scene is an `execute_result` with only `application/vnd.woxi.plot3d`. It has no
-// text placeholder or SVG payload. A sound is an `execute_result` carrying its standard
-// `audio/...` MIME bundle (base64 text, empty text/plain). A MusicScore keeps its SVG in
-// `image/svg+xml` and its embedded audio in an `audio/...` MIME entry alongside it.
+// `application/mathml+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
+// A 3D scene is an `execute_result` with `application/vnd.woxi.plot3d` and `text/plain: ["-Graphics3D-"]`.
+// A sound is an `execute_result` carrying its standard `audio/...` MIME bundle (base64 text, empty text/plain).
+// A MusicScore keeps its SVG in `image/svg+xml` and its embedded audio in an `audio/...` MIME entry alongside it.
 // Printed text is a stdout stream. Warnings and errors are stderr streams, errors prefixed
 // with "Error: ". A Manipulate panel adds the standard widget-view MIME plus its state in
-// `metadata.widgets`. Its ordinary SVG/text output is the fallback for readers without
+// `metadata.widgets`. Its ordinary SVG/MathML/3D/text output is the fallback for readers without
 // ipywidgets.
 
 import {
@@ -104,7 +104,15 @@ function outputsFor(entry, executionCount, views, entryIndex) {
       }
       case "graphics":
         if (item.plot3d) {
-          out.push(executeResult({ "application/vnd.woxi.plot3d": item.plot3d }, executionCount));
+          out.push(
+            executeResult(
+              {
+                "application/vnd.woxi.plot3d": item.plot3d,
+                "text/plain": ["-Graphics3D-"],
+              },
+              executionCount
+            )
+          );
         } else if (item.svg) {
           const data = { "image/svg+xml": splitLines(item.svg), "text/plain": [""] };
           if (item.audio) {
@@ -121,8 +129,11 @@ function outputsFor(entry, executionCount, views, entryIndex) {
       }
       case "manipulate": {
         const view = WoxiWidgets.viewOf(entry, i, item);
-        if (!view || (!view.svg && !view.mathml && !view.text)) break;
-        const data = { "text/plain": splitLines(view.text || "") };
+        if (!view || (!view.svg && !view.mathml && !view.plot3d && !view.text)) break;
+        const data = {
+          "text/plain": view.plot3d ? ["-Graphics3D-"] : splitLines(view.text || ""),
+        };
+        if (view.plot3d) data["application/vnd.woxi.plot3d"] = view.plot3d;
         if (view.mathml) data["application/mathml+xml"] = splitLines(view.mathml);
         if (view.svg) data["image/svg+xml"] = splitLines(view.svg);
         const root = views && views[entryIndex + ":" + i];
@@ -276,6 +287,8 @@ function outputToItems(output, models, input) {
       const initial = Object.assign({}, panel.initial);
       const mathml = joinLines(data["application/mathml+xml"]);
       const plain = joinLines(data["text/plain"]);
+      const plot3d = data["application/vnd.woxi.plot3d"];
+      if (plot3d && typeof plot3d === "object") initial.plot3d = plot3d;
       if (mathml && !initial.mathml) initial.mathml = mathml;
       if (plain && initial.text === undefined) initial.text = plain;
       return [

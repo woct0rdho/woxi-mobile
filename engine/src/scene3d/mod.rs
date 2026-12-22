@@ -1,733 +1,210 @@
-//! A 3D picture as a compact client scene.
+//! Compact interactive 3D scene extraction for WebGL2.
 //!
-//! Woxi's 3D renderer paints everything into an SVG. For interaction the frontend needs
-//! the same picture without the SVG: the indexed (or literal) points, polygon cells and
-//! mesh lines of the symbolic `Graphics3D` structure Woxi already keeps, plus the camera,
-//! the current `PlotRange`, the sampled coverage and the card size. Points and lines stay
-//! in data units so the client can pan and zoom the view inside a fixed box without
-//! re-uploading the mesh. This module extracts that form once, for the plot heads that
-//! emit a `GraphicsComplex`. A picture with a primitive this module cannot express is
-//! left to the SVG renderer (the caller gets `None`), so there is only one interaction
-//! path and unsupported pictures stay still.
+//! Converts Woxi's symbolic `Graphics3D[...]` AST (either from `Expr::Graphics.structure`
+//! or directly from a deferred symbolic `Graphics3D[...]` before Woxi builds a multi-MB SVG)
+//! into center-relative `f32` indexed meshes (`snorm8` normals, `u16`/`u32` indices, uniform
+//! color compression), deduplicated indexed lines, GPU-instanced analytic primitives
+//! (`Sphere`, `Cylinder`, `Cone`, `Cuboid`, `Tube`, `Arrow`, `Point`), exact Woxi 0.5.0
+//! camera/lighting/padding/label metadata, and optional resampling handles.
 
-use std::collections::HashMap;
-
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
 use woxi::syntax::Expr;
 
+use crate::expr_opts::{collect_options, last_statement_expr};
 use crate::json::{json_array, json_number, json_object, json_range};
 
+mod color;
+mod geometry;
+mod handle;
 mod options;
 
+pub(crate) use handle::{clear_3d_views, handle_plot3d_request};
+
+use color::{default_theme, theme_json, theme_with_background, SceneLighting, DEFAULT_LINE_COLOR};
+use geometry::{pack_geometry, Extract, PackedGeometryJson};
 use options::{
-    call_of, call_options, card_json, collect_options, default_box_ratios, parse_options,
-    source_view,
+    call_of, call_options, card_json, default_box_ratios, head_caps, is_deferred_3d_call,
+    is_scattered_list_plot3d, parse_options, source_view, HeadCaps, PaddingSpec, ResampleMode,
+    ViewPointSpec,
 };
 
-/// Woxi's default `ViewPoint`. The camera distance of a box of side 2 is
-/// twice the norm of this vector.
+/// Woxi's default `ViewPoint`: `{1.3, -2.4, 2.0}`.
 const DEFAULT_VIEW_POINT: [f64; 3] = [1.3, -2.4, 2.0];
-/// The default camera of a 3D plot (`Camera::default`).
 const DEFAULT_AZIMUTH: f64 = -1.07;
 const DEFAULT_ELEVATION: f64 = 0.63;
-/// Woxi's `Camera::for_box` normalizes the box to this full side before
-/// scaling the camera distance by the longest ratio.
+/// Woxi's `Camera::for_box` normalizes the box to side 2 before scaling distance by longest ratio.
 const BOX_SIDE: f64 = 2.0;
 const MIN_RANGE_SPAN: f64 = 1e-12;
 const DEGENERATE_RANGE_PAD: f64 = 0.5;
-const DEFAULT_COLOR: [u8; 3] = SURFACE_COLORS[0];
-const DEFAULT_LINE_COLOR: [u8; 3] = [0, 0, 0];
-/// `Graphics3D`'s automatic display region pads each side by 2%.
-const SPHERICAL_PADDING: f64 = 0.02;
-/// Woxi's `theme_surface` colors, quantized to 8-bit channels.
-const SURFACE_COLORS: [[u8; 3]; 10] = [
-    [225, 156, 36],
-    [94, 129, 181],
-    [143, 176, 50],
-    [235, 98, 53],
-    [147, 130, 217],
-    [197, 110, 26],
-    [0, 153, 153],
-    [230, 92, 174],
-    [143, 179, 0],
-    [230, 138, 0],
-];
 
-#[derive(Clone, Copy)]
-struct Theme {
-    background: &'static str,
-    axis: [u8; 3],
-    label: [u8; 3],
+/// Whether `statement` calls a deferred symbolic 3D head (`MoleculePlot3D`, `Graphics3D`,
+/// `ListSurfacePlot3D`, `DiscretePlot3D`, `Slice*Plot3D`, `GraphPlot3D`, 1-iter
+/// `ParametricPlot3D`, `PolyhedronData[...,"Graphics3D"]`) that stays symbolic when run
+/// with a trailing semicolon, letting us skip Woxi's multi-MB CPU SVG renderer completely.
+pub(crate) fn is_deferred_3d_statement(statement: &str) -> bool {
+    let trimmed = statement.trim();
+    if trimmed.is_empty() || trimmed.ends_with(';') {
+        return false;
+    }
+    last_statement_expr(trimmed).is_some_and(|expr| is_deferred_3d_call(&expr))
 }
 
-fn theme() -> Theme {
-    if woxi::is_dark_mode() {
-        Theme {
-            background: "#1a1a1a",
-            axis: [153, 153, 153],
-            label: [153, 153, 153],
-        }
-    } else {
-        Theme {
-            background: "#ffffff",
-            axis: [102, 102, 102],
-            label: [102, 102, 102],
-        }
-    }
+/// Extracts an interactive `plot3d` JSON payload from an evaluated expression (`Expr::Graphics`
+/// with `is_3d: true` OR a raw symbolic `Graphics3D[...]` from the deferred fast path).
+pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
+    scene3d_inner(expr, statement, true)
 }
 
-fn theme_json(theme: Theme) -> String {
-    json_object(&[
-        ("background", Some(format!("\"{}\"", theme.background))),
-        (
-            "axis",
-            Some(json_array(
-                theme
-                    .axis
-                    .iter()
-                    .map(|value| json_number(f64::from(*value))),
-            )),
-        ),
-        (
-            "label",
-            Some(json_array(
-                theme
-                    .label
-                    .iter()
-                    .map(|value| json_number(f64::from(*value))),
-            )),
-        ),
-    ])
+/// Same as [`scene3d`], without registering a resampling handle (used by `Manipulate`, where
+/// sliders drive regeneration and handles would leak).
+pub(crate) fn scene3d_stateless(expr: &Expr, statement: &str) -> Option<String> {
+    scene3d_inner(expr, statement, false)
 }
 
-#[derive(Clone, Copy)]
-struct Style {
-    color: Option<[u8; 3]>,
-    opacity: f64,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Style {
-            color: None,
-            opacity: 1.0,
-        }
-    }
-}
-
-struct Extract {
-    points: Vec<[f64; 3]>,
-    faces: Vec<[u32; 3]>,
-    colors: Vec<[u8; 4]>,
-    lines: Vec<[f64; 3]>,
-    line_colors: Vec<[u8; 4]>,
-    style: Style,
-    /// The first index of the `GraphicsComplex` being walked (1-based Woxi indices).
-    base: usize,
-    surface_index: usize,
-    /// Parametric mesh reconstruction and the Plot3D default boundary need
-    /// the indexed quad grid. Other heads do not.
-    collect_grids: bool,
-    grids: Vec<SurfaceGrid>,
-}
-
-struct SurfaceGrid {
-    base: usize,
-    points: usize,
-    quads: Vec<[u32; 4]>,
-}
-
-impl Extract {
-    fn new(collect_grids: bool) -> Self {
-        Extract {
-            points: Vec::new(),
-            faces: Vec::new(),
-            colors: Vec::new(),
-            lines: Vec::new(),
-            line_colors: Vec::new(),
-            style: Style::default(),
-            base: 0,
-            surface_index: 0,
-            collect_grids,
-            grids: Vec::new(),
-        }
-    }
-
-    fn complex(&mut self, args: &[Expr]) -> bool {
-        let [points, primitives, options @ ..] = args else {
-            return false;
-        };
-        if !complex_options(options) {
-            return false;
-        }
-        let Expr::List(points) = points else {
-            return false;
-        };
-        let outer_base = self.base;
-        let outer_style = self.style;
-        if self.style.color.is_none() {
-            self.style.color = Some(SURFACE_COLORS[self.surface_index % SURFACE_COLORS.len()]);
-        }
-        self.surface_index += 1;
-        let base = self.points.len();
-        self.base = base;
-        for point in points {
-            let Some(value) = point3(point) else {
-                self.base = outer_base;
-                self.style = outer_style;
-                return false;
-            };
-            self.points.push(value);
-        }
-        if self.collect_grids {
-            self.grids.push(SurfaceGrid {
-                base,
-                points: self.points.len() - base,
-                quads: Vec::new(),
-            });
-        }
-        let ok = self.walk(primitives);
-        self.base = outer_base;
-        self.style = outer_style;
-        ok
-    }
-
-    fn walk(&mut self, expr: &Expr) -> bool {
-        match expr {
-            Expr::List(items) => {
-                // A list that wraps exactly one primitive is a per-face style group
-                // (`{Opacity[...], RGBColor[...], Polygon[...]}`). Its directives must
-                // not leak onto the cells after it.
-                let face_count = items.iter().filter(|item| is_face(item)).count();
-                let saved = self.style;
-                for item in items {
-                    if !self.walk(item) {
-                        return false;
-                    }
-                }
-                if face_count == 1 {
-                    self.style = saved;
-                }
-                true
-            }
-            Expr::Rule { pattern, .. } | Expr::RuleDelayed { pattern, .. } => !visual_rule(pattern),
-            Expr::FunctionCall { name, args } => match name.as_str() {
-                "GraphicsComplex" => self.complex(args),
-                "Polygon" => self.polygon(args),
-                "Line" => self.line(args),
-                "RGBColor" => {
-                    if let Some(color) = rgb(args) {
-                        self.style.color = Some(color);
-                    }
-                    true
-                }
-                "GrayLevel" => {
-                    if let Some(gray) = number(args.first()) {
-                        let value = (gray.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        self.style.color = Some([value; 3]);
-                    }
-                    true
-                }
-                "Opacity" => {
-                    if let Some(value) = number(args.first()) {
-                        self.style.opacity = value.clamp(0.0, 1.0);
-                    }
-                    true
-                }
-                "Directive" => args.iter().all(|arg| self.walk(arg)),
-                "Style" => {
-                    let Some((content, directives)) = args.split_first() else {
-                        return false;
-                    };
-                    let saved = self.style;
-                    for directive in directives {
-                        if !self.walk(directive) {
-                            return false;
-                        }
-                    }
-                    let ok = self.walk(content);
-                    self.style = saved;
-                    ok
-                }
-                "EdgeForm" => edge_form_noop(args),
-                // The client recomputes normals from the mesh, so the
-                // structure's normals are redundant rather than ignored
-                // shading data.
-                "VertexNormals" => true,
-                // The surface structures carry default specularity and line
-                // thickness directives. The client uses a fixed two-sided
-                // light and fixed line widths, so these defaults are known
-                // approximations rather than additional colors to carry.
-                "Specularity" | "AbsoluteThickness" => true,
-                // These directives change what the picture looks like and
-                // have no representation in the scene payload. Refuse the
-                // picture instead of silently drawing a different surface.
-                "Lighting" | "Glow" | "Thickness" | "Dashing" | "AbsoluteDashing"
-                | "VertexColors" | "Texture" | "CapForm" | "JoinForm" => false,
-                _ => false,
-            },
-            // `MeshStyle -> False` keeps `False` as a directive of the mesh style list.
-            // Woxi's own renderer ignores it and draws the default mesh.
-            Expr::Identifier(name) if name == "False" => true,
-            _ => false,
-        }
-    }
-
-    fn polygon(&mut self, args: &[Expr]) -> bool {
-        let Some(arg) = args.first() else {
-            return false;
-        };
-        let Expr::List(items) = arg else {
-            return false;
-        };
-        if items.iter().all(is_index) {
-            return self.cell(items);
-        }
-        if items.iter().all(|item| matches!(item, Expr::List(_))) {
-            if items.iter().all(|item| match item {
-                Expr::List(cell) => cell_indices(cell),
-                _ => false,
-            }) {
-                return items.iter().all(|item| match item {
-                    Expr::List(cell) => self.cell(cell),
-                    _ => false,
-                });
-            }
-            if items.iter().all(|item| point3(item).is_some()) {
-                return self.literal_cell(items);
-            }
-            if items.iter().all(|item| match item {
-                Expr::List(points) => points.iter().all(|point| point3(point).is_some()),
-                _ => false,
-            }) {
-                return items.iter().all(|item| match item {
-                    Expr::List(points) => self.literal_cell(points),
-                    _ => false,
-                });
-            }
-        }
-        false
-    }
-
-    fn cell(&mut self, items: &[Expr]) -> bool {
-        let indices: Vec<u32> = items.iter().filter_map(index).collect();
-        if indices.len() != items.len() || indices.len() < 3 {
-            return false;
-        }
-        let available = self.points.len();
-        if indices
-            .iter()
-            .any(|index| self.base + *index as usize > available)
-        {
-            return false;
-        }
-        let alpha = (self.style.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let [red, green, blue] = self.style.color.unwrap_or(DEFAULT_COLOR);
-        let color = [red, green, blue, alpha];
-        let base = self.base as u32;
-        let at = |index: u32| base + index - 1;
-        if let [a, b, c, d] = indices.as_slice() {
-            if let Some(grid) = self.grids.last_mut() {
-                grid.quads.push([*a - 1, *b - 1, *c - 1, *d - 1]);
-            }
-            // Woxi's standalone surface renderers split a quad on the b-d
-            // diagonal. A fan from a would use the other diagonal and change
-            // the silhouette and shading of a coarse surface.
-            self.faces.push([at(*a), at(*b), at(*d)]);
-            self.colors.push(color);
-            self.faces.push([at(*c), at(*d), at(*b)]);
-            self.colors.push(color);
-        } else {
-            for pair in indices[1..].windows(2) {
-                self.faces.push([at(indices[0]), at(pair[0]), at(pair[1])]);
-                self.colors.push(color);
-            }
-        }
-        true
-    }
-
-    fn literal_cell(&mut self, items: &[Expr]) -> bool {
-        let points: Vec<[f64; 3]> = items.iter().filter_map(point3).collect();
-        if points.len() != items.len() || points.len() < 3 {
-            return false;
-        }
-        let start = self.points.len() as u32;
-        self.points.extend(points);
-        let alpha = (self.style.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let [red, green, blue] = self.style.color.unwrap_or(DEFAULT_COLOR);
-        let color = [red, green, blue, alpha];
-        let first_face = self.faces.len();
-        if items.len() == 4 {
-            // Match the standalone surface renderer's b-d diagonal.
-            self.faces.push([start, start + 1, start + 3]);
-            self.faces.push([start + 2, start + 3, start + 1]);
-        } else {
-            for index in 1..items.len() as u32 - 1 {
-                self.faces.push([start, start + index, start + index + 1]);
-            }
-        }
-        self.colors
-            .extend(std::iter::repeat_n(color, self.faces.len() - first_face));
-        true
-    }
-
-    fn line(&mut self, args: &[Expr]) -> bool {
-        let Some(arg) = args.first() else {
-            return false;
-        };
-        let Expr::List(items) = arg else {
-            return false;
-        };
-        let style = self.style;
-        if items.iter().all(is_index) {
-            self.polyline(items, style)
-        } else if items.iter().all(|item| point3(item).is_some()) {
-            self.literal_polyline(items, style)
-        } else if items.iter().all(|item| matches!(item, Expr::List(_))) {
-            if items.iter().all(|item| match item {
-                Expr::List(points) => points.iter().all(is_index),
-                _ => false,
-            }) {
-                items.iter().all(|item| match item {
-                    Expr::List(points) => self.polyline(points, style),
-                    _ => false,
-                })
-            } else if items.iter().all(|item| match item {
-                Expr::List(points) => points.iter().all(|point| point3(point).is_some()),
-                _ => false,
-            }) {
-                items.iter().all(|item| match item {
-                    Expr::List(points) => self.literal_polyline(points, style),
-                    _ => false,
-                })
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    }
-
-    fn push_line(&mut self, a: [f64; 3], b: [f64; 3], style: Style) {
-        let alpha = (style.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let [red, green, blue] = style.color.unwrap_or(DEFAULT_LINE_COLOR);
-        let color = [red, green, blue, alpha];
-        self.lines.push(a);
-        self.lines.push(b);
-        self.line_colors.push(color);
-        self.line_colors.push(color);
-    }
-
-    fn literal_polyline(&mut self, items: &[Expr], style: Style) -> bool {
-        let points: Vec<[f64; 3]> = items.iter().filter_map(point3).collect();
-        if points.len() != items.len() || points.len() < 2 {
-            return false;
-        }
-        for pair in points.windows(2) {
-            self.push_line(pair[0], pair[1], style);
-        }
-        true
-    }
-
-    fn polyline(&mut self, items: &[Expr], style: Style) -> bool {
-        let indices: Vec<u32> = items.iter().filter_map(index).collect();
-        if indices.len() != items.len() {
-            return false;
-        }
-        let available = self.points.len();
-        if indices
-            .iter()
-            .any(|index| self.base + *index as usize > available)
-        {
-            return false;
-        }
-        for pair in indices.windows(2) {
-            let a = self.points[self.base + pair[0] as usize - 1];
-            let b = self.points[self.base + pair[1] as usize - 1];
-            self.push_line(a, b, style);
-        }
-        true
-    }
-
-    /// `Plot3D`'s default `BoundaryStyle` is not carried by the symbolic
-    /// structure. Reconstruct it from the quad grid's one-use edges.
-    fn add_boundary_lines(&mut self, style: Style) -> bool {
-        let mut segments = Vec::new();
-        for grid in &self.grids {
-            let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
-            for quad in &grid.quads {
-                for (a, b) in [
-                    (quad[0], quad[1]),
-                    (quad[1], quad[2]),
-                    (quad[2], quad[3]),
-                    (quad[3], quad[0]),
-                ] {
-                    let key = if a < b { (a, b) } else { (b, a) };
-                    *edges.entry(key).or_default() += 1;
-                }
-            }
-            let mut boundary: Vec<(u32, u32)> = edges
-                .into_iter()
-                .filter_map(|(edge, count)| (count == 1).then_some(edge))
-                .collect();
-            boundary.sort_unstable();
-            for (a, b) in boundary {
-                if a as usize >= grid.points || b as usize >= grid.points {
-                    return false;
-                }
-                segments.push([
-                    self.points[grid.base + a as usize],
-                    self.points[grid.base + b as usize],
-                ]);
-            }
-        }
-        for [a, b] in segments {
-            self.push_line(a, b, style);
-        }
-        true
-    }
-}
-
-fn is_face(expr: &Expr) -> bool {
-    matches!(expr, Expr::FunctionCall { name, .. } if name == "Polygon" || name == "Line")
-}
-
-fn option_name(expr: &Expr) -> Option<&str> {
+fn unwrap_graphics3d(expr: &Expr) -> Option<&[Expr]> {
     match expr {
-        Expr::Identifier(name) => Some(name),
+        Expr::Graphics {
+            is_3d: true,
+            structure: Some(structure),
+            ..
+        } => {
+            if let Expr::FunctionCall { name, args } = structure.as_ref() {
+                if name == "Graphics3D" && !args.is_empty() {
+                    return Some(args.as_slice());
+                }
+            }
+            None
+        }
+        Expr::FunctionCall { name, args } if name == "Graphics3D" && !args.is_empty() => {
+            Some(args.as_slice())
+        }
         _ => None,
     }
 }
 
-/// Options on a `GraphicsComplex` itself. `VertexNormals` is redundant (the
-/// client computes normals), but any other option carries visual data this
-/// extractor does not model.
-fn complex_options(options: &[Expr]) -> bool {
-    options.iter().all(|option| match option {
-        Expr::Rule { pattern, .. } | Expr::RuleDelayed { pattern, .. } => {
-            matches!(option_name(pattern), Some("VertexNormals"))
+fn apply_padding(
+    ranges: &mut [(f64, f64); 3],
+    explicit_range: Option<[Option<(f64, f64)>; 3]>,
+    explicit_pad: Option<[PaddingSpec; 3]>,
+    default_pad: f64,
+) {
+    for axis in 0..3 {
+        let axis_explicit = explicit_range.is_some_and(|r| r[axis].is_some());
+        let spec = match explicit_pad {
+            Some(pads) => pads[axis],
+            None if axis_explicit || default_pad <= 0.0 => PaddingSpec::None,
+            None => PaddingSpec::Scaled(default_pad),
+        };
+        let (lo, hi) = ranges[axis];
+        let span = hi - lo;
+        if !span.is_finite() || span <= 0.0 {
+            continue;
         }
-        _ => false,
+        match spec {
+            PaddingSpec::None => {}
+            PaddingSpec::Scaled(f) => {
+                // Woxi's `Scaled[f]` padding leaves `1 - 2f` for the data: `pad = span * f / (1 - 2f)`.
+                let denom = (1.0 - 2.0 * f).max(0.02);
+                let pad = span * f / denom;
+                ranges[axis] = (lo - pad, hi + pad);
+            }
+            PaddingSpec::Data(d) => {
+                ranges[axis] = (lo - d, hi + d);
+            }
+        }
+    }
+}
+
+fn default_boundary_color(explicit: Option<[u8; 4]>) -> [u8; 4] {
+    explicit.unwrap_or_else(|| {
+        if woxi::is_dark_mode() {
+            [85, 85, 85, 255]
+        } else {
+            [
+                DEFAULT_LINE_COLOR[0],
+                DEFAULT_LINE_COLOR[1],
+                DEFAULT_LINE_COLOR[2],
+                255,
+            ]
+        }
     })
 }
 
-fn visual_rule(expr: &Expr) -> bool {
-    matches!(
-        option_name(expr),
-        Some("VertexColors" | "Texture" | "TextureCoordinates")
-    )
-}
-
-/// `EdgeForm[]`, `EdgeForm[None]` and `EdgeForm[0]` are the no-edge forms
-/// Woxi puts in a structure. Any real edge style would change the picture.
-fn edge_form_noop(args: &[Expr]) -> bool {
-    args.is_empty()
-        || (args.len() == 1
-            && (number(args.first()) == Some(0.0)
-                || matches!(args.first(), Some(Expr::Identifier(name)) if name == "None" || name == "False")))
-}
-
-fn is_index(expr: &Expr) -> bool {
-    matches!(expr, Expr::Integer(value) if *value >= 1)
-}
-
-fn cell_indices(items: &[Expr]) -> bool {
-    items.len() >= 3
-        && items
-            .iter()
-            .all(|item| matches!(item, Expr::Integer(value) if *value >= 1))
-}
-
-fn index(expr: &Expr) -> Option<u32> {
-    match expr {
-        Expr::Integer(value) if *value >= 1 && *value <= u32::MAX as i128 => Some(*value as u32),
-        _ => None,
-    }
-}
-
-pub(super) fn point3(expr: &Expr) -> Option<[f64; 3]> {
-    let Expr::List(items) = expr else {
-        return None;
+fn expand_resampled_coverage(
+    mode: ResampleMode,
+    coverage: &mut [(f64, f64); 3],
+    ranges: [(f64, f64); 3],
+) {
+    let axes = match mode {
+        ResampleMode::Domain2D => 2,
+        ResampleMode::Domain3D => 3,
+        _ => return,
     };
-    // Exactly three numbers: a longer list is a polyline of indices or of points, and
-    // reading its first three entries as a point would draw the wrong thing.
-    if items.len() != 3 {
-        return None;
-    }
-    Some([
-        number(items.get(0))?,
-        number(items.get(1))?,
-        number(items.get(2))?,
-    ])
-}
-
-pub(super) fn rgb(args: &[Expr]) -> Option<[u8; 3]> {
-    if args.len() != 3 {
-        return None;
-    }
-    let mut channels = [0.0; 3];
-    for (channel, arg) in channels.iter_mut().zip(args) {
-        *channel = number(Some(arg))?.clamp(0.0, 1.0);
-    }
-    Some(channels.map(|value| (value * 255.0).round() as u8))
-}
-
-pub(super) fn number(expr: Option<&Expr>) -> Option<f64> {
-    match expr? {
-        Expr::Integer(value) => Some(*value as f64),
-        Expr::Real(value) if value.is_finite() => Some(*value),
-        _ => None,
+    for k in 0..axes {
+        coverage[k] = (
+            coverage[k].0.min(ranges[k].0),
+            coverage[k].1.max(ranges[k].1),
+        );
     }
 }
 
-fn range(points: &[[f64; 3]], axis: usize) -> Option<(f64, f64)> {
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    for point in points {
-        low = low.min(point[axis]);
-        high = high.max(point[axis]);
-    }
-    if !low.is_finite() || !high.is_finite() {
-        return None;
-    }
-    if high - low < MIN_RANGE_SPAN {
-        Some((low - DEGENERATE_RANGE_PAD, high + DEGENERATE_RANGE_PAD))
-    } else {
-        Some((low, high))
-    }
-}
-
-/// The client payload is f32 and the shader subtracts the f32 view low from
-/// each f32 coordinate. Keep a scene static unless both the coordinates and
-/// the view bounds survive that round trip relative to the visible span. An
-/// offset far larger than the span otherwise produces a surface that jumps
-/// inside the box. Lines are checked too: a literal line can carry a large
-/// offset that the polygon vertices do not.
-const F32_VIEW_TOLERANCE: f64 = 64.0 * f32::EPSILON as f64;
-
-fn f32_faithful(points: &[[f64; 3]], lines: &[[f64; 3]], ranges: [(f64, f64); 3]) -> bool {
-    for point in points.iter().chain(lines) {
-        for axis in 0..3 {
-            let value = point[axis];
-            let converted = value as f32;
-            if !converted.is_finite() {
-                return false;
-            }
-            let span = (ranges[axis].1 - ranges[axis].0).abs().max(MIN_RANGE_SPAN);
-            let tolerance = span * F32_VIEW_TOLERANCE + value.abs() * 1e-12;
-            if (converted as f64 - value).abs() > tolerance {
-                return false;
+fn repair_degenerate_ranges(head: &str, ranges: &mut [(f64, f64); 3]) {
+    for (axis, range) in ranges.iter_mut().enumerate() {
+        if range.1 - range.0 < MIN_RANGE_SPAN {
+            let c = 0.5 * (range.0 + range.1);
+            if matches!(head, "Plot3D" | "ComplexPlot3D") && axis == 2 {
+                // Woxi 0.5.0 `plot3d.rs:4072`: flat `Plot3D[c, ...]` pads to `[c - |c|, c + |c|]` (or `[-1, 1]`).
+                let half = if c.abs() > MIN_RANGE_SPAN {
+                    c.abs()
+                } else {
+                    1.0
+                };
+                *range = (c - half, c + half);
+            } else {
+                *range = (c - DEGENERATE_RANGE_PAD, c + DEGENERATE_RANGE_PAD);
             }
         }
     }
-    for (low, high) in ranges {
-        let span = (high - low).abs().max(MIN_RANGE_SPAN);
-        let tolerance = span * F32_VIEW_TOLERANCE;
-        let converted_low = low as f32 as f64;
-        let converted_high = high as f32 as f64;
-        if !converted_low.is_finite()
-            || !converted_high.is_finite()
-            || (converted_low - low).abs() > tolerance
-            || (converted_high - high).abs() > tolerance
-        {
-            return false;
-        }
-    }
-    true
 }
 
-fn bytes_f32(values: &[[f64; 3]]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 12);
-    for point in values {
-        for value in point {
-            bytes.extend_from_slice(&(*value as f32).to_le_bytes());
-        }
-    }
-    bytes
-}
-
-fn bytes_u32(values: &[[u32; 3]]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 12);
-    for face in values {
-        for value in face {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    bytes
-}
-
-fn bytes_rgba(values: &[[u8; 4]]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 4);
-    for color in values {
-        bytes.extend_from_slice(color);
-    }
-    bytes
-}
-
-/// The heads whose `Graphics3D` structure this scene understands. A wrapped picture
-/// (`Show`, `Module`, `Manipulate`) is deliberately left to the SVG renderer: without
-/// its direct call the option policy cannot tell which options the head honored.
-pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
+fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<String> {
     let call = call_of(statement)?;
     let (head, source_options) = call_options(&call)?;
-
-    let Expr::Graphics {
-        is_3d: true,
-        structure: Some(structure),
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    let Expr::FunctionCall { name, args } = structure.as_ref() else {
-        return None;
-    };
-    if name != "Graphics3D" || args.is_empty() {
+    if is_scattered_list_plot3d(&call) {
         return None;
     }
+    let g3d_args = unwrap_graphics3d(expr)?;
 
     let mut scene_options = Vec::new();
-    for option in &args[1..] {
+    for option in &g3d_args[1..] {
         collect_options(option, &mut scene_options);
     }
-    let parsed = parse_options(head, &source_options, &scene_options)?;
-    if parsed.view_point_finite && !parsed.orthographic {
-        // A finite ViewPoint changes the perspective camera distance. Those
-        // view options are still static. It is usable as a direction for an
-        // orthographic camera, where the distance does not affect the image.
+
+    let caps = head_caps(head, Some(&call));
+    let parsed = parse_options(head, caps, &source_options, &scene_options)?;
+
+    let collect_boundary = matches!(head, "Plot3D" | "ComplexPlot3D") && !parsed.boundary_off;
+    let mut extract = Extract::new(collect_boundary, caps.quad_diagonal_ac);
+    if !extract.walk(&g3d_args[0]) || extract.is_empty() {
         return None;
     }
 
-    let mut extract = Extract::new(matches!(head, "ParametricPlot3D" | "Plot3D"));
-    if !extract.walk(&args[0]) || extract.faces.is_empty() {
-        return None;
+    if collect_boundary {
+        extract.add_boundary_lines(default_boundary_color(parsed.boundary_color));
     }
 
-    if head == "Plot3D"
-        && !parsed.boundary_off
-        && !extract.add_boundary_lines(Style {
-            color: Some(DEFAULT_LINE_COLOR),
-            opacity: 1.0,
-        })
-    {
-        return None;
-    }
-
-    let coverage = [
-        range(&extract.points, 0)?,
-        range(&extract.points, 1)?,
-        range(&extract.points, 2)?,
-    ];
+    let mut coverage = extract.bounds()?;
+    repair_degenerate_ranges(head, &mut coverage);
 
     let mut ranges = source_view(head, &call, coverage);
+    // Keep domain coverage aligned with the sampled iterator domain so initial views
+    // inside the sampled domain (e.g. a sphere of radius 1 inside [-1.5, 1.5]^3) do not
+    // look uncovered to the client.
+    expand_resampled_coverage(caps.resample_mode, &mut coverage, ranges);
     let parsed_range = parsed.plot_range;
-    if let Some(parsed) = parsed_range {
-        if head == "Plot3D" {
-            // Woxi narrows the sampled x/y domain only when both
-            // intersections are non-empty. If either one misses the
-            // iterator domain, it leaves both domains alone.
-            if let (Some((px0, px1)), Some((py0, py1))) = (parsed[0], parsed[1]) {
+    if let Some(pr) = parsed_range {
+        if matches!(head, "Plot3D" | "ComplexPlot3D") {
+            // Woxi narrows x/y only when both intersections are non-empty.
+            if let (Some((px0, px1)), Some((py0, py1))) = (pr[0], pr[1]) {
                 let x = (ranges[0].0.max(px0), ranges[0].1.min(px1));
                 let y = (ranges[1].0.max(py0), ranges[1].1.min(py1));
                 if x.1 > x.0 && y.1 > y.0 {
@@ -735,108 +212,232 @@ pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
                     ranges[1] = y;
                 }
             }
-            if let Some((low, high)) = parsed[2] {
-                ranges[2] = (low, high);
+            if let Some(z) = pr[2] {
+                ranges[2] = z;
             }
         } else {
-            for (axis, range) in parsed.iter().enumerate() {
-                if let Some(range) = range {
-                    ranges[axis] = *range;
+            for (axis, r) in pr.iter().enumerate() {
+                if let Some(r) = r {
+                    ranges[axis] = *r;
                 }
             }
         }
     }
-    // `SphericalPlot3D` delegates to `Graphics3D`, whose automatic display
-    // region pads the primitive bounds by 2% on each side. The other heads
-    // render their own box without that pad. An explicit PlotRange pins the
-    // region and disables the pad.
-    if head == "SphericalPlot3D" && parsed_range.is_none() {
-        for range in &mut ranges {
-            let pad = (range.1 - range.0) * SPHERICAL_PADDING;
-            range.0 -= pad;
-            range.1 += pad;
-        }
-    }
-    for range in &mut ranges {
-        if range.1 - range.0 < MIN_RANGE_SPAN {
-            range.0 -= DEGENERATE_RANGE_PAD;
-            range.1 += DEGENERATE_RANGE_PAD;
-        }
-    }
-    if !f32_faithful(&extract.points, &extract.lines, ranges) {
-        return None;
-    }
+    repair_degenerate_ranges(head, &mut ranges);
+    apply_padding(
+        &mut ranges,
+        parsed_range,
+        parsed.padding,
+        caps.default_padding,
+    );
+    // Include the initial padded view in resampled-axis coverage so the initial view is
+    // already considered covered (prevents an unnecessary resample after small gestures).
+    expand_resampled_coverage(caps.resample_mode, &mut coverage, ranges);
 
     let scene_ratios = parsed.box_ratios_scene;
-    let explicit_ratios = if matches!(head, "ParametricPlot3D" | "SphericalPlot3D") {
+    let explicit_ratios = if caps.honors_box_ratios {
         parsed.box_ratios_source.or(scene_ratios)
     } else {
         None
     };
     let box_ratios = default_box_ratios(
-        head,
+        caps,
         scene_ratios,
         explicit_ratios,
         parsed.box_ratios_automatic,
         ranges,
     );
-    if box_ratios
-        .iter()
-        .any(|value| !value.is_finite() || *value <= 0.0)
-    {
+    if box_ratios.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
 
-    let boxed = parsed.boxed.unwrap_or(true);
-    // Woxi's `Plot3D` and contour/region heads tie their axes to the box.
-    // `SphericalPlot3D` keeps its default `Axes -> True` when Boxed is false,
-    // and `Graphics3D` then draws the three unboxed axis lines.
-    let axes_flag = parsed.axes.unwrap_or(true) && (boxed || head == "SphericalPlot3D");
-    let scene_theme = theme();
+    let boxed = parsed.boxed.unwrap_or(caps.default_boxed);
+    // Woxi 0.5.0: `Boxed -> False` hides only box edges. Axes stay visible unless explicitly disabled.
+    let axes = parsed.axes.unwrap_or([caps.default_axes; 3]);
+    let scene_theme = theme_with_background(default_theme(), parsed.background);
+
+    // Camera distance & direction (supports finite perspective ViewPoint, infinite, symbolic, ViewVertical).
     let longest = box_ratios.iter().copied().fold(0.0_f64, f64::max);
-    let view_point_norm = DEFAULT_VIEW_POINT
-        .iter()
-        .map(|value| value * value)
-        .sum::<f64>()
-        .sqrt();
-    let distance = BOX_SIDE * longest * view_point_norm;
+    let default_norm = (DEFAULT_VIEW_POINT[0].powi(2)
+        + DEFAULT_VIEW_POINT[1].powi(2)
+        + DEFAULT_VIEW_POINT[2].powi(2))
+    .sqrt();
+    let (az, el, vp_norm) = match parsed.view_point {
+        Some(ViewPointSpec::Finite(v)) => {
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let az = v[1].atan2(v[0]);
+            let el = v[2].atan2(v[0].hypot(v[1]));
+            (az, el, norm.max(0.5))
+        }
+        Some(ViewPointSpec::Infinite { az, el }) => (az, el, default_norm),
+        None => (DEFAULT_AZIMUTH, DEFAULT_ELEVATION, default_norm),
+    };
+    let distance = BOX_SIDE * longest * vp_norm;
+    let up_vec = parsed.view_vertical.unwrap_or([0.0, 0.0, 1.0]);
+    let center_vec = parsed.view_center.unwrap_or([0.5, 0.5, 0.5]);
+
     let camera = json_object(&[
-        (
-            "az",
-            Some(json_number(parsed.camera_az.unwrap_or(DEFAULT_AZIMUTH))),
-        ),
-        (
-            "el",
-            Some(json_number(parsed.camera_el.unwrap_or(DEFAULT_ELEVATION))),
-        ),
+        ("az", Some(json_number(az))),
+        ("el", Some(json_number(el))),
         ("dist", Some(json_number(distance))),
         ("perspective", Some((!parsed.orthographic).to_string())),
+        ("up", Some(json_array(up_vec.into_iter().map(json_number)))),
+        ("angle", parsed.view_angle.map(json_number)),
+        (
+            "center",
+            Some(json_array(center_vec.into_iter().map(json_number))),
+        ),
+        ("spherical", Some(parsed.spherical_region.to_string())),
     ]);
-    let ranges_json = json_array(ranges.iter().map(|range| json_range(*range)));
-    let coverage_json = json_array(coverage.iter().map(|range| json_range(*range)));
-    let box_json = json_array(box_ratios.iter().copied().map(json_number));
+
+    // Lighting rig: explicit Lighting option > default head rig, plus material Specularity/Glow.
+    let mut lighting = parsed.lighting.unwrap_or_else(|| {
+        if head == "MoleculePlot3D" || extract.has_only_lines_or_points() {
+            SceneLighting::neutral()
+        } else if caps.default_lighting_standard {
+            SceneLighting::standard()
+        } else {
+            SceneLighting::plot_surface()
+        }
+    });
+    if let Some((spec_col, spec_exp)) = extract.material_spec {
+        if !matches!(
+            head,
+            "Plot3D"
+                | "ComplexPlot3D"
+                | "ParametricPlot3D"
+                | "SphericalPlot3D"
+                | "ContourPlot3D"
+                | "RegionPlot3D"
+                | "ListPlot3D"
+                | "RevolutionPlot3D"
+        ) {
+            lighting.spec_color = spec_col;
+            lighting.spec_exp = spec_exp;
+        }
+    }
+    if let Some(glow) = extract.material_glow {
+        lighting.glow = glow;
+    }
+
+    let packed = pack_geometry(&extract, ranges, box_ratios);
+
+    // Optional labels (PlotLabel + AxesLabel with MathML support).
+    let has_labels = parsed.plot_label.is_some() || parsed.axes_label.iter().any(Option::is_some);
+    let labels_json = has_labels.then(|| {
+        let axes_arr = json_array(parsed.axes_label.iter().map(|lbl| {
+            lbl.as_ref()
+                .map_or_else(|| "null".to_string(), |l| l.to_json())
+        }));
+        json_object(&[
+            ("plot", parsed.plot_label.as_ref().map(|l| l.to_json())),
+            ("axes", Some(axes_arr)),
+        ])
+    });
+
+    // Register resampling handle for supported heads (only when not inside Manipulate).
+    let reg = if allow_handle {
+        handle::register_3d(
+            head,
+            &call,
+            caps,
+            box_ratios,
+            parsed.boundary_off,
+            parsed.boundary_color,
+        )
+    } else {
+        None
+    };
+    let handle_id = reg.map(|(id, _)| id.to_string());
+    let resample_str = reg.map(|(_, mode)| {
+        match mode {
+            ResampleMode::Domain2D => "\"domain2d\"",
+            ResampleMode::Domain3D => "\"domain3d\"",
+            ResampleMode::Densify => "\"densify\"",
+            ResampleMode::None => "null",
+        }
+        .to_string()
+    });
+
+    let ranges_json = json_array(ranges.iter().map(|r| json_range(*r)));
+    let coverage_json = json_array(coverage.iter().map(|r| json_range(*r)));
+    let box_json = json_array(box_ratios.into_iter().map(json_number));
+    let axes_json = json_array(axes.into_iter().map(|b| b.to_string()));
     let card_payload = card_json(parsed.card.unwrap_or_default());
-    let vertices = BASE64.encode(bytes_f32(&extract.points));
-    let indices = BASE64.encode(bytes_u32(&extract.faces));
-    let colors = BASE64.encode(bytes_rgba(&extract.colors));
-    let lines = BASE64.encode(bytes_f32(&extract.lines));
-    let line_colors = BASE64.encode(bytes_rgba(&extract.line_colors));
 
     Some(json_object(&[
         ("camera", Some(camera)),
+        ("origin", Some(packed.origin)),
+        ("scale", Some(packed.scale)),
         ("ranges", Some(ranges_json)),
-        ("box", Some(box_json)),
-        ("vertices", Some(format!("\"{vertices}\""))),
-        ("indices", Some(format!("\"{indices}\""))),
-        ("colors", Some(format!("\"{colors}\""))),
-        ("lines", Some(format!("\"{lines}\""))),
-        ("lineColors", Some(format!("\"{line_colors}\""))),
-        ("theme", Some(theme_json(scene_theme))),
-        ("axes", Some(axes_flag.to_string())),
-        ("boxed", Some(boxed.to_string())),
         ("coverage", Some(coverage_json)),
+        ("box", Some(box_json)),
+        ("theme", Some(theme_json(&scene_theme))),
+        ("lighting", Some(lighting.to_json())),
+        ("axes", Some(axes_json)),
+        ("boxed", Some(boxed.to_string())),
+        ("faceGrids", parsed.face_grids.then(|| "true".to_string())),
         ("card", Some(card_payload)),
+        ("labels", labels_json),
+        ("mesh", Some(packed.mesh)),
+        ("lines", Some(packed.lines)),
+        ("inst", packed.inst),
+        ("id", handle_id),
+        ("resample", resample_str),
     ]))
+}
+
+struct ResampleParams<'a> {
+    head: &'a str,
+    caps: HeadCaps,
+    target_ranges: [(f64, f64); 3],
+    box_ratios: [f64; 3],
+    boundary_off: bool,
+    boundary_color: Option<[u8; 4]>,
+}
+
+/// Geometry-only extraction for `plot3d_resample` replies (preserves live camera/box/labels).
+fn extract_geometry_for_resample(
+    expr: &Expr,
+    params: ResampleParams<'_>,
+) -> Option<(PackedGeometryJson, [(f64, f64); 3])> {
+    let g3d_args = unwrap_graphics3d(expr)?;
+    let collect_boundary =
+        matches!(params.head, "Plot3D" | "ComplexPlot3D") && !params.boundary_off;
+    let mut extract = Extract::new(collect_boundary, params.caps.quad_diagonal_ac);
+    if !extract.walk(&g3d_args[0]) {
+        return None;
+    }
+    if extract.is_empty() {
+        // Panning ContourPlot3D / RegionPlot3D / domain-limited Plot3D into empty space is valid:
+        // return an empty packed scene covering the requested domain so the client updates coverage.
+        if matches!(
+            params.caps.resample_mode,
+            ResampleMode::Domain2D | ResampleMode::Domain3D
+        ) {
+            let packed = pack_geometry(&extract, params.target_ranges, params.box_ratios);
+            return Some((packed, params.target_ranges));
+        }
+        return None;
+    }
+    if collect_boundary {
+        extract.add_boundary_lines(default_boundary_color(params.boundary_color));
+    }
+    let mut coverage = extract.bounds()?;
+    repair_degenerate_ranges(params.head, &mut coverage);
+    // For Plot3D, x/y coverage comes from the sampled iterator bounds. For Contour/Region, all 3.
+    match params.caps.resample_mode {
+        ResampleMode::Domain2D => {
+            coverage[0] = params.target_ranges[0];
+            coverage[1] = params.target_ranges[1];
+        }
+        ResampleMode::Domain3D => {
+            coverage = params.target_ranges;
+        }
+        _ => {}
+    }
+    let packed = pack_geometry(&extract, params.target_ranges, params.box_ratios);
+    Some((packed, coverage))
 }
 
 #[cfg(test)]

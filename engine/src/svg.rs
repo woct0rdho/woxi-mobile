@@ -191,8 +191,11 @@ pub(crate) fn normalize_graphic_ink(svg: &str) -> String {
             || svg.contains("fill=\"#fff\"")
             || svg.contains("fill=\"#ffffff\"")
             || svg.contains("fill=\"rgb(255,255,255)\"")
+            || svg.contains("fill=\"rgb(255, 255, 255)\"")
             || svg.contains("fill=\"#1e1e1e\"")
             || svg.contains("fill=\"#1a1a1a\"")
+            || svg.contains("fill=\"rgb(26,26,26)\"")
+            || svg.contains("fill=\"rgb(26, 26, 26)\"")
             || svg.contains("fill=\"#14161a\"")
             || svg.contains("fill=\"#242424\""));
     if has_opaque_bg {
@@ -274,5 +277,13 @@ mod tests {
 
         let opaque = "<svg><rect fill=\"#1a1a1a\"/><text fill=\"#e0e0e0\">a</text></svg>";
         assert_eq!(normalize_graphic_ink(opaque), opaque);
+
+        // Woxi 0.5.0 dark-mode 3D SVGs emit `fill="rgb(26,26,26)"` / `fill="rgb(255,255,255)"`.
+        let opaque_rgb_dark =
+            "<svg><rect fill=\"rgb(26,26,26)\"/><text fill=\"#e0e0e0\">a</text></svg>";
+        assert_eq!(normalize_graphic_ink(opaque_rgb_dark), opaque_rgb_dark);
+        let opaque_rgb_light =
+            "<svg><rect fill=\"rgb(255, 255, 255)\"/><text fill=\"black\">a</text></svg>";
+        assert_eq!(normalize_graphic_ink(opaque_rgb_light), opaque_rgb_light);
     }
 }

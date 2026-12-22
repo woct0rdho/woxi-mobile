@@ -127,6 +127,9 @@ pub(crate) fn parse_manipulate(stmt: &str) -> Option<(String, Vec<Control>)> {
 
 fn rendered_value(rendered: Option<&Rendered>) -> Value {
     match rendered {
+        Some(Rendered::Plot3D(scene)) => serde_json::from_str::<Value>(scene)
+            .map(|v| json!({ "plot3d": v }))
+            .unwrap_or_else(|_| json!({})),
         Some(Rendered::Graphic(svg)) => json!({ "svg": svg }),
         Some(Rendered::Math { text, mathml }) => json!({ "text": text, "mathml": mathml }),
         Some(Rendered::Text(text)) => json!({ "text": text }),
@@ -190,9 +193,10 @@ pub(crate) fn manipulate_initial(body: &str, controls: &[Control]) -> Option<Ren
     render_body(body, &bindings)
 }
 
-/// What a `Manipulate` body evaluated to: a picture, typeset math (MathML + plain text),
-/// or plain text when neither is available.
+/// What a `Manipulate` body evaluated to: an interactive 3D scene, a picture, typeset math
+/// (MathML + plain text), or plain text when neither is available.
 pub(crate) enum Rendered {
+    Plot3D(String),
     Graphic(String),
     Math { text: String, mathml: String },
     Text(String),
@@ -211,12 +215,25 @@ pub(crate) fn render_body(body: &str, bindings: &[(String, String)]) -> Option<R
             .collect();
         format!("With[{{{}}}, {}]", assignments.join(", "), body)
     };
+    if crate::scene3d::is_deferred_3d_statement(body) {
+        let silent = format!("{expression};");
+        if woxi::interpret_with_stdout(&silent).is_ok() {
+            if let Some(output) = woxi::get_last_output() {
+                if let Some(scene) = crate::scene3d::scene3d_stateless(&output, body) {
+                    return Some(Rendered::Plot3D(scene));
+                }
+            }
+        }
+    }
     let result = woxi::interpret_with_stdout(&expression).ok()?;
     let expr = result.expr.as_ref();
     if result.result != "\0" {
         if let Some(formatted) = expr.and_then(crate::eval::format_text_form) {
             return Some(Rendered::Text(formatted));
         }
+    }
+    if let Some(scene) = expr.and_then(|e| crate::scene3d::scene3d_stateless(e, body)) {
+        return Some(Rendered::Plot3D(scene));
     }
     if let Some(svg) = result.graphics.filter(|svg| !svg.trim().is_empty()) {
         if let Some(mathml) = expr.and_then(crate::mathml::math_container_to_mathml) {

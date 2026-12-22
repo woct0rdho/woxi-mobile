@@ -201,6 +201,13 @@ function addViewModel(models, viewId, view) {
     });
     return;
   }
+  if (view && view.plot3d) {
+    models[viewId] = modelRecord("LabelModel", "LabelView", CONTROLS_MODULE, {
+      value: "-Graphics3D-",
+      description: "",
+    });
+    return;
+  }
   models[viewId] = modelRecord("LabelModel", "LabelView", CONTROLS_MODULE, {
     value: String((view && view.text) || ""),
     description: "",
@@ -212,7 +219,7 @@ function buildPanel(entry, cellId, entryIndex, itemIndex, item) {
   if (!controls.length || !item.body) return null;
   const values = valuesOf(entry, itemIndex, item);
   const view = viewOf(entry, itemIndex, item);
-  if (!view || (!view.svg && !view.mathml && !view.text)) return null;
+  if (!view || (!view.svg && !view.mathml && !view.plot3d && !view.text)) return null;
 
   const base = modelId(cellId, entryIndex, itemIndex, "");
   const viewId = base + "v";

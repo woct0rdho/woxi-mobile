@@ -81,7 +81,7 @@ def rewrite_names(font: TTFont) -> None:
     name_table = font["name"]
     replacements = {
         1: "Woxi Mono Fallback",
-        3: "Woxi Mono Fallback; subset of DejaVu Sans Mono and DejaVu Sans",
+        3: "Woxi Mono Fallback: subset of DejaVu Sans Mono and DejaVu Sans",
         4: "Woxi Mono Fallback",
         6: "WoxiMonoFallback-Regular",
     }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  autoTicks,
   cameraBasis,
   cameraGrid,
   dataToBox,
@@ -12,12 +13,12 @@ import {
   formatTick,
   minorStep,
   niceStep,
+  pinchAxis3D,
   projectedEnvelope,
   projectedExtent,
   projectPoint,
   tickValues,
   transformView,
-  valuesForStep,
   viewportPlanePoint,
   zoomCeiling,
   zoomFloor,
@@ -102,11 +103,38 @@ test("a tiny box keeps the near plane below the far plane", () => {
   assert.ok(near < far);
 });
 
-test("tick values follow the 1/2/5 progression", () => {
-  assert.deepEqual(tickValues(0, 10), [0, 2.5, 5, 7.5, 10]);
-  assert.deepEqual(tickValues(0, 1), [0, 0.25, 0.5, 0.75, 1]);
-  assert.equal(niceStep(10), 2.5);
-  assert.deepEqual(valuesForStep(0, 1, 0.25), [0, 0.25, 0.5, 0.75, 1]);
+test("tick values follow the 1/2/5 progression via shared plot-ticks", () => {
+  assert.deepEqual(tickValues(0, 10), [0, 2, 4, 6, 8, 10]);
+  const unit = tickValues(0, 1);
+  assert.equal(unit.length, 6);
+  unit.forEach((v, i) => assert.ok(Math.abs(v - i * 0.2) < 1e-12));
+  assert.equal(niceStep(10), 2);
+  assert.deepEqual(
+    autoTicks(0, 1).majors.map((m) => m.t),
+    ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]
+  );
+});
+
+test("custom ViewVertical, SphericalRegion, and unclamped zoomFloor work accurately", () => {
+  const tilted = cameraBasis(0, 0, [0, 1, 0]);
+  assert.ok(Math.abs(Math.hypot(...tilted.right) - 1) < 1e-12);
+  assert.ok(Math.abs(Math.hypot(...tilted.up) - 1) < 1e-12);
+  assert.ok(Math.abs(tilted.up[1] - 1) < 1e-12);
+
+  const sph = projectedEnvelope([1, 1, 0.4], { ...camera, spherical: true });
+  assert.equal(sph.x, sph.y);
+  assert.ok(sph.x >= Math.hypot(1, 1, 0.4));
+
+  assert.ok(
+    zoomFloor(
+      [
+        [-3, 3],
+        [-3, 3],
+        [-1, 1],
+      ],
+      null
+    ) < 0.01
+  );
 });
 
 test("minor ticks use Woxi's four or five divisions", () => {
@@ -377,4 +405,96 @@ test("zoom limits follow the view and span bounds", () => {
     ),
     1
   );
+
+  // Per-axis zoom bounds: another axis being at its limit must not block an unrelated axis.
+  const narrowX = [
+    [-0.15, 0.15],
+    [-3, 3],
+    [-3, 3],
+  ];
+  assert.equal(zoomCeiling(narrowX, minima, 0), 1);
+  assert.ok(Math.abs(zoomCeiling(narrowX, minima, 2) - 20) < 1e-12);
+  assert.equal(zoomFloor(narrowX, bounds, 2), 1);
+  assert.ok(Math.abs(zoomFloor(narrowX, bounds, 0) - 0.05) < 1e-12);
+});
+
+test("pinchAxis3D locks onto a unique non-perpendicular screen axis and avoids ambiguity", () => {
+  const pinchAt = (deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return [
+      { x: 100 - 40 * Math.cos(rad), y: 100 - 40 * Math.sin(rad) },
+      { x: 100 + 40 * Math.cos(rad), y: 100 + 40 * Math.sin(rad) },
+    ];
+  };
+
+  // Default camera: X ~ +17.9 deg, Y ~ -47.1 deg, Z = -90 deg (all well away from view ray).
+  const def = cameraBasis(-1.07, 0.63);
+  assert.equal(pinchAxis3D(...pinchAt(18), def), 0);
+  assert.equal(pinchAxis3D(...pinchAt(-47), def), 1);
+  assert.equal(pinchAxis3D(...pinchAt(-90), def), 2);
+  assert.equal(pinchAxis3D(...pinchAt(90), def), 2);
+  // Finger order is symmetric.
+  const [pa, pb] = pinchAt(-47);
+  assert.equal(pinchAxis3D(pb, pa, def), 1);
+  // Diagonal angles halfway between axes stay isotropic.
+  assert.equal(pinchAxis3D(...pinchAt(-68), def), null);
+  assert.equal(pinchAxis3D(...pinchAt(55), def), null);
+  // Coincident fingers stay isotropic.
+  assert.equal(pinchAxis3D({ x: 50, y: 50 }, { x: 50, y: 50 }, def), null);
+
+  // Near top-down view (el = 1.35 rad): Z is nearly perpendicular to screen (len < 0.5)
+  // so Z must not match and must not create ambiguity for X/Y.
+  const topDown = cameraBasis(0, 1.35);
+  assert.equal(pinchAxis3D(...pinchAt(0), topDown), 1); // Y is horizontal on screen at az=0
+  assert.equal(pinchAxis3D(...pinchAt(90), topDown), 0); // X is vertical on screen at az=0 (Z excluded!)
+
+  // Looking straight down X (az = 0, el = 0.05): X is perpendicular to screen. Y and Z match cleanly.
+  const downX = cameraBasis(0, 0.05);
+  assert.equal(pinchAxis3D(...pinchAt(0), downX), 1);
+  assert.equal(pinchAxis3D(...pinchAt(90), downX), 2);
+
+  // Ambiguous camera where Y (-77 deg) and Z (-90 deg) crowd within 13 deg on screen:
+  // pinching along either Y, Z, or between them falls back to isotropic, while X still matches.
+  const crowded = cameraBasis(-1.4, 0.63);
+  assert.equal(pinchAxis3D(...pinchAt(-90), crowded), null);
+  assert.equal(pinchAxis3D(...pinchAt(-77), crowded), null);
+  assert.equal(pinchAxis3D(...pinchAt(-84), crowded), null);
+  const xAngle = (Math.atan2(-crowded.up[0], crowded.right[0]) * 180) / Math.PI;
+  assert.equal(pinchAxis3D(...pinchAt(xAngle), crowded), 0);
+
+  // Custom ViewVertical ([0, 1, 0]) rotates screen axes consistently.
+  const customUp = cameraBasis(-1.07, 0.63, [0, 1, 0]);
+  const zCustomAngle = (Math.atan2(-customUp.up[2], customUp.right[2]) * 180) / Math.PI;
+  assert.equal(pinchAxis3D(...pinchAt(zCustomAngle), customUp), 2);
+});
+
+test("transformView supports single-axis zoom without altering the other two axes", () => {
+  const view = [
+    [-3, 3],
+    [-2, 2],
+    [-1, 1],
+  ];
+  const box = [1, 1, 0.4];
+  const from = [0.25, -0.5, 0.1];
+  const to = [0.25, -0.5, 0.1];
+  const scales = [1, 1, 2];
+  const translate = [
+    to[0] - scales[0] * from[0],
+    to[1] - scales[1] * from[1],
+    to[2] - scales[2] * from[2],
+  ];
+  const next = transformView(view, box, scales, translate);
+  assert.deepEqual(next[0], view[0]);
+  assert.deepEqual(next[1], view[1]);
+  assert.ok(Math.abs(next[2][1] - next[2][0] - 1) < 1e-12);
+  // The box-space anchor point `from` stays pinned on all three axes.
+  const anchorData = [0, 1, 2].map((k) => {
+    const mid = (view[k][0] + view[k][1]) / 2;
+    const half = (view[k][1] - view[k][0]) / 2;
+    return mid + (from[k] / box[k]) * half;
+  });
+  const mappedAfter = dataToBox(anchorData, next, box);
+  for (let k = 0; k < 3; k += 1) {
+    assert.ok(Math.abs(mappedAfter[k] - to[k]) < 1e-12);
+  }
 });

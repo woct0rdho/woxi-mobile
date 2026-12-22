@@ -570,8 +570,8 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   transform-origin: center center;
 }
 
-/* 3D plots: a WebGL surface with a 2D label overlay. The box is fixed. A gesture
-   changes the camera or the data-view mapping inside it. */
+/* 3D plots: one 2D display canvas blitted from the shared offscreen WebGL2 renderer
+   plus optional MathML title and axis-label overlays. */
 .woxi-plot3d {
   position: relative;
   width: var(--woxi-plot3d-width, 100%);
@@ -590,10 +590,55 @@ html[data-theme="dark"] .woxi-sound-player { color-scheme: dark; }
   left: 0;
   top: 0;
 }
-.woxi-plot3d-gl { z-index: 1; }
-.woxi-plot3d-overlay { z-index: 2; pointer-events: none; }
+.woxi-plot3d-canvas { z-index: 1; }
+.woxi-plot3d-labels {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+.woxi-plot3d-title {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 8px;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--woxi-prose);
+  font-size: var(--woxi-fs-sm);
+  z-index: 3;
+}
+.woxi-plot3d-math {
+  position: absolute;
+  padding: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  white-space: nowrap;
+  font-size: var(--woxi-fs-md);
+  line-height: 1;
+  transform-origin: center center;
+}
 .woxi-plot3d:active { cursor: grabbing; }
 .woxi-plot3d-unsupported { display: none; }
+
+.woxi-graphic-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
 
 .woxi-out-text {
   padding: 2px 4px;

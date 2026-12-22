@@ -76,6 +76,7 @@
 
 mod assist;
 mod eval;
+mod expr_opts;
 mod json;
 mod manipulate;
 mod mathml;
@@ -95,8 +96,10 @@ use jni::sys::{jboolean, jstring};
 use jni::{Env, EnvUnowned};
 
 use crate::assist::query_request;
-use crate::eval::{evaluate_all, evaluate_manipulate};
+use crate::eval::{evaluate_all, evaluate_manipulate, replay_statements};
+use crate::json::{field_text, parse_request};
 use crate::plot::{clear_plot_views, plot_request};
+use crate::scene3d::{clear_3d_views, handle_plot3d_request};
 
 // JNI entry points
 //
@@ -195,13 +198,36 @@ pub extern "system" fn Java_com_woctordho_woximobile_NativeEngine_evaluateManipu
     })
 }
 
+fn dispatch_plot_request(request_json: &str) -> String {
+    let parsed = parse_request(request_json);
+    if let Some(msg_type) = field_text(&parsed, "msg_type") {
+        if let Some(reply) = handle_plot3d_request(&msg_type, &parsed) {
+            return reply;
+        }
+    }
+    plot_request(request_json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_woctordho_woximobile_NativeEngine_replay<'frame>(
+    unowned: EnvUnowned<'frame>,
+    _class: JClass<'frame>,
+    input: JString<'frame>,
+) -> jstring {
+    with_string_or(unowned, input, "[]", |text| {
+        let result = replay_statements(text);
+        crate::assist::complete::clear_option_cache();
+        result
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_woctordho_woximobile_NativeEngine_plotRequest<'frame>(
     unowned: EnvUnowned<'frame>,
     _class: JClass<'frame>,
     request: JString<'frame>,
 ) -> jstring {
-    with_string(unowned, request, plot_request)
+    with_string(unowned, request, dispatch_plot_request)
 }
 
 #[no_mangle]
@@ -219,6 +245,7 @@ pub extern "system" fn Java_com_woctordho_woximobile_NativeEngine_clear<'frame>(
     _class: JClass<'frame>,
 ) {
     let _ = std::panic::catch_unwind(clear_plot_views);
+    let _ = std::panic::catch_unwind(clear_3d_views);
     let _ = std::panic::catch_unwind(woxi::clear_state);
     let _ = std::panic::catch_unwind(crate::assist::complete::clear_usage);
 }

@@ -1,61 +1,78 @@
-// Camera, projection and tick helpers for 3D plots. These are pure functions so the
-// client's initial view and its tick values can be tested without a browser.
+// Camera, projection and tick helpers for 3D plots. Pure functions so camera math,
+// data-to-box mapping and tick values can be tested in Node without WebGL.
 //
-// Woxi projects a 3D point to the screen with the camera's right/up basis and, for a
-// perspective camera, spreads it away from the point the camera looks at by
-// `dist / (dist - dot(p, toward))`. The client uses the same formula and the same
-// Woxi tick formatting. The card's fixed scale and view-dependent axis edges are
-// described in `plot3d-axes.js`.
+// Tick generation and formatting delegate to the Woxi-pinned `plot-ticks.js` module
+// shared with 2D plots, eliminating drift between 2D and 3D tick formatting.
+
+import {
+  formatTickWithStep,
+  linearAutoTicks,
+  minorTickDivisions,
+  tickStepBelow,
+} from "./plot-ticks.js";
 
 export function clamp(value, low, high) {
   return value < low ? low : value > high ? high : value;
 }
 
-// The tick target shared by the client's automatic axes.
-const TICKS_PER_AXIS = 4;
+// 3D axes target up to 5 major intervals (strictly `< 6`, matching Woxi's compact 3D tick density).
+const TICKS_MAX_INTERVALS = 6;
 
-const MAX_TICKS = 100;
-const TICK_EPSILON = 0.01;
-const MAX_TICK_DECIMALS = 6;
-const DECIMAL_EPSILON = 1e-6;
-const SCIENTIFIC_EPSILON = 1e-9;
-const SCIENTIFIC_DECIMALS = 3;
-const SCIENTIFIC_BELOW = 1e-5;
-const SCIENTIFIC_ABOVE = 1e6;
-const ZERO_EPSILON = 1e-6;
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function cross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function norm(v) {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  return len > 1e-12 ? [v[0] / len, v[1] / len, v[2] / len] : null;
+}
 
 // The camera's screen basis and the direction toward the viewer.
-export function cameraBasis(azimuth, elevation) {
-  // Woxi levels the camera against the vertical at the poles: the top/bottom
-  // view puts x to the right and y up/down, independent of azimuth.
-  if (Math.abs(Math.abs(elevation) - Math.PI / 2) < 1e-9) {
-    const s = elevation > 0 ? 1 : -1;
-    return { right: [1, 0, 0], up: [0, s, 0], toward: [0, 0, s] };
+// Supports optional custom `upVec` (`ViewVertical`, matching `woxi/plot3d.rs:53-73`).
+export function cameraBasis(azimuth, elevation, upVec) {
+  const isDefaultUp =
+    !upVec || (Math.abs(upVec[0]) < 1e-9 && Math.abs(upVec[1]) < 1e-9 && upVec[2] > 0);
+  if (isDefaultUp) {
+    // Woxi levels the camera against the vertical at the poles: the top/bottom
+    // view puts x to the right and y up/down, independent of azimuth.
+    if (Math.abs(Math.abs(elevation) - Math.PI / 2) < 1e-9) {
+      const s = elevation > 0 ? 1 : -1;
+      return { right: [1, 0, 0], up: [0, s, 0], toward: [0, 0, s] };
+    }
+    const sa = Math.sin(azimuth);
+    const ca = Math.cos(azimuth);
+    const se = Math.sin(elevation);
+    const ce = Math.cos(elevation);
+    return {
+      right: [-sa, ca, 0],
+      up: [-ca * se, -sa * se, ce],
+      toward: [ce * ca, ce * sa, se],
+    };
   }
   const sa = Math.sin(azimuth);
   const ca = Math.cos(azimuth);
   const se = Math.sin(elevation);
   const ce = Math.cos(elevation);
-  return {
-    right: [-sa, ca, 0],
-    up: [-ca * se, -sa * se, ce],
-    toward: [ce * ca, ce * sa, se],
-  };
-}
-
-function dot(point, axis) {
-  return point[0] * axis[0] + point[1] * axis[1] + point[2] * axis[2];
+  const toward = [ce * ca, ce * sa, se];
+  const v = norm(upVec) || [0, 0, 1];
+  const right = norm(cross(v, toward)) || norm(cross([0, 0, 1], toward)) || [1, 0, 0];
+  const up = cross(toward, right);
+  return { right, up, toward };
 }
 
 export const PERSPECTIVE_EPSILON = 1e-6;
 
-// Project a point in the normalized box to clip-ish coordinates.
-// `scaleX`/`scaleY` divide the two screen axes. The caller maps the result
-// to pixels. The normalized box and the camera both look at the origin.
+// Project a point in the normalized box to clip coordinates.
+// `scaleX`/`scaleY` divide the two screen axes.
 export function projectPoint(point, camera, scaleX, scaleY) {
-  const basis = camera.basis || cameraBasis(camera.az, camera.el);
-  const sx = dot(point, basis.right);
-  const sy = dot(point, basis.up);
+  const basis = camera.basis || cameraBasis(camera.az, camera.el, camera.up);
+  const shift = camera.centerShift;
+  const sx = dot(point, basis.right) - (shift ? shift[0] : 0);
+  const sy = dot(point, basis.up) - (shift ? shift[1] : 0);
   const depth = dot(point, basis.toward);
   let factor = 1;
   if (camera.perspective !== false) {
@@ -69,19 +86,13 @@ export function projectPoint(point, camera, scaleX, scaleY) {
   };
 }
 
-// The camera depth window must contain the box's bounding sphere. The fraction
-// is a lower bound for very small boxes, where a fixed near plane would cross
-// the far plane and invert the depth test.
+// The camera depth window must contain the box's bounding sphere.
 const DEPTH_MARGIN = 2.4;
-const MIN_NEAR_FRACTION = 1e-6;
+const MIN_NEAR_FRACTION = 1e-4;
 
-// The turntable's elevation limit, in radians (about 86 degrees). Rotation past
-// this would look at the box from underneath its own lid.
+// The turntable's elevation limit, in radians (about 86 degrees).
 export const MAX_ELEVATION = 1.5;
 
-// How coarsely the reachable camera orientations are sampled when a size has to
-// hold for every one of them. The extents change smoothly, so this is enough to
-// find their maximum. A finer grid changes nothing visible.
 const ENVELOPE_AZIMUTHS = 24;
 const ENVELOPE_ELEVATIONS = 7;
 
@@ -100,11 +111,7 @@ export function boxCorners(box) {
   ];
 }
 
-// The half-extents of the box's projected rectangle at one camera, in projection
-// units (what `projectPoint` returns before its division by the scale). The
-// projection is not symmetric under perspective, so this takes the larger of the
-// two sides: the box is drawn centered on the box center, which is what the fit
-// must fit.
+// The half-extents of the box's projected rectangle at one camera, in projection units.
 export function projectedExtent(box, camera) {
   const corners = boxCorners(box);
   let x = 0;
@@ -117,32 +124,34 @@ export function projectedExtent(box, camera) {
   return { x, y };
 }
 
-// The camera orientations a fitted size has to hold at: the whole turntable, in
-// evenly spaced steps. The default steps are fine enough to find the maximum of
-// the extents and coarse enough to stay cheap.
+// Reachable turntable camera grid.
 export function cameraGrid(
   camera,
   azimuthCount = ENVELOPE_AZIMUTHS,
   elevationCount = ENVELOPE_ELEVATIONS
 ) {
-  // Only the angles and the projection change. A caller's stale basis is left out.
-  const { dist, perspective } = camera;
+  const { dist, perspective, up } = camera;
   const out = [];
   for (let e = 0; e < elevationCount; e += 1) {
     const el =
       elevationCount > 1 ? -MAX_ELEVATION + (2 * MAX_ELEVATION * e) / (elevationCount - 1) : 0;
     for (let a = 0; a < azimuthCount; a += 1) {
-      out.push({ az: (2 * Math.PI * a) / azimuthCount, el, dist, perspective });
+      out.push({ az: (2 * Math.PI * a) / azimuthCount, el, dist, perspective, up });
     }
   }
   return out;
 }
 
-// The largest half-extents the box's projected rectangle reaches over every
-// reachable camera orientation. Fitting the box to this envelope keeps it the same
-// size at every orientation and never lets the card crop it, which is what a
-// picture that can be rotated needs and what a picture that cannot does not.
+// Largest half-extents the box reaches over every reachable turntable orientation.
 export function projectedEnvelope(box, camera) {
+  if (camera.spherical) {
+    const r = Math.hypot(box[0], box[1], box[2]);
+    if (camera.perspective !== false && camera.dist > r * 1.05) {
+      const s = (r * camera.dist) / Math.sqrt(camera.dist * camera.dist - r * r);
+      return { x: s, y: s };
+    }
+    return { x: r, y: r };
+  }
   let x = 0;
   let y = 0;
   for (const view of cameraGrid(camera)) {
@@ -153,22 +162,13 @@ export function projectedEnvelope(box, camera) {
   return { x, y };
 }
 
-// The card's width/height ratio for a box of this envelope. A card shaped like the
-// envelope is the only shape in which the box can fill it and still fit at every
-// orientation. Tall boxes are capped, as Woxi caps a 3D picture's height at 1.2
-// times its width.
+// Card aspect ratio (width/height) for a box's rotation envelope, capped at Woxi's 1.2 height limit.
 export function envelopeAspect(envelope) {
   const ratio = envelope.y > 0 ? envelope.x / envelope.y : 1;
   return Number.isFinite(ratio) && ratio > 0 ? Math.max(ratio, 1 / 1.2) : 1;
 }
 
-// The projection scale (`scaleX`, in box units per unit of clip space) that fits
-// the `halfX` x `halfY` envelope into a `width` x `height` card, leaving `pads` for
-// the tick labels. The scale is the same in both directions in pixels, so the box
-// keeps its shape: the caller's `scaleY` is `scaleX * height / width`.
-//
-// The box stays centered on the card - the center is the pivot a pinch zooms
-// about - so a pad on one side has to be matched on the other.
+// Projection scale (`scaleX`, box units per clip unit) fitting `halfX` x `halfY` into `width` x `height`.
 export function fitScale(halfX, halfY, width, height, pads) {
   const pad = pads || {};
   const roomX = Math.max(1, width - 2 * Math.max(pad.left || 0, pad.right || 0));
@@ -176,20 +176,16 @@ export function fitScale(halfX, halfY, width, height, pads) {
   return Math.max((halfX * width) / roomX, (halfY * width) / roomY);
 }
 
-// The near/far planes for a box whose camera distance is `distance`.
+// Near/far planes containing the box's bounding sphere (keeps depth buffer precision tight).
 export function depthRange(distance, box) {
   const radius = Math.hypot(box[0], box[1], box[2]);
   const padding = Math.max(radius * DEPTH_MARGIN, Number.EPSILON);
-  const [near, far] = [
-    Math.max(distance - padding, distance * MIN_NEAR_FRACTION),
-    distance + padding,
-  ];
+  const near = Math.max(distance - padding, distance * MIN_NEAR_FRACTION);
+  const far = distance + padding;
   return [near, far];
 }
 
-// The point on the viewport-parallel plane through the box center under a client
-// coordinate. At depth zero the perspective factor is one, so this is a plain
-// right/up displacement in box coordinates.
+// Point on the viewport-parallel plane through the box center under a client coordinate.
 export function viewportPlanePoint(x, y, width, height, basis, scaleX, scaleY) {
   const ndcX = width > 0 ? (x / width) * 2 - 1 : 0;
   const ndcY = height > 0 ? 1 - (y / height) * 2 : 0;
@@ -200,12 +196,51 @@ export function viewportPlanePoint(x, y, width, height, basis, scaleX, scaleY) {
   ];
 }
 
-// The data view whose box coordinates satisfy `b' = scale * b + translate` per
-// axis. A screen-space similarity about the box-center plane is exactly this
-// transform, so points on that plane follow the fingers.
+// Single-axis pinch detection on screen, consistent with 2D's `PINCH_AXIS_DEGREES = 15`.
+// An axis qualifies only when its projected direction is not close to perpendicular to the
+// screen (`sin(30 deg) = 0.5`), the finger line is within `PINCH_AXIS_DEGREES` of it on
+// screen, and no other qualifying axis lies within `PINCH_AMBIGUITY_DEGREES` of the finger
+// line (preventing accidental single-axis lock when two axes crowd together on screen).
+export const PINCH_AXIS_DEGREES = 15;
+export const PINCH_AMBIGUITY_DEGREES = 20;
+export const MIN_AXIS_SCREEN_LEN = 0.5;
+const PINCH_AXIS_COS = Math.cos((PINCH_AXIS_DEGREES * Math.PI) / 180);
+const PINCH_AMBIGUITY_COS = Math.cos((PINCH_AMBIGUITY_DEGREES * Math.PI) / 180);
+
+// Returns `0` (x), `1` (y), `2` (z), or `null` (isotropic) for a two-finger pinch line in
+// client/local pixel coordinates (`+x` right, `+y` down) under camera `basis`.
+export function pinchAxis3D(a, b, basis) {
+  if (!a || !b || !basis) return null;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy);
+  if (!(dist > 1e-6)) return null;
+  const px = dx / dist;
+  const py = dy / dist;
+
+  let matched = null;
+  let nearCount = 0;
+  for (let axis = 0; axis < 3; axis += 1) {
+    // Screen pixel direction of unit axis vector `e_axis` (`+y` screen is `-basis.up`).
+    const ux = basis.right[axis];
+    const uy = -basis.up[axis];
+    const len = Math.hypot(ux, uy);
+    if (len < MIN_AXIS_SCREEN_LEN) continue;
+    const cosAngle = Math.abs(px * (ux / len) + py * (uy / len));
+    if (cosAngle >= PINCH_AMBIGUITY_COS) {
+      nearCount += 1;
+      if (cosAngle >= PINCH_AXIS_COS) matched = axis;
+    }
+  }
+  return nearCount === 1 ? matched : null;
+}
+
+// Data view whose box coordinates satisfy `b'_k = scale_k * b_k + translate_k` per axis.
+// `scale` may be a positive scalar (isotropic) or a 3-element `[sx, sy, sz]` array.
 export function transformView(view, box, scale, translate) {
-  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   return view.map(([low, high], axis) => {
+    const raw = Array.isArray(scale) ? scale[axis] : scale;
+    const safeScale = Number.isFinite(raw) && raw > 0 ? raw : 1;
     const span = high - low;
     const ratio = box[axis] > 0 ? box[axis] : 1;
     const half = span / (2 * safeScale);
@@ -216,8 +251,7 @@ export function transformView(view, box, scale, translate) {
   });
 }
 
-// Keep a transformed view inside the sampled/gesture bounds, shrinking it
-// when the requested span is larger than the available span.
+// Clamp a transformed view inside `coverage` (used only for non-resamplable scenes).
 export function fitView(view, coverage) {
   return view.map(([low, high], axis) => {
     const span = high - low;
@@ -233,12 +267,16 @@ export function fitView(view, coverage) {
   });
 }
 
-// The smallest zoom-out factor allowed by the viewport bounds.
-export function zoomFloor(view, bounds) {
+// Smallest zoom-out factor allowed by `bounds` (or `1e-4` when unclamped/resamplable).
+// Pass `axis` (0/1/2) for single-axis zoom so other axes' bounds do not block zooming out.
+export function zoomFloor(view, bounds, axis = null) {
+  if (!bounds) return 1e-4;
+  const axes = axis === 0 || axis === 1 || axis === 2 ? [axis] : [0, 1, 2];
   let floor = 1;
-  for (let axis = 0; axis < 3; axis += 1) {
-    const span = view[axis][1] - view[axis][0];
-    const bound = bounds[axis][1] - bounds[axis][0];
+  for (let i = 0; i < axes.length; i += 1) {
+    const k = axes[i];
+    const span = view[k][1] - view[k][0];
+    const bound = bounds[k][1] - bounds[k][0];
     if (span > 0 && bound > 0 && span < bound) {
       floor = Math.min(floor, span / bound);
     }
@@ -246,27 +284,27 @@ export function zoomFloor(view, bounds) {
   return floor;
 }
 
-// The largest zoom-in factor allowed by the absolute minimum spans.
-export function zoomCeiling(view, minimums) {
+// Largest zoom-in factor allowed by absolute minimum spans.
+// Pass `axis` (0/1/2) for single-axis zoom so an already-zoomed axis does not block another.
+export function zoomCeiling(view, minimums, axis = null) {
+  const axes = axis === 0 || axis === 1 || axis === 2 ? [axis] : [0, 1, 2];
   let ceiling = Infinity;
-  for (let axis = 0; axis < 3; axis += 1) {
-    const span = view[axis][1] - view[axis][0];
-    const minimum = minimums[axis];
+  for (let i = 0; i < axes.length; i += 1) {
+    const k = axes[i];
+    const span = view[k][1] - view[k][0];
+    const minimum = minimums[k];
     if (span > 0 && minimum > 0) ceiling = Math.min(ceiling, span / minimum);
   }
-  // A view that is already inside the absolute limit may zoom out but not
-  // farther in. Never return a ceiling that reverses the gesture.
   return Number.isFinite(ceiling) ? Math.max(1, ceiling) : 1;
 }
 
-// A uniform zoom about the box-center plane. `factor > 1` zooms in.
+// Uniform zoom about the box-center plane (`factor > 1` zooms in).
 export function zoomView(view, box, factor) {
   const scale = Number.isFinite(factor) && factor > 0 ? factor : 1;
   return transformView(view, box, scale, [0, 0, 0]);
 }
 
-// The per-axis scale and offset from data space to the fixed box. Keep this
-// expression in sync with the shader's `uViewLow`/`uViewSpan` mapping.
+// Per-axis scale and offset from data space to the fixed box.
 export function boxMapping(view, box) {
   const scale = [0, 1, 2].map((axis) => {
     const span = view[axis][1] - view[axis][0];
@@ -278,107 +316,31 @@ export function boxMapping(view, box) {
   return { scale, offset };
 }
 
-// A data-space point in the fixed normalized box for the current view.
+// Data-space point in the fixed normalized box for the current view.
 export function dataToBox(point, view, box) {
   const { scale, offset } = boxMapping(view, box);
   return [0, 1, 2].map((axis) => point[axis] * scale[axis] + offset[axis]);
 }
 
-// The 1/2/5 step for a span.
+// Woxi-pinned 1/2/5 tick helpers delegating directly to `plot-ticks.js`.
 export function niceStep(span) {
   if (!(span > 0) || !Number.isFinite(span)) return 0;
-  const raw = span / TICKS_PER_AXIS;
-  const magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
-  const normalized = raw / magnitude;
-  return (
-    (normalized <= 1
-      ? 1
-      : normalized <= 2
-        ? 2
-        : normalized <= 2.5
-          ? 2.5
-          : normalized <= 5
-            ? 5
-            : 10) * magnitude
-  );
+  return tickStepBelow(span, TICKS_MAX_INTERVALS);
 }
 
-// Nice tick values over [low, high], the same 1/2/5 progression Woxi uses.
 export function tickValues(low, high) {
-  const span = high - low;
-  if (!(span > 0) || !Number.isFinite(span)) return [];
-  const step = niceStep(span);
-  if (!(step > 0) || !Number.isFinite(step)) return [];
-  return valuesForStep(low, high, step);
+  return linearAutoTicks(low, high, TICKS_MAX_INTERVALS).majors.map((m) => m.v);
 }
 
-// Tick values at an explicit spacing.
-export function valuesForStep(low, high, step) {
-  if (!(step > 0) || !Number.isFinite(step)) return [];
-  const values = [];
-  let value = Math.ceil(low / step) * step;
-  for (let guard = 0; guard < MAX_TICKS && value <= high + step * TICK_EPSILON; guard += 1) {
-    values.push(value);
-    if (value + step === value) break;
-    value += step;
-  }
-  return values;
+export function autoTicks(low, high) {
+  return linearAutoTicks(low, high, TICKS_MAX_INTERVALS);
 }
 
-function tickStepDecimals(step) {
-  const magnitude = Math.abs(step);
-  if (!(magnitude > 0) || !Number.isFinite(magnitude)) return 0;
-  for (let digits = 0; digits <= MAX_TICK_DECIMALS; digits += 1) {
-    const scaled = magnitude * 10 ** digits;
-    if (Math.abs(scaled - Math.round(scaled)) < DECIMAL_EPSILON * Math.max(1, scaled)) {
-      return digits;
-    }
-  }
-  return MAX_TICK_DECIMALS;
-}
-
-function scientificTick(value) {
-  const exponent = Math.floor(Math.log10(Math.abs(value)));
-  const mantissa = value / 10 ** exponent;
-  const rounded = Math.abs(mantissa - Math.round(mantissa)) < SCIENTIFIC_EPSILON;
-  const text = rounded
-    ? String(Math.round(mantissa))
-    : mantissa.toFixed(SCIENTIFIC_DECIMALS).replace(/0+$/, "").replace(/\.$/, "");
-  const superscript = String(exponent)
-    .replace(/-/g, "⁻")
-    .replace(/[0-9]/g, (digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(digit)]);
-  return text + "×10" + superscript;
-}
-
-// A tick label with the decimals the step needs, as Woxi writes it.
 export function formatTick(value, step) {
-  const magnitude = Math.abs(step);
-  if (magnitude > 0 && magnitude < SCIENTIFIC_BELOW) {
-    if (Math.abs(value) < magnitude * ZERO_EPSILON) return "0";
-    return scientificTick(value);
-  }
-  const decimals = tickStepDecimals(step);
-  const effectivelyZero = magnitude > 0 && Math.abs(value) < magnitude * ZERO_EPSILON;
-  if (
-    Math.abs(value) >= SCIENTIFIC_ABOVE ||
-    (!effectivelyZero && Math.abs(value) > 0 && Math.abs(value) < SCIENTIFIC_BELOW)
-  ) {
-    return scientificTick(value);
-  }
-  let text = (effectivelyZero ? 0 : value).toFixed(decimals);
-  if (text === "-0") text = "0";
-  return text;
+  return formatTickWithStep(value, step);
 }
 
-// The minor spacing Woxi uses between two automatic major ticks.
 export function minorStep(major) {
-  const magnitude = Math.abs(major);
-  if (!(magnitude > 0) || !Number.isFinite(magnitude)) return 0;
-  const mantissa = magnitude / 10 ** Math.floor(Math.log10(magnitude));
-  return major / (Math.abs(mantissa - 2) < 1e-6 ? 4 : 5);
+  if (!(Math.abs(major) > 0) || !Number.isFinite(major)) return 0;
+  return major / minorTickDivisions(major);
 }
-
-// The box is fitted by the projected rectangle its own corners span, so the
-// picture inside the card is the box and its labels with no room to spare. The
-// scale is fixed for the card and holds at every camera orientation (see
-// `projectedEnvelope`), so rotating never crops the box or resizes it.

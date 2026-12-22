@@ -144,6 +144,10 @@ const UNSAFE_STYLE = /expression\s*\(|javascript:|@import|<!--/i;
 const NUMERIC_DIM = /^(?:\d+\.?\d*|\.\d+)$/;
 const SAFE_MATHML_HREF = /^https?:\/\/\S+$/i;
 const WARNING_TAG = /^([A-Za-z0-9$`]+::[A-Za-z0-9$_]+:)/;
+// Large static non-plot SVGs (e.g. dense 2D contour/density graphics or fallback SVGs) are
+// rendered via a sanitized `blob:` URL `<img>` so Chromium decodes and caches them off the
+// DOM layout tree instead of attaching 10,000+ SVG DOM nodes.
+const LARGE_STATIC_SVG_BYTES = 200_000;
 
 function isSafeMathMLAttribute(attr) {
   const name = attr.name.toLowerCase();
@@ -199,42 +203,6 @@ function addClass(element, cls) {
   if (!parts.includes(cls)) element.setAttribute("class", existing + " " + cls);
 }
 
-function isMonospaceScrollSvg(root, baseW, baseH) {
-  if (root.hasAttribute("font-size")) return false;
-  let hasBackground = false;
-  let hasMusic = false;
-  let hasNestedSvg = false;
-  let textCount = 0;
-  let monoCount = 0;
-  const rootMono = root.getAttribute("font-family") === "monospace";
-  const stack = Array.from(root.childNodes || []);
-  while (stack.length) {
-    const node = stack.pop();
-    if (!node || node.nodeType !== 1) continue;
-    const tag = (node.localName || node.nodeName).toLowerCase();
-    if (tag === "rect" && baseW > 0 && baseH > 0) {
-      const fill = (node.getAttribute("fill") || "").trim().toLowerCase();
-      if (fill && fill !== "none" && fill !== "transparent") {
-        const w = parseFloat(node.getAttribute("width") || "0");
-        const h = parseFloat(node.getAttribute("height") || "0");
-        if (w >= baseW * BACKGROUND_COVERAGE && h >= baseH * BACKGROUND_COVERAGE) {
-          hasBackground = true;
-        }
-      }
-    }
-    if (tag === "svg") hasNestedSvg = true;
-    if ((node.getAttribute("class") || "").includes("music-button")) hasMusic = true;
-    if (tag === "text") {
-      textCount += 1;
-      const ff = node.getAttribute("font-family");
-      if (ff === "monospace" || (!ff && rootMono)) monoCount += 1;
-    }
-    const children = node.childNodes || [];
-    for (let i = 0; i < children.length; i += 1) stack.push(children[i]);
-  }
-  return !hasBackground && !hasMusic && textCount > 0 && (hasNestedSvg || monoCount === textCount);
-}
-
 function isSafeSvgAttribute(tag, attr) {
   const name = attr.name.toLowerCase();
   const value = String(attr.value || "");
@@ -252,27 +220,48 @@ function isSafeSvgAttribute(tag, attr) {
   return true;
 }
 
-function sanitizeSvgElement(element) {
+function sanitizeSvgElement(element, scan) {
   const tag = (element.localName || element.nodeName).toLowerCase();
-  const attrs = Array.from(element.attributes);
-  for (let i = 0; i < attrs.length; i += 1) {
+  const attrs = element.attributes;
+  for (let i = attrs.length - 1; i >= 0; i -= 1) {
     if (!isSafeSvgAttribute(tag, attrs[i])) {
       element.removeAttribute(attrs[i].name);
     }
   }
-  const children = Array.from(element.childNodes);
-  for (let i = 0; i < children.length; i += 1) {
+  if (scan && element !== scan.root) {
+    if (tag === "rect" && scan.baseW > 0 && scan.baseH > 0) {
+      const fill = (element.getAttribute("fill") || "").trim().toLowerCase();
+      if (fill && fill !== "none" && fill !== "transparent") {
+        const w = parseFloat(element.getAttribute("width") || "0");
+        const h = parseFloat(element.getAttribute("height") || "0");
+        if (w >= scan.baseW * BACKGROUND_COVERAGE && h >= scan.baseH * BACKGROUND_COVERAGE) {
+          scan.hasBackground = true;
+        }
+      }
+    }
+    if (tag === "svg") scan.hasNestedSvg = true;
+    const cls = element.getAttribute("class");
+    if (cls && cls.includes("music-button")) scan.hasMusic = true;
+    if (tag === "text") {
+      scan.textCount += 1;
+      const ff = element.getAttribute("font-family");
+      if (ff === "monospace" || (!ff && scan.rootMono)) scan.monoCount += 1;
+    }
+  }
+  const children = element.childNodes || [];
+  for (let i = children.length - 1; i >= 0; i -= 1) {
     const child = children[i];
-    if (child.nodeType === 3) continue;
     if (child.nodeType === 1) {
       const childTag = (child.localName || child.nodeName).toLowerCase();
       const childNs = child.namespaceURI;
       if ((childNs === null || childNs === SVG_NS) && SAFE_SVG_TAGS.has(childTag)) {
-        sanitizeSvgElement(child);
-        continue;
+        sanitizeSvgElement(child, scan);
+      } else {
+        element.removeChild(child);
       }
+    } else if (child.nodeType !== 3) {
+      element.removeChild(child);
     }
-    element.removeChild(child);
   }
 }
 
@@ -287,7 +276,6 @@ function parseSvgElement(svg, cls, isPlot) {
   if (!root || (root.localName || root.nodeName).toLowerCase() !== "svg") return null;
   if (root.namespaceURI !== null && root.namespaceURI !== SVG_NS) return null;
   if (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0) return null;
-  sanitizeSvgElement(root);
   const width = (root.getAttribute("width") || "").trim();
   const height = (root.getAttribute("height") || "").trim();
   let baseW = 0;
@@ -299,8 +287,70 @@ function parseSvgElement(svg, cls, isPlot) {
       root.setAttribute("viewBox", "0 0 " + width + " " + height);
     }
   }
+  const scan = {
+    root,
+    baseW,
+    baseH,
+    rootMono: root.getAttribute("font-family") === "monospace",
+    hasBackground: false,
+    hasMusic: false,
+    hasNestedSvg: false,
+    textCount: 0,
+    monoCount: 0,
+  };
+  sanitizeSvgElement(root, scan);
   addClass(root, cls);
-  return { root, scrollable: !isPlot && isMonospaceScrollSvg(root, baseW, baseH) };
+  const scrollable =
+    !isPlot &&
+    !root.hasAttribute("font-size") &&
+    !scan.hasBackground &&
+    !scan.hasMusic &&
+    scan.textCount > 0 &&
+    (scan.hasNestedSvg || scan.monoCount === scan.textCount);
+  return { root, scrollable, hasMusic: scan.hasMusic };
+}
+
+function emitStaticGraphic(parsed, rawLength, imports, allowBlob) {
+  if (
+    allowBlob &&
+    imports &&
+    rawLength >= LARGE_STATIC_SVG_BYTES &&
+    !parsed.scrollable &&
+    !parsed.hasMusic &&
+    typeof globalThis.Blob === "function" &&
+    typeof globalThis.URL?.createObjectURL === "function"
+  ) {
+    if (!parsed.root.getAttribute("xmlns")) {
+      parsed.root.setAttribute("xmlns", SVG_NS);
+    }
+    const xml = serializeXml(parsed.root);
+    if (xml) {
+      const url = globalThis.URL.createObjectURL(
+        new globalThis.Blob([xml], { type: "image/svg+xml;charset=utf-8" })
+      );
+      return (
+        '<img class="woxi-graphic-img" src="' +
+        escapeHtml(url) +
+        '" data-woxi-blob="1" alt="" decoding="async">'
+      );
+    }
+  }
+  return emitXmlNode(parsed.root, imports, SVG_NS);
+}
+
+// Revokes any `blob:` URLs attached to large static SVG `<img>` elements before removal.
+function revokeImages(root) {
+  if (!root || !root.querySelectorAll || typeof globalThis.URL?.revokeObjectURL !== "function") {
+    return;
+  }
+  const imgs = root.querySelectorAll('img[data-woxi-blob="1"]');
+  for (let i = 0; i < imgs.length; i += 1) {
+    const src = imgs[i].getAttribute("src");
+    if (src && src.startsWith("blob:")) {
+      globalThis.URL.revokeObjectURL(src);
+    }
+    imgs[i].removeAttribute("data-woxi-blob");
+  }
 }
 
 function serializeXml(node) {
@@ -431,7 +481,7 @@ function manipulateHtml(item, index, imports) {
   const controls = item.controls || [];
   const parts = [];
   for (let i = 0; i < controls.length; i++) parts.push(controlHtml(controls[i], i));
-  const view = manipulateViewHtml(item.initial, imports);
+  const view = manipulateViewHtml(item.initial, imports, index);
 
   return (
     '<div class="woxi-out woxi-manipulate" data-woxi-body="' +
@@ -447,7 +497,11 @@ function manipulateHtml(item, index, imports) {
   );
 }
 
-function manipulateViewHtml(view, imports) {
+function manipulateViewHtml(view, imports, itemIndex) {
+  if (view && view.plot3d) {
+    const slotKey = itemIndex !== undefined && itemIndex !== null ? "m:" + itemIndex : "m:0";
+    return plot3dHtml(view.plot3d, slotKey);
+  }
   if (view && view.mathml) {
     const math = parseMathMLElement(view.mathml);
     if (math) {
@@ -458,16 +512,16 @@ function manipulateViewHtml(view, imports) {
     const parsed = parseSvgElement(view.svg, "woxi-graphic", false);
     if (parsed) {
       const cls = parsed.scrollable ? "woxi-out-graphic woxi-out-scroll" : "woxi-out-graphic";
-      return '<div class="' + cls + '">' + emitXmlNode(parsed.root, imports, SVG_NS) + "</div>";
+      const body = emitStaticGraphic(parsed, view.svg.length, imports, true);
+      return '<div class="' + cls + '">' + body + "</div>";
     }
   }
   return '<div class="woxi-out-text">' + escapeHtml((view && view.text) || "") + "</div>";
 }
 
-// The view of a `Manipulate`: typeset math when the body carries MathML or math text+SVG,
-// a picture when the body is a graphic, otherwise plain result text.
-function manipulateView(view) {
-  return manipulateViewHtml(view, null);
+// The view of a `Manipulate`: interactive 3D plot, typeset math, graphic, or plain text.
+function manipulateView(view, itemIndex) {
+  return manipulateViewHtml(view, null, itemIndex);
 }
 
 // The fields of a plot payload that outlive the session, as one object: what the markup
@@ -545,7 +599,14 @@ function itemToHtml(item, index, imports) {
         : "";
       const src = item.audio ? audioDataUri(item.audio, item.mime) : "";
       const parsed = parseSvgElement(item.svg, "woxi-graphic", Boolean(item.plot));
-      const svgMarkup = parsed ? emitXmlNode(parsed.root, imports, SVG_NS) : "";
+      const svgMarkup = parsed
+        ? emitStaticGraphic(
+            parsed,
+            typeof item.svg === "string" ? item.svg.length : 0,
+            imports,
+            !item.plot && !src
+          )
+        : "";
       return (
         '<div class="woxi-out woxi-out-graphic' +
         (item.plot ? " woxi-plot" : "") +
@@ -581,13 +642,17 @@ function itemToHtml(item, index, imports) {
 function hydrateSlots(container, imports) {
   if (!imports.length || !container.querySelectorAll) return;
   const slots = container.querySelectorAll("span[data-woxi-slot]");
+  const adopt = typeof document.adoptNode === "function";
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
     const index = Number(slot.getAttribute("data-woxi-slot"));
     const node = Number.isInteger(index) ? imports[index] : null;
     if (!node || !slot.parentNode) continue;
     imports[index] = null;
-    slot.parentNode.replaceChild(document.importNode(node, true), slot);
+    slot.parentNode.replaceChild(
+      adopt ? document.adoptNode(node) : document.importNode(node, true),
+      slot
+    );
   }
 }
 
@@ -639,17 +704,18 @@ function mountItems(container, json) {
   return { items: items };
 }
 
-// Mounts an updated `Manipulate` view directly into `container`, using `document.importNode`
-// for sanitized SVG/MathML when available.
-function mountManipulateView(container, view) {
+// Mounts an updated `Manipulate` view directly into `container`, adopting sanitized SVG/MathML
+// nodes when available.
+function mountManipulateView(container, view, itemIndex) {
   const canImport =
-    typeof globalThis.document !== "undefined" && typeof document.importNode === "function";
+    typeof globalThis.document !== "undefined" &&
+    (typeof document.adoptNode === "function" || typeof document.importNode === "function");
   if (!canImport) {
-    container.innerHTML = manipulateViewHtml(view, null);
+    container.innerHTML = manipulateViewHtml(view, null, itemIndex);
     return;
   }
   const imports = [];
-  container.innerHTML = manipulateViewHtml(view, imports);
+  container.innerHTML = manipulateViewHtml(view, imports, itemIndex);
   hydrateSlots(container, imports);
 }
 
@@ -907,6 +973,7 @@ export {
   parseSvgElement,
   plotSummary,
   renderItems,
+  revokeImages,
   stopAudio,
   wireAudio,
 };

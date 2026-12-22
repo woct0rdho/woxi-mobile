@@ -365,8 +365,9 @@ export function plotAction(name, argument, context) {
     case "plot3dorbit": {
       // A one-finger drag at display-frame rate over `frames` frames, through the same
       // pointer events a finger produces, so a screen recording sees every frame the
-      // controller draws. `plot3dorbit dx,dy,frames` (dx/dy in CSS px), centered on the card.
-      const plot = document.querySelector(".woxi-plot3d");
+      // controller draws. `plot3dorbit dx,dy,frames` (dx/dy in CSS px), centered on the newest card.
+      const plots = document.querySelectorAll(".woxi-plot3d");
+      const plot = plots.length ? plots[plots.length - 1] : null;
       if (!plot) {
         log("plot3dorbit: no 3D plot");
         return true;
@@ -390,8 +391,9 @@ export function plotAction(name, argument, context) {
     case "plot3dpinchmove": {
       // Two synthetic pointers over time on the newest 3D plot: the gap grows by `factor`
       // while the midpoint moves by (`shiftX`,`shiftY`) CSS px, like a real pinch-pan.
-      // `plot3dpinchmove factor,shiftX,shiftY[,frames]`.
-      const plot = document.querySelector(".woxi-plot3d");
+      // `plot3dpinchmove factor,shiftX,shiftY[,frames[,angleDeg]]`.
+      const plots = document.querySelectorAll(".woxi-plot3d");
+      const plot = plots.length ? plots[plots.length - 1] : null;
       if (!plot) {
         log("plot3dpinchmove: no 3D plot");
         return true;
@@ -401,6 +403,9 @@ export function plotAction(name, argument, context) {
       const shiftX = Number(parts[1]) || 0;
       const shiftY = Number(parts[2]) || 0;
       const frames = parseInt(parts[3], 10) || 30;
+      const angleRad = ((Number(parts[4]) || 0) * Math.PI) / 180;
+      const dxDir = Math.cos(angleRad);
+      const dyDir = Math.sin(angleRad);
       const center = plotCenter(plot);
       const startGap = Math.min(center.box.width, center.box.height) * 0.15;
       streamPointers(
@@ -411,8 +416,8 @@ export function plotAction(name, argument, context) {
           const x = center.x + shiftX * t;
           const y = center.y + shiftY * t;
           return [
-            [1, x - gap, y],
-            [2, x + gap, y],
+            [1, x - dxDir * gap, y - dyDir * gap],
+            [2, x + dxDir * gap, y + dyDir * gap],
           ];
         },
         "plot3dpinchmove: done factor=" +
@@ -422,7 +427,9 @@ export function plotAction(name, argument, context) {
           "," +
           shiftY +
           " frames=" +
-          frames,
+          frames +
+          " angle=" +
+          Math.round((angleRad * 180) / Math.PI),
         log
       );
       return true;

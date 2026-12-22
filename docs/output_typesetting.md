@@ -4,19 +4,6 @@
 
 This page describes how evaluated results are rendered, including MathML layout, non-math graphics, audio, and warnings. Visual checks were run on the emulator (Android 16, API 36, x86_64, WebView 133, viewport 393*827, dpr 2.75).
 
-The relevant sources are:
-- `app/src/main/assets/www/css/app.css` (`.woxi-out-math`, `.woxi-out-text`, `.woxi-out-graphic`, `.woxi-out-warning`)
-- `app/src/main/assets/www/fonts/` (bundled fonts and licenses, see `docs/fonts.md`)
-- `app/src/main/assets/www/js/notebook.js` (`.ipynb` persistence for `application/mathml+xml`, `image/svg+xml`, `application/vnd.woxi.plot3d`, audio, and `Manipulate`)
-- `app/src/main/assets/www/js/render-output.js` (item -> sanitized DOM via `document.importNode`)
-- `app/src/main/kotlin/com/woctordho/woximobile/MainActivity.kt` (external `http`/`https` link routing via `shouldOverrideUrlLoading`)
-- `engine/src/eval.rs` (evaluation and item assembly)
-- `engine/src/manipulate.rs` (`Manipulate` math/graphic/text views)
-- `engine/src/mathml/` (`mod.rs`, `boxes.rs`, `tokens.rs`, `style.rs`, `numbers.rs`, `tests.rs` - box form -> MathML Core)
-- `engine/src/output.rs` (output item shape)
-- `engine/src/svg.rs` (`is_drawing_svg`, `normalize_graphic_ink`, and shared SVG attribute/XML/frame-parsing helpers)
-- `engine/src/warnings.rs` (warning deduplication and W1 span formatting)
-
 ## Design
 
 Mathematical results are rendered exclusively via native MathML Core (requires Chromium WebView 109+). For each evaluated expression (`result.expr`, falling back to `woxi::get_last_output()`), `engine/src/mathml/` converts it directly to MathML Core using Woxi's public `expr_to_box_form`, `expr_to_box_form_traditional`, and `display_form_boxes_in` APIs, recursively rewriting nested `StyleForm` to `Style`, plus a mirrored `strip_number_precision_markers` pass (reusing `woxi::functions::math_ast::plain_bigfloat_digits`). The result is emitted under a `20_000`-token / `200`-depth budget alongside plain `text` (with no redundant `svg`). Expressions that `expr_to_mathml` declines (such as `InputForm`/`FullForm` or inputs exceeding the budget) render as plain text in `.woxi-out-text`:

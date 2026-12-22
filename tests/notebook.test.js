@@ -470,7 +470,55 @@ test("a 3D scene round-trips as its own MIME value", () => {
   assert.deepEqual(parsed.entries[0].items[0].plot3d, plot3d);
   const notebook = JSON.parse(text);
   assert.deepEqual(notebook.cells[0].outputs[0].data["application/vnd.woxi.plot3d"], plot3d);
-  assert.equal(notebook.cells[0].outputs[0].data["text/plain"], undefined);
+  assert.deepEqual(notebook.cells[0].outputs[0].data["text/plain"], ["-Graphics3D-"]);
+});
+
+test("a Manipulate 3D panel round-trips with plot3d MIME and -Graphics3D- fallback", () => {
+  const plot3d = {
+    camera: { az: -1.07, el: 0.63, dist: 6.68, perspective: true },
+    origin: [0, 0, 0],
+    scale: [1, 1, 1],
+    ranges: [
+      [-1, 1],
+      [-1, 1],
+      [-1, 1],
+    ],
+    coverage: [
+      [-1, 1],
+      [-1, 1],
+      [-1, 1],
+    ],
+    box: [1, 1, 0.4],
+    mesh: { opaque: { v: "", n: "", i: "", it: "u16", u: [225, 156, 36, 255] } },
+    card: { width: null, height: null, full: false },
+    theme: { background: "#ffffff", axis: [102, 102, 102], label: [102, 102, 102] },
+    axes: [true, true, true],
+    boxed: true,
+  };
+  const saved = serialize({
+    entries: [
+      {
+        cellId: "m3d12345",
+        input: "Manipulate[Plot3D[a x, {x, -1, 1}, {y, -1, 1}], {a, 1, 3}]",
+        executionCount: 1,
+        items: [
+          {
+            type: "manipulate",
+            body: "Plot3D[a x, {x, -1, 1}, {y, -1, 1}]",
+            controls: [{ kind: "continuous", name: "a", min: 1, max: 3, initial: "1" }],
+            initial: { plot3d },
+          },
+        ],
+      },
+    ],
+  });
+  const notebook = JSON.parse(saved);
+  const data = notebook.cells[0].outputs[0].data;
+  assert.deepEqual(data["application/vnd.woxi.plot3d"], plot3d);
+  assert.deepEqual(data["text/plain"], ["-Graphics3D-"]);
+  const restored = parse(saved);
+  assert.equal(restored.entries[0].items[0].type, "manipulate");
+  assert.deepEqual(restored.entries[0].items[0].initial.plot3d, plot3d);
 });
 
 test("a sound item round-trips through its audio MIME", () => {

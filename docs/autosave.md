@@ -50,7 +50,7 @@ It does not write `metadata.title` or a Woxi-specific metadata object. The reade
 |---|---|
 | typeset text | `execute_result`: `text/plain`, `application/mathml+xml` |
 | graphics / 2D plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
-| 3D plot | `execute_result`: `application/vnd.woxi.plot3d` |
+| 3D plot | `execute_result`: `application/vnd.woxi.plot3d`, `text/plain: ["-Graphics3D-"]` |
 | sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, `text/plain` label (or empty) |
 | `MusicScore` / graphics with embedded audio | `execute_result`: `image/svg+xml` plus `audio/<mime>`, empty `text/plain` |
 | `Manipulate` | standard widget-view MIME plus `metadata.widgets`, `application/mathml+xml`/`image/svg+xml`/`text/plain` fallback |

@@ -723,7 +723,7 @@ function clipPolyEdge(poly, axis, limit, keepGreater) {
   return out;
 }
 
-// Clips and fills a drawing-space polygon inside `[dMinX, dMaxX] × [dMinY, dMaxY]` in `f64`
+// Clips and fills a drawing-space polygon inside `[dMinX, dMaxX] * [dMinY, dMaxY]` in `f64`
 // before mapping to Canvas user coordinates.
 function fillClippedPolygon(context, poly, mapping, dMinX, dMinY, dMaxX, dMaxY) {
   const n = poly.length / 2;

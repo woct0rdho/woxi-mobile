@@ -2,7 +2,6 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::json::json_escape;
 use crate::warnings::FormattedWarning;
 
 pub(crate) fn item(kind: &str, text: &str) -> String {
@@ -38,11 +37,16 @@ pub(crate) fn graphics_item_with_plot(
     data: Option<&str>,
     audio: Option<&woxi::AudioOutput>,
 ) -> String {
-    let mut out = String::from("{\"type\":\"graphics\"");
+    let cap = 32
+        + svg.map_or(0, |s| s.len() + s.len() / 16 + 16)
+        + plot.map_or(0, |s| s.len() + 12)
+        + data.map_or(0, |s| s.len() + 12)
+        + audio.map_or(0, |a| a.base64.len() + a.mime.len() + 32);
+    let mut out = String::with_capacity(cap);
+    out.push_str("{\"type\":\"graphics\"");
     if let Some(svg) = svg {
-        out.push_str(",\"svg\":\"");
-        out.push_str(&json_escape(svg));
-        out.push('"');
+        out.push_str(",\"svg\":");
+        out.push_str(&crate::json::json_str(svg));
     }
     if let Some(plot) = plot {
         out.push_str(",\"plot\":");
@@ -53,11 +57,10 @@ pub(crate) fn graphics_item_with_plot(
         out.push_str(data);
     }
     if let Some(audio) = audio {
-        out.push_str(",\"audio\":\"");
-        out.push_str(&json_escape(&audio.base64));
-        out.push_str("\",\"mime\":\"");
-        out.push_str(&json_escape(&audio.mime));
-        out.push('"');
+        out.push_str(",\"audio\":");
+        out.push_str(&crate::json::json_str(&audio.base64));
+        out.push_str(",\"mime\":");
+        out.push_str(&crate::json::json_str(&audio.mime));
     }
     out.push('}');
     out

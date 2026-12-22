@@ -75,6 +75,7 @@ export function clearOutput(entry) {
   if (!entry || !entry.dom) return;
   invalidateEntry(entry);
   detachPlotControllers(entry);
+  WoxiRender.revokeImages(entry.dom.output);
   WoxiRender.stopAudio(entry.dom.output);
   entry.dom.output.innerHTML = "";
   entry.output = "";
@@ -137,6 +138,7 @@ export async function runEntry(entry) {
     // Replacing the output drops the controllers of the previous picture, and with
     // them its handle (the new evaluation registers a fresh one).
     detachPlotControllers(entry);
+    WoxiRender.revokeImages(entry.dom.output);
     WoxiRender.stopAudio(entry.dom.output);
     const rendered = WoxiRender.mountItems(entry.dom.output, json);
     // The engine items are the notebook's outputs (the `.ipynb` export serializes them).
@@ -179,6 +181,7 @@ export async function runEntry(entry) {
     entry.evaluatedInput = input;
     entry.executionCount = executionCount;
     entry.widgets = [];
+    WoxiRender.revokeImages(entry.dom.output);
     WoxiRender.stopAudio(entry.dom.output);
     WoxiRender.mountItems(entry.dom.output, entry.items);
     entry.output = "";
@@ -227,8 +230,9 @@ export function attachPlots(entry, items, previous) {
   );
   // 3D plots carry their whole scene in the answer (and in the notebook item), so a
   // rebuild can re-attach them without an engine handle. `items` is null on a rebuild.
-  // `entry.items` still has the scene the notebook stored.
-  WoxiPlot3d.attach(entry.dom.output, plot3dItems);
+  // `entry.items` still has the scene the notebook stored. Passing `requestPlot` enables
+  // out-of-range pan/zoom resampling for supported 3D heads.
+  WoxiPlot3d.attach(entry.dom.output, plot3dItems, requestPlot, entry.widgets);
 }
 
 export async function requestPlot(msgType, content) {
