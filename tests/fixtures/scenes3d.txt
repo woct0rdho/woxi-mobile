@@ -8,5 +8,5 @@ ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.
   faces=10884 segments=12420 inst=0/0/0/0/0 box=[1,1,1] axes=[true,true,true] boxed=true resample="domain3d"
 SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]
   faces=5000 segments=1700 inst=0/0/0/0/0 box=[1,0.9923267365898544,0.9887225018877872] axes=[true,true,true] boxed=true resample="densify"
-MoleculePlot3D["caffeine"]
-  faces=0 segments=0 inst=24/58/0/0/0 box=[0.945520628942413,1,0.32868035345088686] axes=[false,false,false] boxed=false resample=null
+Graphics3D[{Red, Sphere[{0, 0, 0}, 1], Blue, Cuboid[{1, 1, 1}, {2, 2, 2}], Green, Cylinder[{{0, 0, 0}, {0, 0, 2}}, 0.2], Yellow, Cone[{{0, 0, 2}, {0, 0, 3}}, 0.4]}]
+  faces=0 segments=0 inst=1/1/1/1/0 box=[0.6818181818181818,0.6818181818181818,1] axes=[false,false,false] boxed=true resample=null

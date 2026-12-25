@@ -35,7 +35,7 @@ if (-not $Env:ANDROID_NDK_HOME -and -not $Env:ANDROID_NDK_ROOT) {
     }
     if (-not $ndkRoot) { throw 'no Android SDK found: set ANDROID_HOME, or ANDROID_NDK_HOME to an installed NDK' }
     # Prefer the NDK version pinned for AGP's native-library strip step so both use the
-    # same toolchain; fall back to the newest installed NDK when it is not present.
+    # same toolchain. Fall back to the newest installed NDK when it is not present.
     $pinned = $null
     $gradleFile = Join-Path $repo 'app\build.gradle.kts'
     if (Test-Path $gradleFile) {

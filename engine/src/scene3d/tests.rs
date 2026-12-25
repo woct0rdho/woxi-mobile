@@ -170,8 +170,21 @@ fn core_3d_heads_produce_valid_scenes() {
 #[test]
 fn gpu_instancing_handles_molecules_vectors_and_primitives() {
     let mol = scene("MoleculePlot3D[\"caffeine\"]").expect("caffeine scene");
-    assert!(inst_count(&mol, "spheres", 20) >= 20, "caffeine atoms");
-    assert!(inst_count(&mol, "cylinders", 32) >= 20, "caffeine bonds");
+    assert_eq!(inst_count(&mol, "spheres", 20), 24, "caffeine atoms");
+    assert_eq!(inst_count(&mol, "cylinders", 32), 58, "caffeine bonds");
+    assert_eq!(mol["boxed"], json!(false));
+    assert_eq!(mol["axes"], json!([false, false, false]));
+    assert!(mol["resample"].is_null());
+    // Woxi's 3-D molecule layout runs an iterative force field seeded with libm `sin`, so
+    // the last bits of the auto box ratios vary slightly across OSes. Pin them structurally
+    // (positive, normalized, finite) and leave exact box-ratio snapshots to primitive scenes.
+    let ratios = mol["box"].as_array().expect("molecule box");
+    assert_eq!(ratios.len(), 3);
+    assert!(ratios.iter().all(|v| {
+        v.as_f64()
+            .is_some_and(|x| x.is_finite() && x > 0.0 && x <= 1.0)
+    }));
+    assert_eq!(ratios[1].as_f64(), Some(1.0));
     // Compressed JSON should be tiny compared to Woxi's 5.58 MB SVG!
     let mol_raw = scene_json("MoleculePlot3D[\"caffeine\"]").unwrap();
     assert!(
@@ -542,7 +555,10 @@ fn scene_fingerprint_matches_fixture() {
         "ParametricPlot3D[{Cos[u] (2 + Cos[v]), Sin[u] (2 + Cos[v]), Sin[v]}, {u, 0, 2 Pi}, {v, 0, 2 Pi}]",
         "ContourPlot3D[x^2 + y^2 + z^2 == 1, {x, -1.2, 1.2}, {y, -1.2, 1.2}, {z, -1.2, 1.2}]",
         "SphericalPlot3D[1 + 0.3 Sin[5 t] Sin[6 p], {t, 0, Pi}, {p, 0, 2 Pi}]",
-        "MoleculePlot3D[\"caffeine\"]",
+        // Explicit primitives pin the instancing path and auto box ratios deterministically.
+        // MoleculePlot3D's Woxi force-field coordinates are covered by
+        // `gpu_instancing_handles_molecules_vectors_and_primitives` instead.
+        "Graphics3D[{Red, Sphere[{0, 0, 0}, 1], Blue, Cuboid[{1, 1, 1}, {2, 2, 2}], Green, Cylinder[{{0, 0, 0}, {0, 0, 2}}, 0.2], Yellow, Cone[{{0, 0, 2}, {0, 0, 3}}, 0.4]}]",
     ];
     let mut actual = String::new();
     for statement in scenes {
