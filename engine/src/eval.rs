@@ -224,15 +224,17 @@ fn append_rendered_output(
     }
 }
 
-/// Replays a notebook cell purely to restore interpreter definitions and `%` state without
-/// building/serializing multi-MB SVGs or 3D scene payloads to discard across the JNI bridge.
+/// Replays a notebook cell to restore interpreter definitions, `%` state, and interactive plot
+/// handles without serializing multi-MB SVG or geometry payloads across the JNI bridge. Returns
+/// the ordered plot handles registered for the cell (`[{"k":"2d","id":1},{"k":"3d","id":2}]`),
+/// so a reopened notebook can rebind restored plot controllers to the fresh engine session.
 pub(crate) fn replay_statements(input: &str) -> String {
+    let mut plots: Vec<String> = Vec::new();
     for statement in woxi::split_into_statements(input) {
-        let trimmed = statement.trim();
-        if trimmed.is_empty() {
+        if statement.trim().is_empty() {
             continue;
         }
-        let base = literal_statement(trimmed);
+        let base = literal_statement(&statement);
         // Trailing semicolon skips `format_top_level_result` (deferred Graphics3D, Image,
         // Grid/TableForm SVG rendering) while still running definitions and setting `get_last_output`.
         let silent = if base.trim_end().ends_with(';') {
@@ -240,9 +242,34 @@ pub(crate) fn replay_statements(input: &str) -> String {
         } else {
             format!("{base};")
         };
-        let _ = woxi::interpret_with_stdout(&silent);
+        let capture = capture_statement(&statement);
+        let Ok(result) = woxi::interpret_with_stdout(&silent) else {
+            continue;
+        };
+        let Some(output) = woxi::get_last_output() else {
+            continue;
+        };
+        // A 2D plot item is emitted only when the statement rendered graphics during evaluation.
+        // Gating on `result.graphics` also rejects definition statements that leave `get_last_output`
+        // pointing at an earlier cell statement.
+        let has_graphics = result
+            .graphics
+            .as_deref()
+            .is_some_and(|svg| !svg.trim().is_empty());
+        if has_graphics {
+            if let Some(id) = crate::plot::register_plot_handle(&output, &capture) {
+                plots.push(format!("{{\"k\":\"2d\",\"id\":{id}}}"));
+                continue;
+            }
+        }
+        if crate::manipulate::parse_manipulate(&statement).is_none() {
+            if let Some(id) = crate::scene3d::scene3d_replay_handle(&output, &statement) {
+                let id_json = id.map_or_else(|| "null".to_string(), |v| v.to_string());
+                plots.push(format!("{{\"k\":\"3d\",\"id\":{id_json}}}"));
+            }
+        }
     }
-    "[]".to_string()
+    format!("[{}]", plots.join(","))
 }
 
 pub(crate) fn evaluate_all(input: &str) -> String {
@@ -469,8 +496,110 @@ mod tests {
         let after = evaluate_all("{f[3], %}");
         assert!(after.contains("10") && after.contains("42"), "{after}");
 
-        // Replay also handles heavy graphics statements silently without returning SVG JSON.
+        // A 3D scene statement registers its scene (non-resamplable for MoleculePlot3D) without
+        // returning the SVG or scene JSON.
         let graphics_replay = replay_statements("p = MoleculePlot3D[\"caffeine\"]");
-        assert_eq!(graphics_replay, "[]");
+        assert_eq!(graphics_replay, "[{\"k\":\"3d\",\"id\":null}]");
+    }
+
+    #[test]
+    fn replay_registers_live_2d_and_3d_handles_without_stale_duplicates() {
+        use super::replay_statements;
+        use crate::json::parse_request;
+        use crate::scene3d::handle_plot3d_request;
+        reset();
+        crate::plot::clear_plot_views();
+        crate::scene3d::clear_3d_views();
+
+        let reply = replay_statements(
+            "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]\nPlot[Sin[x], {x, -3, 3}]",
+        );
+        let descriptors: Vec<serde_json::Value> = serde_json::from_str(&reply).unwrap();
+        assert_eq!(descriptors.len(), 2, "{reply}");
+        assert_eq!(descriptors[0]["k"], serde_json::json!("3d"), "{reply}");
+        assert_eq!(descriptors[1]["k"], serde_json::json!("2d"), "{reply}");
+        let h3 = descriptors[0]["id"].as_u64().expect("3D handle");
+        let h2 = descriptors[1]["id"].as_u64().expect("2D handle");
+
+        // The replayed 2D handle serves view and refine requests.
+        let view = format!(
+            "{{\"msg_type\":\"plot_view\",\"content\":{{\"handle\":{h2},\"x\":[0,1],\"y\":[-1,1]}}}}"
+        );
+        let view_reply = crate::plot::plot_request(&view);
+        assert!(view_reply.contains("\"status\":\"ok\""), "{view_reply}");
+        let refine = format!(
+            "{{\"msg_type\":\"plot_refine\",\"content\":{{\"handle\":{h2},\"x\":[0,1],\"y\":[-1,1]}}}}"
+        );
+        let refine_reply = crate::plot::plot_request(&refine);
+        assert!(refine_reply.contains("\"status\":\"ok\""), "{refine_reply}");
+        assert!(refine_reply.contains("\"d\":"), "{refine_reply}");
+
+        // The replayed 3D handle serves out-of-range resampling.
+        let resample_req = serde_json::json!({
+            "msg_type": "plot3d_resample",
+            "content": {"handle": h3, "ranges": [[-4.0, 4.0], [-4.0, 4.0], [-1.0, 1.0]]}
+        });
+        let req_text = serde_json::to_string(&resample_req).unwrap();
+        let _ = parse_request(&req_text);
+        let resample_reply = handle_plot3d_request("plot3d_resample", &resample_req).unwrap();
+        assert!(
+            resample_reply.contains("\"status\":\"ok\""),
+            "{resample_reply}"
+        );
+        assert!(
+            resample_reply.contains("\"mesh\":{\"opaque\":"),
+            "{resample_reply}"
+        );
+
+        // A function definition containing a plot does not reuse the previous statement's output.
+        let def_reply = replay_statements("f[x_] := Plot[Sin[x], {x, -3, 3}]");
+        assert_eq!(def_reply, "[]");
+    }
+
+    #[test]
+    fn replay_handles_use_definitions_from_earlier_cells() {
+        use super::replay_statements;
+        use crate::json::parse_request;
+        use crate::scene3d::handle_plot3d_request;
+        reset();
+        crate::plot::clear_plot_views();
+        crate::scene3d::clear_3d_views();
+
+        // session.js replays one cell per `replay_statements` call, so definitions in earlier
+        // cells must persist in Woxi's interpreter state for later plot cells.
+        assert_eq!(replay_statements("a = 2"), "[]");
+        assert_eq!(replay_statements("f[x_] := Sin[a x]"), "[]");
+        let reply = replay_statements("Plot[f[x], {x, -3, 3}]");
+        let descriptors: Vec<serde_json::Value> = serde_json::from_str(&reply).unwrap();
+        assert_eq!(descriptors.len(), 1, "{reply}");
+        assert_eq!(descriptors[0]["k"], serde_json::json!("2d"), "{reply}");
+        let h2 = descriptors[0]["id"].as_u64().expect("2D handle");
+        let refine = format!(
+            "{{\"msg_type\":\"plot_refine\",\"content\":{{\"handle\":{h2},\"x\":[-4,4],\"y\":[-1,1]}}}}"
+        );
+        let refine_reply = crate::plot::plot_request(&refine);
+        assert!(refine_reply.contains("\"status\":\"ok\""), "{refine_reply}");
+
+        assert_eq!(replay_statements("g[x_, y_] := a x^2 - y^2"), "[]");
+        let reply3 = replay_statements("Plot3D[g[x, y], {x, -3, 3}, {y, -3, 3}]");
+        let descriptors3: Vec<serde_json::Value> = serde_json::from_str(&reply3).unwrap();
+        assert_eq!(descriptors3.len(), 1, "{reply3}");
+        assert_eq!(descriptors3[0]["k"], serde_json::json!("3d"), "{reply3}");
+        let h3 = descriptors3[0]["id"].as_u64().expect("3D handle");
+        let resample_req = serde_json::json!({
+            "msg_type": "plot3d_resample",
+            "content": {"handle": h3, "ranges": [[-5.0, 5.0], [-5.0, 5.0], [-10.0, 20.0]]}
+        });
+        let req_text = serde_json::to_string(&resample_req).unwrap();
+        let _ = parse_request(&req_text);
+        let resample_reply = handle_plot3d_request("plot3d_resample", &resample_req).unwrap();
+        assert!(
+            resample_reply.contains("\"status\":\"ok\""),
+            "{resample_reply}"
+        );
+        assert!(
+            resample_reply.contains("\"mesh\":{\"opaque\":"),
+            "{resample_reply}"
+        );
     }
 }

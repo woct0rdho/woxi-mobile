@@ -42,14 +42,15 @@ The writer emits nbformat 4.5 with:
 - `source`, `execution_count` and `execute_result`/`stream` outputs
 - top-level `metadata.kernelspec` and `metadata.language_info`
 - standard `metadata.widgets` when a cell has a supported `Manipulate` panel
-- `application/vnd.woxi.plot3d` for interactive 3D plot scenes (the single Woxi-specific MIME type)
+- `application/vnd.woxi.plot` for interactive 2D plot metadata, scene, and samples (beside `image/svg+xml`)
+- `application/vnd.woxi.plot3d` for interactive 3D plot scenes
 
 It does not write `metadata.title` or a Woxi-specific metadata object. The reader accepts foreign text/MathML/SVG/stream outputs and standard ipywidgets model graphs, ignores `text/html`, and skips non-code cells (reporting how many were skipped). SVG markup is parsed strictly as XML via `DOMParser` (`image/svg+xml`) and scrubbed against a tag allowlist plus attribute blocklist and URL/style validation (allowing only local `#id` fragments and raster `data:image/*` URIs on `<image>`, failing closed if `DOMParser` is unavailable). MathML (`application/mathml+xml`) is likewise parsed via `DOMParser` (`application/xml`) and scrubbed against an explicit allowlist, falling back to plain text if malformed or unavailable. All asset responses also carry a strict Content-Security-Policy (`script-src 'self'`, `object-src 'none'`).
 
 | Engine item | Persisted as |
 |---|---|
 | typeset text | `execute_result`: `text/plain`, `application/mathml+xml` |
-| graphics / 2D plot | `execute_result`: `image/svg+xml`, empty `text/plain` |
+| graphics / 2D plot | `execute_result`: `image/svg+xml`, empty `text/plain` (plus `application/vnd.woxi.plot` with plot metadata, scene, and samples when interactive) |
 | 3D plot | `execute_result`: `application/vnd.woxi.plot3d`, `text/plain: ["-Graphics3D-"]` |
 | sound (`Play`, `Sound`, `Audio`) | `execute_result`: `audio/<mime>` base64 text, `text/plain` label (or empty) |
 | `MusicScore` / graphics with embedded audio | `execute_result`: `image/svg+xml` plus `audio/<mime>`, empty `text/plain` |
@@ -67,7 +68,7 @@ It does not write `metadata.title` or a Woxi-specific metadata object. The reade
 
 Boot creates `WoxiClient` before calling `beginPage()` (so even a fresh fallback notebook after a renderer reload resets the singleton `NativeEngine`). If `beginPage()` carries a staged SAF import from a recreated activity, it is imported first. Otherwise the last-opened notebook (or newest saved/failed notebook) is fetched and rendered without evaluating. Corrupt files are left untouched, toasted with `Could not open <title>`, and skipped in favor of a fresh in-memory `Untitled`. Pending snapshots loaded on restore/open are written once under the new page's token.
 
-`session.js` rebuilds the interpreter session lazily on the first evaluation or `Manipulate` interaction by replaying evaluated entries in execution-count order (with null-count evaluated entries appended in notebook order). An entry is evaluated iff it has an integer `executionCount` or at least one output item. There is no separate flag or mutable counter to drift.
+`session.js` rebuilds the interpreter session lazily on the first evaluation, `Manipulate` interaction, or engine-backed plot request by replaying evaluated entries in execution-count order (with null-count evaluated entries appended in notebook order). An entry is evaluated iff it has an integer `executionCount` or at least one output item. There is no separate flag or mutable counter to drift. `replay_statements` also re-registers 2D plot views and 3D resample handles without serializing payloads, and reports them per entry so restored plot controllers can be rebound to the fresh session.
 
 ## Triggers
 

@@ -2,9 +2,10 @@
 //
 // The writer stays inside the standard fields: code cells, stable cell ids, source,
 // execution_count, standard execute_result/stream outputs, and the standard ipywidgets
-// metadata for a Manipulate panel. The only custom MIME type is `application/vnd.woxi.plot3d`
-// for interactive 3D scenes (paired with a `-Graphics3D-` `text/plain` fallback for standard
-// Jupyter viewers). The filename is the notebook title.
+// metadata for a Manipulate panel. Interactive plots carry two Woxi MIME types:
+// `application/vnd.woxi.plot` for 2D plot metadata, scene and samples (beside the standard
+// SVG), and `application/vnd.woxi.plot3d` for 3D scenes (paired with a `-Graphics3D-`
+// `text/plain` fallback for Jupyter viewers). The filename is the notebook title.
 //
 // The reader is deliberately tolerant: it accepts a foreign notebook's code cells and
 // standard text/SVG/stream outputs, and a saved ipywidgets model graph. Opening a file
@@ -12,7 +13,8 @@
 // interpreter session is rebuilt separately, on demand.
 //
 // A result is an `execute_result` carrying `text/plain` and, when the engine typeset it,
-// `application/mathml+xml`. A plot is an `execute_result` with the SVG and an empty `text/plain`.
+// `application/mathml+xml`. A 2D plot is an `execute_result` with the SVG, an empty `text/plain`,
+// and (when interactive) `application/vnd.woxi.plot` carrying its plot metadata, scene, and samples.
 // A 3D scene is an `execute_result` with `application/vnd.woxi.plot3d` and `text/plain: ["-Graphics3D-"]`.
 // A sound is an `execute_result` carrying its standard `audio/...` MIME bundle (base64 text, empty text/plain).
 // A MusicScore keeps its SVG in `image/svg+xml` and its embedded audio in an `audio/...` MIME entry alongside it.
@@ -115,6 +117,12 @@ function outputsFor(entry, executionCount, views, entryIndex) {
           );
         } else if (item.svg) {
           const data = { "image/svg+xml": splitLines(item.svg), "text/plain": [""] };
+          if (item.plot) {
+            data["application/vnd.woxi.plot"] = {
+              plot: item.plot,
+              data: item.data && typeof item.data === "object" ? item.data : null,
+            };
+          }
           if (item.audio) {
             data[item.mime || "audio/wav"] = splitLines(item.audio);
           }
@@ -306,6 +314,7 @@ function outputToItems(output, models, input) {
   const svg = joinLines(data["image/svg+xml"]);
   const plot3d = data["application/vnd.woxi.plot3d"];
   if (plot3d && typeof plot3d === "object") return [{ type: "graphics", plot3d: plot3d }];
+  const plot2d = data["application/vnd.woxi.plot"];
   let audioMime = null;
   for (const key of Object.keys(data)) {
     if (/^audio\//.test(key) && typeof data[key] !== "undefined") {
@@ -318,14 +327,16 @@ function outputToItems(output, models, input) {
     return [{ type: "text", text: text, mathml: mathml }];
   }
   if (svg) {
-    return [
-      {
-        type: "graphics",
-        svg: svg,
-        audio: audioMime ? audio : undefined,
-        mime: audioMime || undefined,
-      },
-    ];
+    const item = { type: "graphics", svg: svg };
+    if (audioMime) {
+      item.audio = audio;
+      item.mime = audioMime;
+    }
+    if (plot2d && typeof plot2d === "object" && plot2d.plot) {
+      item.plot = plot2d.plot;
+      item.data = plot2d.data && typeof plot2d.data === "object" ? plot2d.data : null;
+    }
+    return [item];
   }
   if (audioMime) {
     return [{ type: "sound", audio: audio, mime: audioMime, label: text || undefined }];

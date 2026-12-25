@@ -100,7 +100,7 @@ All mirrored Woxi 0.5.0 semantics are pinned against live Woxi output in `engine
   - Two-finger pinch/drag: Viewport-parallel box-center-plane translation plus range zoom (twist ignored). On pinch start, `pinchAxis3D` checks the finger line against each 3D axis's screen direction (`(basis.right[k], -basis.up[k])`): an axis qualifies only when it is not close to perpendicular to the screen (`len >= 0.5`, i.e., >= 30 deg from the view ray), and locks onto that single axis when the finger line is within `15 deg` (`PINCH_AXIS_DEGREES`, matching 2D) and no other qualifying axis lies within `20 deg` (`PINCH_AMBIGUITY_DEGREES`). Otherwise all three axes zoom isotropically. Both single-axis and isotropic zoom scale the data range inside the fixed box without resizing the box itself. On static heads, clamped per zoomed axis to `bounds` and `5%` minimum span. On `domain2d`/`domain3d` heads, unclamped down to `1e-4x` initial span.
   - Debounced single-flight resample (`plot3d_resample`): When fingers lift after a view-changing gesture (`viewChanged === true`) that moves past `coverage` or zooms > `2.2x` finer than `coverage` (or > `1/0.45x` on `densify` heads), a 160 ms debounced single-flight request fetches fresh geometry with a 25% margin per resampled axis and atomically swaps GPU buffers while leaving live `view` and `camera` untouched (zero frame jump). Panning `ContourPlot3D`/`RegionPlot3D` into empty space cleanly returns an empty mesh covering the requested domain so panning back restores the surface without redundant requests.
   - Double-tap: Instantly restores initial camera, initial view, and cached `initialGeom` with zero engine calls.
-  - Lifecycle: Controller disposal calls `plot3d_release` to free the engine handle and drops its `sharedGL` cache entry.
+  - Lifecycle & restore: Controller disposal calls `plot3d_release` to free the engine handle and drops its `sharedGL` cache entry. A reopened notebook restores the saved scene immediately for local orbit/zoom/pan. Its saved engine handle is provisional (`handleBound: false`) until session replay re-registers the 3D resample handle and rebinds the controller, so out-of-range resampling and densification work after restart without pressing Eval. Unbound controllers never send `plot3d_resample` or `plot3d_release` against stale saved ids.
 
 ## Measured Performance
 
@@ -133,7 +133,7 @@ The x86_64 emulator on a desktop/laptop host is roughly the same order of magnit
 ## Consistency with 2D
 
 Shared with 2D (`docs/plot_interaction.md`):
-- Rust owns Woxi evaluation, option allowlisting (`expr_opts.rs`), geometry/sample extraction, and resamplable handle LRU; JS owns layout, rendering, tick generation (`plot-ticks.js`), and gestures.
+- Rust owns Woxi evaluation, option allowlisting (`expr_opts.rs`), geometry/sample extraction, and resamplable handle LRU. JS owns layout, rendering, tick generation (`plot-ticks.js`), and gestures.
 - Option-allowlist discipline (never silently drop unsupported options), MathML expression labels (`crate::mathml::expr_to_mathml`), fixed card layout with zero gesture-time jumps, and `plot3d_resample` / `plot3d_release` on the shared plot RPC channel.
 
 Genuinely 3D-specific:
@@ -142,5 +142,5 @@ Genuinely 3D-specific:
 ## Upstream asks to `ad-si/Woxi` (deferred)
 
 - `woxi::set_skip_3d_svg(bool)` (or a symbolic-only evaluation option): Lets `woxi::evaluate` skip the 2-5.5 MB CPU 3D SVG renderer cleanly for any expression that evaluates to `Graphics3D`, removing the need for our `;`-appended deferred fast-path heuristic.
-- `Plot3D` `PlotPoints` support: Woxi 0.5.0 currently uses a fixed 50*50 grid for `Plot3D` regardless of `PlotPoints`; honoring `PlotPoints` would enable higher-detail static and zoom-refined surfaces.
+- `Plot3D` `PlotPoints` support: Woxi 0.5.0 currently uses a fixed 50*50 grid for `Plot3D` regardless of `PlotPoints`. Honoring `PlotPoints` would enable higher-detail static and zoom-refined surfaces.
 - `ComplexPlot3D` phase coloring: Woxi 0.5.0 currently delegates `ComplexPlot3D[f[z], ...]` to `Plot3D[Abs[f[x + I y]], ...]` without an `Arg`-based `ColorFunction`.

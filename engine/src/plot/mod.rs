@@ -28,7 +28,7 @@ mod scene;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use handle::{clear_plot_views, plot_request, register_plot};
+pub(crate) use handle::{clear_plot_views, plot_request, register_plot, register_plot_handle};
 pub(crate) use sample::{capture_statement, Capture};
 
 #[cfg(test)]

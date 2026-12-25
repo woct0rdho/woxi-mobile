@@ -5,6 +5,7 @@ import {
   attach,
   controller,
   detach,
+  rebind,
   seedsOf,
 } from "../app/src/main/assets/www/js/plot-interact.js";
 
@@ -349,4 +350,89 @@ test("2D plot double-tap ignores cancelled/slow/distant taps and survives notebo
 
     detach(rebuilt);
   });
+});
+
+test("a restored unbound 2D plot rebinds its handle and propagates bound state", async () => {
+  const initView = { id: 42, x: [-3, 3], y: [-1, 1], s: true, dn: false };
+  const container = makeMockPlotDom(initView);
+  await withFakeWindow(container.ownerDocument, () => {
+    const seed = { ...makeSeed(42), bound: false };
+    attach(container, () => Promise.resolve({ status: "ok", content: {} }), null, [seed]);
+    const ctrl = controller(container);
+    assert.equal(ctrl.seed().bound, false);
+    assert.equal(ctrl.seed().id, 42);
+    rebind(container, 7);
+    assert.equal(ctrl.seed().bound, true);
+    assert.equal(ctrl.seed().id, 7);
+    assert.equal(JSON.parse(container.getAttribute("data-woxi-plot")).id, 7);
+    const rebuiltSeeds = seedsOf(container);
+    assert.equal(rebuiltSeeds.length, 1);
+    assert.equal(rebuiltSeeds[0].bound, true);
+    assert.equal(rebuiltSeeds[0].id, 7);
+    detach(container);
+  });
+});
+
+test("requestPlot replays and resolves the rebound handle for an unbound plot", async () => {
+  const prevWindow = globalThis.window;
+  globalThis.window = /** @type {any} */ ({
+    addEventListener() {},
+    performance: { now: () => 1000 },
+    requestAnimationFrame() {
+      return 0;
+    },
+    cancelAnimationFrame() {},
+  });
+  try {
+    const { runtime, state } = await import("../app/src/main/assets/www/js/runtime.js");
+    const { invalidateSession } = await import("../app/src/main/assets/www/js/session.js");
+    const { requestPlot } = await import("../app/src/main/assets/www/js/evaluation.js");
+    const calls = [];
+    let handle = null;
+    let rebound = 9;
+    runtime.engine = {
+      reset() {
+        calls.push("reset");
+        return Promise.resolve();
+      },
+      replay(input) {
+        calls.push("replay:" + input);
+        handle = rebound;
+        return Promise.resolve("[]");
+      },
+      plot(msgType, content) {
+        calls.push([msgType, content.handle]);
+        return Promise.resolve({ status: "ok", content: {} });
+      },
+    };
+    state.entries = [{ input: "Plot[Sin[x], {x, -1, 1}]", executionCount: 1, items: [] }];
+    invalidateSession();
+    const reply = await requestPlot(
+      "plot_view",
+      { handle: 1, x: [0, 1], y: [-1, 1] },
+      false,
+      () => handle
+    );
+    assert.deepEqual(reply, { status: "ok", content: {} });
+    assert.deepEqual(calls, ["reset", "replay:Plot[Sin[x], {x, -1, 1}]", ["plot_view", 9]]);
+    assert.equal(state.sessionRestored, true);
+
+    // Releasing an unbound handle never touches the engine.
+    calls.length = 0;
+    const released = await requestPlot("plot_release", { handle: 1 }, false);
+    assert.equal(released.status, "ok");
+    assert.deepEqual(calls, []);
+
+    // An unbound request whose plot was not rebound returns ExpiredHandle without calling plot.
+    invalidateSession();
+    calls.length = 0;
+    handle = null;
+    rebound = null;
+    const failed = await requestPlot("plot_view", { handle: 1 }, false, () => handle);
+    assert.equal(failed.status, "error");
+    assert.equal(failed.ename, "ExpiredHandle");
+    assert.deepEqual(calls, ["reset", "replay:Plot[Sin[x], {x, -1, 1}]"]);
+  } finally {
+    globalThis.window = prevWindow;
+  }
 });

@@ -22,6 +22,12 @@ let generation = 0;
 let transition = Promise.resolve();
 let pending = null;
 let pendingGeneration = 0;
+let replayHooks = null;
+
+// Optional consumer of replay registrations (`evaluation.js` rebinds restored plot handles).
+export function setReplayHooks(hooks) {
+  replayHooks = hooks;
+}
 
 function enqueue(operation) {
   const next = transition.then(operation, operation);
@@ -98,13 +104,19 @@ export function ensureSession() {
     if (taskGeneration !== generation) return;
 
     const entries = replayEntries(state.entries);
+    const usedReplay = typeof runtime.engine.replay === "function";
     for (let i = 0; i < entries.length; i += 1) {
       if (taskGeneration !== generation) return;
       const input = replayInput(entries[i]);
-      if (typeof runtime.engine.replay === "function") {
-        await runtime.engine.replay(input);
+      let reply = null;
+      if (usedReplay) {
+        reply = await runtime.engine.replay(input);
       } else {
         await runtime.engine.evaluate(input);
+      }
+      if (taskGeneration !== generation) return;
+      if (usedReplay && typeof reply === "string" && replayHooks && replayHooks.entry) {
+        replayHooks.entry(entries[i], reply);
       }
     }
     if (taskGeneration === generation) state.sessionRestored = true;

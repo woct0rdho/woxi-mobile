@@ -27,7 +27,7 @@ import * as WoxiPlot3d from "./plot3d.js";
 import { refreshAssist } from "./refresh.js";
 import * as WoxiRender from "./render-output.js";
 import { runtime, state, toast } from "./runtime.js";
-import { ensureSession, startFreshSession } from "./session.js";
+import { ensureSession, setReplayHooks, startFreshSession } from "./session.js";
 import { replaceInEntry } from "./typing.js";
 
 // The saved outputs came from an older process. Rebuild the interpreter's definitions
@@ -191,15 +191,16 @@ export async function runEntry(entry) {
 
 export function attachPlots(entry, items, previous) {
   if (!entry || !entry.dom) return;
-  // The 3D scenes live in the answer items. A rebuild has no answer argument, so use
-  // the items the notebook restored before `items` is normalized to an empty list.
-  const plot3dItems = items ?? entry.items ?? [];
-  // The samples of each plot in this answer, keyed by handle: a controller starts
-  // from them instead of asking for what the engine just sent.
+  const live = Array.isArray(items);
+  // A live evaluation passes its rendered items. A restored notebook or rebuild reads the
+  // items stored on the entry, which now carry saved 2D plot scenes/samples and 3D scenes.
+  const sourceItems = live ? items : (entry.items ?? []);
+  const bound = live || state.sessionRestored;
+  // The samples of each plot in this answer, keyed by provisional/live handle: a controller
+  // starts from them instead of asking for what the engine just sent.
   const seeds = [];
-  items = items ?? [];
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
+  for (let i = 0; i < sourceItems.length; i += 1) {
+    const item = sourceItems[i];
     if (item?.plot) {
       // The controller starts from what this answer already produced: the decoded samples, the
       // scene and the first layout. A later rebuild hands the same snapshot over (`seedsOf`),
@@ -211,6 +212,7 @@ export function attachPlots(entry, items, previous) {
         prepared: data ? buildPlotSamples(data) : null,
         log: data && typeof data.lx === "boolean" ? { x: data.lx, y: !!data.ly } : null,
         coverage: item.plot.d ? { d: item.plot.d, dy: item.plot.dy || null } : null,
+        bound,
       });
     }
   }
@@ -232,11 +234,92 @@ export function attachPlots(entry, items, previous) {
   // rebuild can re-attach them without an engine handle. `items` is null on a rebuild.
   // `entry.items` still has the scene the notebook stored. Passing `requestPlot` enables
   // out-of-range pan/zoom resampling for supported 3D heads.
-  WoxiPlot3d.attach(entry.dom.output, plot3dItems, requestPlot, entry.widgets);
+  WoxiPlot3d.attach(entry.dom.output, sourceItems, requestPlot, entry.widgets, bound);
 }
 
-export async function requestPlot(msgType, content) {
-  const answer = runtime.engine.plot(msgType, content);
+// Rebinds restored 2D and 3D plot controllers to the handles registered by `replay`.
+// Handles are matched per kind in statement/output order, and updated on the restored items too.
+function rebindReplayedPlots(entry, reply) {
+  if (!entry || typeof reply !== "string") return;
+  let descriptors;
+  try {
+    descriptors = JSON.parse(reply);
+  } catch (err) {
+    return;
+  }
+  if (!Array.isArray(descriptors) || !descriptors.length) return;
+  const items = Array.isArray(entry.items) ? entry.items : [];
+  const output = entry.dom ? entry.dom.output : null;
+  const plots2d = [];
+  const plots3d = [];
+  for (let i = 0; i < descriptors.length; i += 1) {
+    const desc = descriptors[i];
+    if (!desc || typeof desc !== "object") continue;
+    if (desc.k === "2d") plots2d.push(desc);
+    else if (desc.k === "3d") plots3d.push(desc);
+  }
+  if (plots2d.length) {
+    const items2d = [];
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i] && items[i].plot) items2d.push(items[i]);
+    }
+    const dom = output && output.querySelectorAll ? output.querySelectorAll(".woxi-plot") : [];
+    const count = Math.min(plots2d.length, items2d.length);
+    for (let i = 0; i < count; i += 1) {
+      const id = plots2d[i].id;
+      if (!Number.isInteger(id)) continue;
+      items2d[i].plot.id = id;
+      if (i < dom.length) WoxiPlot.rebind(dom[i], id);
+    }
+  }
+  if (plots3d.length) {
+    const items3d = [];
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i] && items[i].plot3d) items3d.push({ index: i, item: items[i] });
+    }
+    const count = Math.min(plots3d.length, items3d.length);
+    for (let i = 0; i < count; i += 1) {
+      const id = Number.isInteger(plots3d[i].id) ? plots3d[i].id : null;
+      const slot = items3d[i];
+      slot.item.plot3d.id = id;
+      if (output && output.querySelector) {
+        const el = output.querySelector('.woxi-plot3d[data-woxi-plot3d="' + slot.index + '"]');
+        if (el) WoxiPlot3d.rebind(el, id);
+      }
+    }
+  }
+}
+
+setReplayHooks({ entry: rebindReplayedPlots });
+
+export async function requestPlot(msgType, content, bound = true, liveHandle = null) {
+  const isRelease = msgType === "plot_release" || msgType === "plot3d_release";
+  if (isRelease) {
+    // An unbound handle belongs to an earlier engine session. There is nothing to release.
+    if (!bound) return { status: "ok", content: {} };
+    return runtime.engine.plot(msgType, content);
+  }
+  let payload = content;
+  if (!bound || !state.sessionRestored) {
+    await ensureSession();
+    if (!bound) {
+      const current = typeof liveHandle === "function" ? liveHandle() : null;
+      if (!Number.isInteger(current)) {
+        return {
+          status: "error",
+          ename: "ExpiredHandle",
+          evalue: "restored plot handle is unavailable",
+        };
+      }
+      payload = { ...content, handle: current };
+    } else if (typeof liveHandle === "function") {
+      const current = liveHandle();
+      if (Number.isInteger(current) && current !== content.handle) {
+        payload = { ...content, handle: current };
+      }
+    }
+  }
+  const answer = runtime.engine.plot(msgType, payload);
   // The harness can make plot answers arrive late (`plotlatency`), to exercise what happens
   // when a gesture starts while an earlier frame is still on its way.
   const delay = plotLatency();

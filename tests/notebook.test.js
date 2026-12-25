@@ -473,6 +473,56 @@ test("a 3D scene round-trips as its own MIME value", () => {
   assert.deepEqual(notebook.cells[0].outputs[0].data["text/plain"], ["-Graphics3D-"]);
 });
 
+test("an interactive 2D plot round-trips metadata and samples beside its SVG", () => {
+  const plot = {
+    id: 1,
+    x: [-3, 3],
+    y: [-1, 1],
+    d: [-3, 3],
+    dy: null,
+    s: true,
+    dn: false,
+    scene: {
+      box: [0, 0, 360, 240],
+      frame: [1, 1, 200, 150],
+      rect: [1, 151, 201, 1],
+      bg: "#ffffff",
+      lines: [],
+      ticks: [],
+      texts: [],
+    },
+  };
+  const data = { lx: false, ly: false, ok: true, s: [{ c: "#5E81B5", w: 2, p: "AAAA" }] };
+  const text = serialize({
+    entries: [
+      {
+        cellId: "plot1234",
+        input: "Plot[Sin[x], {x, -3, 3}]",
+        executionCount: 1,
+        items: [
+          {
+            type: "graphics",
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"></svg>',
+            plot,
+            data,
+          },
+        ],
+      },
+    ],
+  });
+  const notebook = JSON.parse(text);
+  const out = notebook.cells[0].outputs[0].data;
+  assert.match(out["image/svg+xml"].join(""), /<svg/);
+  assert.deepEqual(out["application/vnd.woxi.plot"], { plot, data });
+  assert.deepEqual(out["text/plain"], [""]);
+  const parsed = parse(text);
+  const item = parsed.entries[0].items[0];
+  assert.equal(item.type, "graphics");
+  assert.match(item.svg, /<svg/);
+  assert.deepEqual(item.plot, plot);
+  assert.deepEqual(item.data, data);
+});
+
 test("a Manipulate 3D panel round-trips with plot3d MIME and -Graphics3D- fallback", () => {
   const plot3d = {
     camera: { az: -1.07, el: 0.63, dist: 6.68, perspective: true },

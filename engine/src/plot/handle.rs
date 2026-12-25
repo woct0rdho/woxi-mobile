@@ -126,10 +126,13 @@ fn next_sequence() -> u64 {
 /// samples locally until the entry is evaluated again, which registers a fresh handle.
 pub(crate) const MAX_PLOT_VIEWS: usize = 64;
 
-/// Registers the graphic of the statement that just ran, if it is a 2D plot that
-/// can be re-rendered at another range. Returns the `plot` payload for its item and the
-/// samples a canvas would draw.
-pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String, String)> {
+struct StoredPlot {
+    id: u64,
+    view: ((f64, f64), (f64, f64)),
+    scene: String,
+}
+
+fn store_plot(graphic: &Expr, capture: &Capture, serialize_scene: bool) -> Option<StoredPlot> {
     // The plot source is the only witness a gesture can re-render: a `Graphics[...]` built from
     // primitives, a region or a raster has none, so it is refused before any work. One
     // mechanism, no fallback path.
@@ -171,7 +174,12 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
     // Interactive plots are drawn by the client from a scene (see `scene`): the series from the
     // samples, the axes and labels from the scene. A picture the scene cannot express is not
     // interactive - it stays a still picture, and no handle is registered for it.
-    let scene = scene(svg, source, view, samples.two_axis())?.json();
+    let scene = scene(svg, source, view, samples.two_axis())?;
+    let scene_json = if serialize_scene {
+        scene.json()
+    } else {
+        String::new()
+    };
     let mut stored = without_svg(graphic);
     super::refine::refine_graphic(&mut stored, call.as_ref(), woxi_view, None);
     PLOT_VIEWS.with(|views| {
@@ -198,12 +206,35 @@ pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String
             },
         );
     });
-    let (payload, layer) = with_view(id, |entry| {
-        let payload = picture_payload(id, entry, view.0, view.1, Some(&scene));
+    Some(StoredPlot {
+        id,
+        view,
+        scene: scene_json,
+    })
+}
+
+/// Registers the graphic of the statement that just ran, if it is a 2D plot that
+/// can be re-rendered at another range. Returns the `plot` payload for its item and the
+/// samples a canvas would draw.
+pub(crate) fn register_plot(graphic: &Expr, capture: &Capture) -> Option<(String, String)> {
+    let stored = store_plot(graphic, capture, true)?;
+    let (payload, layer) = with_view(stored.id, |entry| {
+        let payload = picture_payload(
+            stored.id,
+            entry,
+            stored.view.0,
+            stored.view.1,
+            Some(&stored.scene),
+        );
         (payload, layer_of(entry))
     })
     .ok()?;
     Some((payload, layer))
+}
+
+/// Registers a plot view for session replay, skipping payload and sample serialization.
+pub(crate) fn register_plot_handle(graphic: &Expr, capture: &Capture) -> Option<u64> {
+    store_plot(graphic, capture, false).map(|stored| stored.id)
 }
 
 /// Runs `f` on one entry. One borrow answers one request: a reply's payload and its samples

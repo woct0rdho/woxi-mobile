@@ -48,16 +48,38 @@ pub(crate) fn is_deferred_3d_statement(statement: &str) -> bool {
     last_statement_expr(trimmed).is_some_and(|expr| is_deferred_3d_call(&expr))
 }
 
+enum Scene3dBuilt {
+    Json(String),
+    Handle(Option<u64>),
+}
+
 /// Extracts an interactive `plot3d` JSON payload from an evaluated expression (`Expr::Graphics`
 /// with `is_3d: true` OR a raw symbolic `Graphics3D[...]` from the deferred fast path).
 pub(crate) fn scene3d(expr: &Expr, statement: &str) -> Option<String> {
-    scene3d_inner(expr, statement, true)
+    match scene3d_inner(expr, statement, true, false)? {
+        Scene3dBuilt::Json(json) => Some(json),
+        Scene3dBuilt::Handle(_) => None,
+    }
 }
 
 /// Same as [`scene3d`], without registering a resampling handle (used by `Manipulate`, where
 /// sliders drive regeneration and handles would leak).
 pub(crate) fn scene3d_stateless(expr: &Expr, statement: &str) -> Option<String> {
-    scene3d_inner(expr, statement, false)
+    match scene3d_inner(expr, statement, false, false)? {
+        Scene3dBuilt::Json(json) => Some(json),
+        Scene3dBuilt::Handle(_) => None,
+    }
+}
+
+/// Validates a 3D statement for session replay and registers its resampling handle (if any),
+/// skipping geometry packing and scene serialization. Returns `None` when the statement would
+/// not produce a 3D scene. `Some(None)` for a non-resamplable 3D scene. `Some(Some(id))` for a
+/// resamplable one.
+pub(crate) fn scene3d_replay_handle(expr: &Expr, statement: &str) -> Option<Option<u64>> {
+    match scene3d_inner(expr, statement, true, true)? {
+        Scene3dBuilt::Handle(id) => Some(id),
+        Scene3dBuilt::Json(_) => None,
+    }
 }
 
 fn unwrap_graphics3d(expr: &Expr) -> Option<&[Expr]> {
@@ -166,7 +188,12 @@ fn repair_degenerate_ranges(head: &str, ranges: &mut [(f64, f64); 3]) {
     }
 }
 
-fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<String> {
+fn scene3d_inner(
+    expr: &Expr,
+    statement: &str,
+    allow_handle: bool,
+    handle_only: bool,
+) -> Option<Scene3dBuilt> {
     let call = call_of(statement)?;
     let (head, source_options) = call_options(&call)?;
     if is_scattered_list_plot3d(&call) {
@@ -249,6 +276,24 @@ fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<Str
     );
     if box_ratios.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
+    }
+
+    // Register resampling handle for supported heads (only when not inside Manipulate).
+    // Done before geometry packing so session replay can register handles without packing.
+    let reg = if allow_handle {
+        handle::register_3d(
+            head,
+            &call,
+            caps,
+            box_ratios,
+            parsed.boundary_off,
+            parsed.boundary_color,
+        )
+    } else {
+        None
+    };
+    if handle_only {
+        return Some(Scene3dBuilt::Handle(reg.map(|(id, _)| id)));
     }
 
     let boxed = parsed.boxed.unwrap_or(caps.default_boxed);
@@ -335,19 +380,6 @@ fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<Str
         ])
     });
 
-    // Register resampling handle for supported heads (only when not inside Manipulate).
-    let reg = if allow_handle {
-        handle::register_3d(
-            head,
-            &call,
-            caps,
-            box_ratios,
-            parsed.boundary_off,
-            parsed.boundary_color,
-        )
-    } else {
-        None
-    };
     let handle_id = reg.map(|(id, _)| id.to_string());
     let resample_str = reg.map(|(_, mode)| {
         match mode {
@@ -365,7 +397,7 @@ fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<Str
     let axes_json = json_array(axes.into_iter().map(|b| b.to_string()));
     let card_payload = card_json(parsed.card.unwrap_or_default());
 
-    Some(json_object(&[
+    Some(Scene3dBuilt::Json(json_object(&[
         ("camera", Some(camera)),
         ("origin", Some(packed.origin)),
         ("scale", Some(packed.scale)),
@@ -384,7 +416,7 @@ fn scene3d_inner(expr: &Expr, statement: &str, allow_handle: bool) -> Option<Str
         ("inst", packed.inst),
         ("id", handle_id),
         ("resample", resample_str),
-    ]))
+    ])))
 }
 
 struct ResampleParams<'a> {

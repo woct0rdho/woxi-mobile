@@ -1,4 +1,6 @@
-use super::{handle_plot3d_request, is_deferred_3d_statement, scene3d, Extract};
+use super::{
+    handle_plot3d_request, is_deferred_3d_statement, scene3d, scene3d_replay_handle, Extract,
+};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -642,4 +644,39 @@ fn initial_coverage_covers_padded_ranges_and_empty_contour_resample_succeeds() {
 #[test]
 fn a_2d_graphics_is_not_a_3d_scene() {
     assert!(scene("Plot[Sin[x], {x, 0, 1}]").is_none());
+}
+
+#[test]
+fn scene3d_replay_handle_registers_resample_handles_without_packing() {
+    woxi::clear_state();
+    super::clear_3d_views();
+    let stmt = "Plot3D[Sin[x] Cos[y], {x, -3, 3}, {y, -3, 3}]";
+    woxi::interpret_with_stdout(&format!("{stmt};")).unwrap();
+    let expr = woxi::get_last_output().unwrap();
+    let id = scene3d_replay_handle(&expr, stmt)
+        .flatten()
+        .expect("resample handle");
+    let req = json!({
+        "msg_type": "plot3d_resample",
+        "content": {"handle": id, "ranges": [[-4.0, 4.0], [-4.0, 4.0], [-1.0, 1.0]]}
+    });
+    let reply: Value =
+        serde_json::from_str(&handle_plot3d_request("plot3d_resample", &req).unwrap()).unwrap();
+    assert_eq!(reply["status"], json!("ok"), "{reply}");
+    assert!(reply["content"]["mesh"].is_object(), "{reply}");
+
+    // Non-resamplable 3D scenes still report Some(None) so replay descriptors stay aligned.
+    woxi::interpret_with_stdout("MoleculePlot3D[\"caffeine\"];").unwrap();
+    let mol = woxi::get_last_output().unwrap();
+    assert_eq!(
+        scene3d_replay_handle(&mol, "MoleculePlot3D[\"caffeine\"]"),
+        Some(None)
+    );
+    // A 2D Plot is not a 3D scene.
+    woxi::interpret_with_stdout("Plot[Sin[x], {x, -3, 3}];").unwrap();
+    let plot2d = woxi::get_last_output().unwrap();
+    assert_eq!(
+        scene3d_replay_handle(&plot2d, "Plot[Sin[x], {x, -3, 3}]"),
+        None
+    );
 }

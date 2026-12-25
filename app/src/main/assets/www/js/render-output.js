@@ -524,11 +524,9 @@ function manipulateView(view, itemIndex) {
   return manipulateViewHtml(view, null, itemIndex);
 }
 
-// The fields of a plot payload that outlive the session, as one object: what the markup
-// records and what a rebuilt controller gets back. The samples' coverage (`d`/`dy`) and
-// everything else describe the session that produced the samples, not the notebook. A
-// restored notebook must not claim samples it has not got. `plot-interact.js` caches this
-// same object, so the live path and the restored one cannot disagree about the shape.
+// The fields of a plot payload stored in the markup's `data-woxi-plot` attribute: the view
+// summary `plot-interact.js` reads back and updates in place. The scene and samples live in
+// the controller seed (evaluated reply or the notebook's `application/vnd.woxi.plot` payload).
 function plotSummary(plot) {
   if (!plot) return null;
   return { id: plot.id, x: plot.x, y: plot.y, s: plot.s, dn: plot.dn };
@@ -591,9 +589,8 @@ function itemToHtml(item, index, imports) {
       // camera instead of a megabyte of SVG.
       if (item.plot3d) return plot3dHtml(item.plot3d, index);
       // A 2D plot carries a handle and the range it shows, so the plot can be
-      // panned and zoomed without re-evaluating what the user typed. Only what a
-      // rebuilt controller needs is persisted: the samples' coverage and the densify
-      // level belong to the session that produced the samples (plot-interact.js).
+      // panned and zoomed without re-evaluating what the user typed. The `.ipynb`
+      // output also persists the plot scene and samples under `application/vnd.woxi.plot`.
       const view = item.plot
         ? ' data-woxi-plot="' + escapeHtml(JSON.stringify(plotSummary(item.plot))) + '"'
         : "";

@@ -10,7 +10,7 @@ import { test } from "node:test";
 globalThis.window = { addEventListener() {} };
 
 const { runtime, state } = await import("../app/src/main/assets/www/js/runtime.js");
-const { ensureSession, invalidateSession, startFreshSession } =
+const { ensureSession, invalidateSession, setReplayHooks, startFreshSession } =
   await import("../app/src/main/assets/www/js/session.js");
 
 function fakeEngine(calls) {
@@ -93,4 +93,39 @@ test("a replay from a replaced notebook cannot mark the replacement restored", a
   await fresh;
   assert.deepEqual(calls, ["reset", "reset"]);
   assert.equal(state.sessionRestored, true);
+});
+
+test("ensureSession replays through engine.replay and reports plot registrations", async () => {
+  const calls = [];
+  const seen = [];
+  runtime.engine = {
+    reset: function () {
+      calls.push("reset");
+    },
+    replay: function (input) {
+      calls.push("replay:" + input);
+      return Promise.resolve('[{"k":"2d","id":3}]');
+    },
+    evaluate: function () {
+      throw new Error("evaluate should not be used when replay exists");
+    },
+  };
+  state.entries = [
+    { input: "Plot[Sin[x], {x, -1, 1}]", executionCount: 1, items: [] },
+    { input: "", executionCount: null, items: [] },
+  ];
+  setReplayHooks({
+    entry: function (entry, reply) {
+      seen.push([entry.input, reply]);
+    },
+  });
+  try {
+    invalidateSession();
+    await ensureSession();
+    assert.deepEqual(calls, ["reset", "replay:Plot[Sin[x], {x, -1, 1}]"]);
+    assert.deepEqual(seen, [["Plot[Sin[x], {x, -1, 1}]", '[{"k":"2d","id":3}]']]);
+    assert.equal(state.sessionRestored, true);
+  } finally {
+    setReplayHooks(null);
+  }
 });

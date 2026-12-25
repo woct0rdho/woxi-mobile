@@ -274,11 +274,12 @@ function populateLabelNode(node, label) {
 }
 
 class Plot3D {
-  constructor(root, scene, requestPlot) {
+  constructor(root, scene, requestPlot, bound) {
     this.root = root;
     this.sceneKey = Symbol("plot3d");
     this.requestPlot = typeof requestPlot === "function" ? requestPlot : null;
     this.handleId = Number.isInteger(scene.id) ? scene.id : null;
+    this.handleBound = bound !== false && this.handleId !== null;
     this.resampleMode = typeof scene.resample === "string" ? scene.resample : null;
     this.scene = sceneMetadata(scene);
 
@@ -369,6 +370,13 @@ class Plot3D {
       this.root.classList.add("woxi-plot3d-unsupported");
       this.dispose();
     }
+  }
+
+  rebindHandle(nextId) {
+    if (this.disposed) return;
+    this.handleId = Number.isInteger(nextId) ? nextId : null;
+    this.handleBound = this.handleId !== null;
+    this.minSpans = this.computeMinSpans();
   }
 
   canUnclampedPan() {
@@ -903,7 +911,9 @@ class Plot3D {
     });
     const req = { handle: this.handleId, ranges: targetRanges };
     try {
-      const reply = await this.requestPlot("plot3d_resample", req);
+      const reply = await this.requestPlot("plot3d_resample", req, this.handleBound, () =>
+        this.handleBound ? this.handleId : null
+      );
       if (this.disposed || seq !== this.resampleSeq) return;
       if (!reply || reply.status !== "ok" || !reply.content) {
         if (reply?.ename === "ExpiredHandle") {
@@ -1097,10 +1107,12 @@ class Plot3D {
       window.clearTimeout(this.resampleTimer);
       this.resampleTimer = null;
     }
-    if (this.handleId && this.requestPlot) {
+    if (this.handleId && this.handleBound && this.requestPlot) {
       const id = this.handleId;
       this.handleId = null;
-      void this.requestPlot("plot3d_release", { handle: id }).catch(() => {});
+      void this.requestPlot("plot3d_release", { handle: id }, true).catch(() => {});
+    } else {
+      this.handleId = null;
     }
     sharedGL.evictScene(this.sceneKey);
     if (this.unsubRestore) {
@@ -1143,7 +1155,9 @@ class Plot3D {
 }
 
 // Attach every rendered 3D plot to its scene. Idempotent for the same DOM.
-export function attach(root, items, requestPlot, widgets) {
+// `bound` is false for scenes restored from a notebook file whose saved handle belongs to an
+// earlier engine session. Session replay rebinds them before any resample request is sent.
+export function attach(root, items, requestPlot, widgets, bound) {
   if (!root) return;
   pruneDetached();
   items = items || [];
@@ -1163,7 +1177,7 @@ export function attach(root, items, requestPlot, widgets) {
     if (!isScene(scene)) continue;
     let controller;
     try {
-      controller = new Plot3D(rootPlot, scene, requestPlot);
+      controller = new Plot3D(rootPlot, scene, requestPlot, bound);
     } catch (err) {
       console.warn("3D scene skipped", err);
       rootPlot.classList.add("woxi-plot3d-unsupported");
@@ -1202,6 +1216,12 @@ export function detach(root) {
   for (const plot of root.querySelectorAll(".woxi-plot3d")) {
     controllers.get(plot)?.dispose();
   }
+}
+
+// Rebinds a restored 3D plot controller to the handle registered during session replay.
+export function rebind(rootPlot, nextId) {
+  const controller = rootPlot && controllers.get(rootPlot);
+  if (controller && !controller.disposed) controller.rebindHandle(nextId);
 }
 
 export function retheme(root, isDark) {

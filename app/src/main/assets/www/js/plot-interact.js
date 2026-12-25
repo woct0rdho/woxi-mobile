@@ -130,10 +130,10 @@ function attach(root, send, onFrame, seeds) {
   const plots = root.querySelectorAll(".woxi-plot");
   for (let j = 0; j < plots.length; j += 1) {
     const view = viewOf(plots[j]);
-    // A plot without a seed is restored markup from an earlier app session: its handle belongs
-    // to an engine that no longer exists, so its first request would be `ExpiredHandle` and the
-    // controller would be disposed straight away. The app restores saved pictures without
-    // evaluating, so the saved picture stays still until its entry is evaluated.
+    // A plot without a seed has no scene or samples (foreign or old saved markup): it stays a
+    // still picture until its entry is evaluated. Restored interactive plots carry their saved
+    // plot metadata and samples in `.ipynb`, so they seed from `entry.items` and wire at once.
+    // An unbound seed defers engine requests until session replay rebinds its handle.
     if (!view || !byId[view.id]) continue;
     wire(plots[j], send, onFrame, byId[view.id]);
   }
@@ -189,8 +189,8 @@ function wire(container, send, onFrame, seed) {
   // A controller reference, not an attribute: a notebook rebuild recreates the elements from
   // HTML, and an attribute would claim they are still wired when their listeners are gone.
   // Every wired plot has a seed with a scene: it is the evaluation (or the rebuild) that
-  // produced its samples and scene. A plot without one is restored markup from an earlier
-  // session (see `attach`), and is left as a still picture.
+  // produced its samples and scene. A plot without one is static markup (see `attach`), and is
+  // left as a still picture.
   if (!seed || !seed.scene || sessionOf(container).controller) return;
 
   // Pointer ids in the order the fingers landed.
@@ -212,6 +212,9 @@ function wire(container, send, onFrame, seed) {
   // The controller's life: `live`, `stale` (the engine no longer knows the handle: keep panning
   // the cached scene and samples locally) or `disposed` (the node is gone: nothing may run).
   let status = "live";
+  // A restored plot's saved handle belongs to an earlier engine session and is not sent until
+  // session replay rebinds it (`rebind`). `seed.bound === false` marks such a plot.
+  let handleBound = seed.bound !== false;
   function isLive() {
     return status === "live";
   }
@@ -935,7 +938,7 @@ function wire(container, send, onFrame, seed) {
     }
     let promise;
     try {
-      promise = send(messageFor(job), contentFor(job));
+      promise = sendRequest(messageFor(job), contentFor(job));
     } catch (error) {
       inFlight = false;
       failJob(job, error && error.ename, String((error && error.message) || error));
@@ -1063,6 +1066,14 @@ function wire(container, send, onFrame, seed) {
     return acceptedData;
   }
 
+  function sendRequest(msgType, content) {
+    return send(msgType, content, handleBound, function () {
+      if (!handleBound) return null;
+      const view = viewOf(container);
+      return view && Number.isInteger(view.id) ? view.id : null;
+    });
+  }
+
   container.addEventListener("pointerdown", onDown);
   container.addEventListener("pointermove", onMove);
   container.addEventListener("pointerup", onUp);
@@ -1073,7 +1084,32 @@ function wire(container, send, onFrame, seed) {
       return !!gestureView;
     },
     reset: reset,
-    send: send,
+    rebind: function (nextId) {
+      if (status === "disposed" || !Number.isInteger(nextId)) return;
+      const current = viewOf(container);
+      if (!current) return;
+      setView(container, {
+        id: nextId,
+        x: current.x,
+        y: current.y,
+        s: current.s,
+        dn: current.dn,
+      });
+      const setId = function (view) {
+        if (view && typeof view === "object") view.id = nextId;
+      };
+      setId(sceneView);
+      setId(wanted);
+      setId(gestureView);
+      if (initial && initial.view) setId(initial.view);
+      if (pinch && pinch.view) setId(pinch.view);
+      if (queued && queued.view) setId(queued.view);
+      if (refused && refused.view) setId(refused.view);
+      handleBound = true;
+      status = "live";
+      refused = null;
+    },
+    send: sendRequest,
     dispose: dispose,
     retheme: function (isDark) {
       if (!scene || status === "disposed") return;
@@ -1113,6 +1149,7 @@ function wire(container, send, onFrame, seed) {
         coverage: coverage,
         sampledY: sampledY,
         initial: initial,
+        bound: handleBound,
       };
     },
     // The harness reads this to see a controller as it sees itself.
@@ -1226,6 +1263,12 @@ function retheme(root, isDark) {
   }
 }
 
+// Rebinds a restored plot controller to the handle registered during session replay.
+function rebind(container, nextId) {
+  const controller = controllerOf(container);
+  if (controller && controller.rebind) controller.rebind(nextId);
+}
+
 export {
   attach,
   controllerOf as controller,
@@ -1234,6 +1277,7 @@ export {
   last,
   markupOf,
   perf,
+  rebind,
   release,
   resetPerf,
   retheme,
