@@ -6,7 +6,7 @@
 # One-time prerequisites (standard Rust/Android toolchain):
 # rustup target add aarch64-linux-android
 # cargo install cargo-ndk
-# sdkmanager "ndk;30.0.16248370"          # the script uses the newest NDK it finds
+# sdkmanager "ndk;30.0.16248370"          # pinned by app/build.gradle.kts . Falls back to the newest installed NDK
 #
 # Note for machines behind a proxy or a rustup mirror that does not mirror the
 # Android std component: set HTTPS_PROXY/HTTP_PROXY, and make sure
@@ -22,8 +22,9 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo 'app\src\main\jniLibs'
 
-# Locate the newest installed NDK unless the caller already exported one. The SDK
-# comes from ANDROID_HOME / ANDROID_SDK_ROOT / Android Studio's default location.
+# Locate the NDK pinned in app/build.gradle.kts (or the newest installed one) unless the
+# caller already exported one. The SDK comes from ANDROID_HOME / ANDROID_SDK_ROOT /
+# Android Studio's default location.
 if (-not $Env:ANDROID_NDK_HOME -and -not $Env:ANDROID_NDK_ROOT) {
     $sdkRoots = @($Env:ANDROID_HOME, $Env:ANDROID_SDK_ROOT, (Join-Path $Env:LOCALAPPDATA 'Android\Sdk'))
     $ndkRoot = $null
@@ -33,8 +34,23 @@ if (-not $Env:ANDROID_NDK_HOME -and -not $Env:ANDROID_NDK_ROOT) {
         if (Test-Path $candidate) { $ndkRoot = $candidate; break }
     }
     if (-not $ndkRoot) { throw 'no Android SDK found: set ANDROID_HOME, or ANDROID_NDK_HOME to an installed NDK' }
-    $candidate = Get-ChildItem $ndkRoot -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | Select-Object -First 1
+    # Prefer the NDK version pinned for AGP's native-library strip step so both use the
+    # same toolchain; fall back to the newest installed NDK when it is not present.
+    $pinned = $null
+    $gradleFile = Join-Path $repo 'app\build.gradle.kts'
+    if (Test-Path $gradleFile) {
+        $match = Select-String -Path $gradleFile -Pattern 'ndkVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($match) { $pinned = $match.Matches[0].Groups[1].Value }
+    }
+    $candidate = $null
+    if ($pinned) {
+        $pinnedDir = Join-Path $ndkRoot $pinned
+        if (Test-Path $pinnedDir) { $candidate = Get-Item $pinnedDir }
+    }
+    if (-not $candidate) {
+        $candidate = Get-ChildItem $ndkRoot -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1
+    }
     if (-not $candidate) { throw "no NDK found in $ndkRoot - install one with sdkmanager 'ndk;<version>'" }
     $Env:ANDROID_NDK_HOME = $candidate.FullName
 }

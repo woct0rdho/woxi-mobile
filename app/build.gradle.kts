@@ -24,6 +24,11 @@ val automation =
 android {
     namespace = "com.woctordho.woximobile"
     compileSdk = 37
+    // Keep AGP's native-library tools (stripReleaseDebugSymbols) on the same NDK
+    // that tools/build-engine.ps1 and CI build libwoxi_jni.so with. Without this,
+    // AGP looks for its default NDK (28.2.13676358 for AGP 9.5.3), ignores
+    // ANDROID_NDK_HOME, and packages native libraries unstripped with a warning.
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.woctordho.woximobile"
@@ -87,6 +92,14 @@ android {
     lint {
         // The app is a WebView shell. Most platform lint checks are noise here.
         abortOnError = false
+    }
+}
+
+// Keep Rust debug symbols in debug APKs (the fast engine profile is a development build).
+// Release APKs still go through AGP's stripReleaseDebugSymbols so their size is unaffected.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/libwoxi_jni.so")
     }
 }
 

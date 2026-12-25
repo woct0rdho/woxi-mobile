@@ -11,11 +11,12 @@ cargo install cargo-ndk
 sdkmanager "ndk;30.0.16248370"
 
 # Engine (after changing `engine/`)
-# For development, use the profile `fast`, without LTO and without debug info, incremental. A rebuild takes seconds.
+# For development, use the profile `fast`: without LTO, incremental, and with unstripped
+# debug symbols for debugging Rust crashes. A rebuild takes seconds.
 .\tools\build-engine.ps1 -Profile fast                # arm64-v8a
 .\tools\build-engine.ps1 -Abi x86_64 -Profile fast    # x86_64 for emulator
 
-# For release, use the profile `release`, with thin LTO. A build takes minutes.
+# For release, use the profile `release`, with thin LTO and stripped symbols. A build takes minutes.
 .\tools\build-engine.ps1                              # arm64-v8a
 
 # App
@@ -31,7 +32,7 @@ sdkmanager "ndk;30.0.16248370"
 ```
 
 Notes:
-- `cargo-ndk` needs an NDK. `tools/build-engine.ps1` uses `ANDROID_NDK_HOME` if set, otherwise the newest NDK under the SDK found through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or Android Studio's default location.
+- `cargo-ndk` needs an NDK. `tools/build-engine.ps1` uses `ANDROID_NDK_HOME` if set, otherwise the `ndkVersion` pinned in `app/build.gradle.kts`, or the newest NDK found under the SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or Android Studio's default location if the pinned version is not installed. Pinning `ndkVersion` keeps AGP's `stripReleaseDebugSymbols` on the same NDK as the engine build.
 - The library is stored uncompressed and mmapped from the APK. Only ABIs that have a `libwoxi_jni.so` in `app/src/main/jniLibs` are packaged, and `-Pabi` picks which. The default is arm64-v8a alone.
 
 ## Lint and test

@@ -30,10 +30,11 @@ panic = "unwind"      # panics are caught at the JNI boundary
 strip = "symbols"
 
 [profile.fast]
-# Development builds: what release sets, minus the two things that make a rebuild slow.
-# Thin LTO across the interpreter and debug info are dropped. Incremental compilation keeps
-# a rebuild after an edit to a couple of seconds. See README.md for the commands.
+# Development/debugging builds: release's optimization and panic mode, without thin LTO
+# and with incremental compilation. Keep the symbol table and source-line tables.
+# Full DWARF (`debug = true`) would make a >1 GB `.so` because of woxi.
 inherits = "release"
 lto = false
 incremental = true
-debug = false
+debug = "line-tables-only"
+strip = "none"
